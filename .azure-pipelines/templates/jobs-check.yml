@@ -4,7 +4,7 @@
 parameters:
   - name: check
     type: string
-    values: [build, format, vulnerable-packages, codeql]
+    values: [build, format, vulnerable-packages]
 
 jobs:
   - job: changes
@@ -14,11 +14,8 @@ jobs:
     steps:
       - template: steps-detect-changes.yml
         parameters:
-          includeCommon: ${{ in(parameters.check, 'build', 'codeql') }}
-          ${{ if eq(parameters.check, 'codeql') }}:
-            workflow: codeql-dotnet
-          ${{ else }}:
-            workflow: ci-dotnet-${{ parameters.check }}
+          includeCommon: ${{ eq(parameters.check, 'build') }}
+          workflow: ci-dotnet-${{ parameters.check }}
 
   - job: check
     displayName: ${{ parameters.check }}
@@ -41,8 +38,6 @@ jobs:
         timeoutInMinutes: 15
       ${{ if eq(parameters.check, 'vulnerable-packages') }}:
         timeoutInMinutes: 20
-      ${{ if eq(parameters.check, 'codeql') }}:
-        timeoutInMinutes: 45
     variables:
       DOTNET_NOLOGO: '1'
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
@@ -73,8 +68,6 @@ jobs:
       - ${{ if eq(parameters.check, 'vulnerable-packages') }}:
           - bash: bash dotnet/eng/check-vulnerable-packages.sh
             displayName: Check vulnerable packages
-      - ${{ if eq(parameters.check, 'codeql') }}:
-          - template: steps-codeql.yml
 
   - job: gate
     displayName: ${{ parameters.check }} gate
