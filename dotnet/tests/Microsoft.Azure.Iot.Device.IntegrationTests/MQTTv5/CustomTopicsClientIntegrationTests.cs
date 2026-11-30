@@ -252,27 +252,47 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
             // How long after a refused publish IoT hub may still close the connection.
             private static readonly TimeSpan RefusalConnectionLossDelay = TimeSpan.FromSeconds(3);
 
+            private readonly object _connectionStateLock = new();
+            private readonly MqttNetClient _mqttClient;
             private int _hubDrops;
-            private bool _connected;
+
+            // Whether a connection is up whose loss has not been counted yet.
+            private bool _isConnectionUp = true;
 
             private CustomTopicsTestDevice(MQTTv5DeviceTestContext context, MqttNetClient mqttClient)
             {
                 Context = context;
                 Client = new CustomTopicsClient(context.ConnectionClient);
-                _connected = true;
+                _mqttClient = mqttClient;
+
+                // MQTTnet may raise a lost connection's disconnect callback late, even after the next connection is up, or
+                // spuriously. Count each loss once: at its callback if the client is still disconnected, otherwise when
+                // the next connection comes up.
                 mqttClient.ConnectedAsync += _ =>
                 {
-                    Volatile.Write(ref _connected, true);
+                    lock (_connectionStateLock)
+                    {
+                        if (_isConnectionUp)
+                        {
+                            _hubDrops++;
+                        }
+
+                        _isConnectionUp = true;
+                    }
+
                     return Task.CompletedTask;
                 };
                 mqttClient.DisconnectedAsync += _ =>
                 {
-                    if (Volatile.Read(ref _connected))
+                    lock (_connectionStateLock)
                     {
-                        Interlocked.Increment(ref _hubDrops);
+                        if (_isConnectionUp && !mqttClient.IsConnected())
+                        {
+                            _hubDrops++;
+                            _isConnectionUp = false;
+                        }
                     }
 
-                    Volatile.Write(ref _connected, false);
                     return Task.CompletedTask;
                 };
             }
@@ -282,9 +302,16 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
             public CustomTopicsClient Client { get; }
 
             // Times the connection to IoT hub was lost after the device connected.
-            public int HubDrops => Volatile.Read(ref _hubDrops);
-
-            public bool IsConnected => Volatile.Read(ref _connected);
+            public int HubDrops
+            {
+                get
+                {
+                    lock (_connectionStateLock)
+                    {
+                        return _hubDrops;
+                    }
+                }
+            }
 
             public string CurrentDeviceId => Context.ConnectionClient.GetCurrentConnectionContext()!.DeviceId;
 
@@ -331,7 +358,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
 
                 // Publishes wait out a reconnection, so one accepted after the loss was counted went over the new connection.
                 AssertAccepted(await PublishAsync($"{DeviceTopicPrefix}/after-reconnection", MqttQualityOfServiceLevel.AtLeastOnce));
-                Assert.True(IsConnected, "The device is not connected after the publish that followed the reconnection.");
+                Assert.True(_mqttClient.IsConnected(), "The device is not connected after the publish that followed the reconnection.");
                 Assert.Equal(drops, HubDrops);
             }
 
