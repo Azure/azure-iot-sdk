@@ -1,6 +1,8 @@
 ﻿// Copyright (c) Microsoft. All rights reserved. Licensed under the MIT license.
 // See LICENSE file in the project root for full license information.
 
+using Azure.Core;
+using Azure.Identity;
 using Microsoft.Azure.Iot.Device.IntegrationTests.Unified;
 using Microsoft.Azure.Iot.Device.Models;
 using Microsoft.Azure.Iot.Device.Models.Twin;
@@ -20,7 +22,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
     public class Setup
     {
         // Read on use rather than at type initialization so that a missing variable fails only the tests that need it.
-        public static string MQTTv3IotHubConnectionString => GetRequiredEnvironmentVariable("IOTHUB_CONNECTION_STRING");
+        public static string MQTTv3IotHubHostName => GetRequiredEnvironmentVariable("IOTHUB_HOSTNAME");
 
         public static string DpsConnectionString => GetRequiredEnvironmentVariable("IOT_DPS_CONNECTION_STRING");
 
@@ -36,25 +38,65 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
                 : value;
         }
 
-        public static ServiceClient GetMQTTv3IotHubServiceClient() => ServiceClient.CreateFromConnectionString(MQTTv3IotHubConnectionString);
+        /// <summary>
+        /// The Microsoft Entra credential of the IoT hub service clients: the Azure CLI's signed-in principal, which
+        /// needs IoT Hub Data Contributor on the hub. The hubs the pipelines create accept no shared access keys.
+        /// </summary>
+        private static readonly TokenCredential s_iotHubServiceCredential = new CachedTokenCredential(
+            new AzureCliCredential(new AzureCliCredentialOptions { ProcessTimeout = TimeSpan.FromMinutes(1) }));
 
-        public static RegistryManager GetMQTTv3IotHubRegistryManager() => RegistryManager.CreateFromConnectionString(MQTTv3IotHubConnectionString);
+        public static ServiceClient GetMQTTv3IotHubServiceClient() => ServiceClient.Create(MQTTv3IotHubHostName, s_iotHubServiceCredential);
+
+        public static RegistryManager GetMQTTv3IotHubRegistryManager() => RegistryManager.Create(MQTTv3IotHubHostName, s_iotHubServiceCredential);
 
         public static ProvisioningServiceClient GetDpsHubServiceClient() => ProvisioningServiceClient.CreateFromConnectionString(DpsConnectionString);
 
-        public static string GetMQTTv3IotHubHostName()
+        /// <summary>
+        /// Shares each token among all service clients until shortly before it expires, so that parallel tests do not
+        /// each start the Azure CLI to get one.
+        /// </summary>
+        private sealed class CachedTokenCredential(TokenCredential credential) : TokenCredential
         {
-            string[] connectionStringKeyValuePairs = MQTTv3IotHubConnectionString.Split(";");
-            foreach (string connectionStringKeyValuePair in connectionStringKeyValuePairs)
+            private static readonly TimeSpan s_refreshBeforeExpiry = TimeSpan.FromMinutes(5);
+            private readonly Dictionary<string, AccessToken> _tokensByScopes = [];
+            private readonly SemaphoreSlim _lock = new(1, 1);
+
+            public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken)
             {
-                string[] keyAndValue = connectionStringKeyValuePair.Split("=");
-                if (keyAndValue[0].Equals("HostName", StringComparison.Ordinal))
+                _lock.Wait(cancellationToken);
+                try
                 {
-                    return keyAndValue[1];
+                    return TryGetCachedToken(requestContext, out AccessToken token)
+                        ? token
+                        : CacheToken(requestContext, credential.GetToken(requestContext, cancellationToken));
+                }
+                finally
+                {
+                    _lock.Release();
                 }
             }
 
-            throw new Exception("Malformed IoT hub connection string");
+            public override async ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken)
+            {
+                await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    return TryGetCachedToken(requestContext, out AccessToken token)
+                        ? token
+                        : CacheToken(requestContext, await credential.GetTokenAsync(requestContext, cancellationToken).ConfigureAwait(false));
+                }
+                finally
+                {
+                    _lock.Release();
+                }
+            }
+
+            private bool TryGetCachedToken(TokenRequestContext requestContext, out AccessToken token)
+                => _tokensByScopes.TryGetValue(string.Join(" ", requestContext.Scopes), out token)
+                    && token.ExpiresOn - DateTimeOffset.UtcNow >= s_refreshBeforeExpiry;
+
+            private AccessToken CacheToken(TokenRequestContext requestContext, AccessToken token)
+                => _tokensByScopes[string.Join(" ", requestContext.Scopes)] = token;
         }
 
 
@@ -199,11 +241,8 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
             IndividualEnrollment? individualEnrollment = null;
             if (issuedCertificatePrivateKey != null)
             {
-                string? groupKey = Environment.GetEnvironmentVariable("IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY");
-                if (string.IsNullOrWhiteSpace(groupKey))
-                {
-                    Assert.Skip("IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY is not set; certificate signing needs a symmetric-key enrollment group linked to a certificate policy.");
-                }
+                // Certificate signing needs a symmetric-key enrollment group linked to a certificate policy.
+                string groupKey = GetRequiredEnvironmentVariable("IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY");
 
                 using HMACSHA256 hmac = new(Convert.FromBase64String(groupKey));
                 symmetricKey = hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(registrationId));
