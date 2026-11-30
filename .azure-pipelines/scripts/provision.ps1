@@ -39,6 +39,13 @@ if ($env:E2E_SUITE -eq 'csr') {
     $arguments.EnableCertificateManagement = $true
     $arguments.DpsSymmKeyGroupEnrollmentDevices = 1
 }
+# The .NET suites: local authentication is disabled, so the tests authorize hub service calls with
+# Microsoft Entra ID (the Azure CLI sign-in of the test step). No .NET test reads device telemetry.
+$dotnetSuites = @('standard', 'csr', 'longhaul')
+if ($env:E2E_SUITE -in $dotnetSuites) {
+    $arguments.DisableLocalAuth = $true
+    $arguments.EnableFileUpload = $env:E2E_SUITE -ne 'longhaul'
+}
 if ($env:E2E_SUITE -in @('c-e2e', 'c-samples')) {
     # One enrollment per job (c-e2e: test device index 0..11; c-samples: samples slot 0..7), a
     # symmetric-key group for the SAS suite and samples, and file upload. Local authentication is
@@ -69,11 +76,12 @@ $consumerGroups = @(switch ($env:E2E_SUITE) {
 })
 $testEnvironment = New-AzIotTestEnvironment @arguments
 
+# The connection string names the hub; its key is unusable with local authentication disabled.
+$hubHostName = ($testEnvironment.IotHub.ConnectionString -split ';' | Where-Object { $_ -like 'HostName=*' }) -replace '^HostName=', ''
+if (-not $hubHostName) { throw 'Could not read the IoT Hub host name from the test environment.' }
+
 if ($consumerGroups.Count -gt 0) {
-    # The connection string names the hub; its key is unusable with local authentication disabled.
-    $hostName = ($testEnvironment.IotHub.ConnectionString -split ';' | Where-Object { $_ -like 'HostName=*' }) -replace '^HostName=', ''
-    $hubName = "$hostName".Split('.')[0]
-    if (-not $hubName) { throw 'Could not read the IoT Hub name from the test environment.' }
+    $hubName = "$hubHostName".Split('.')[0]
 
     # The built-in Event Hub-compatible endpoint accepts only SAS keys, which a hub without local
     # authentication refuses. Device telemetry is routed instead to an Event Hub with local
@@ -96,7 +104,17 @@ if ($consumerGroups.Count -gt 0) {
 New-Item -ItemType Directory -Force $env:E2E_CONFIG_DIRECTORY | Out-Null
 $configPath = Join-Path $env:E2E_CONFIG_DIRECTORY 'set_test_env_vars.ps1'
 try {
-    New-AzIotCSDKE2ETestConfig -TestEnvInfo $testEnvironment -Target powershell -OutFile $configPath
+    if ($env:E2E_SUITE -in $dotnetSuites) {
+        New-AzIotNetSDKE2ETestConfig -TestEnvInfo $testEnvironment -Target powershell -OutFile $configPath
+        # TODO: remove once the pinned framework's .NET renderer writes IOTHUB_HOSTNAME, and no
+        # IOTHUB_CONNECTION_STRING for a hub without local authentication.
+        $config = @(Get-Content $configPath | Where-Object { $_ -notmatch '^\$env:IOTHUB_CONNECTION_STRING\s*=' })
+        if (-not ($config -match '^\$env:IOTHUB_HOSTNAME\s*=')) { $config += "`$env:IOTHUB_HOSTNAME = '$hubHostName'" }
+        Set-Content $configPath $config
+    }
+    else {
+        New-AzIotCSDKE2ETestConfig -TestEnvInfo $testEnvironment -Target powershell -OutFile $configPath
+    }
 
     if ($consumerGroups.Count -gt 0) {
         # Reads are refused until the Event Hubs role assignments apply; the run scripts wait until then.
