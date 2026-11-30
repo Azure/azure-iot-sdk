@@ -116,7 +116,8 @@ jobs:
           artifactName: e2e-test-config
           targetPath: $(Agent.TempDirectory)/test-config
       # The hub accepts no shared access keys: the tests' Azure.Identity AzureCliCredential gets
-      # Microsoft Entra tokens from this task's sign-in, renewing them as they expire.
+      # Microsoft Entra tokens from this task's sign-in, renewing them as they expire. keepAzSessionActive
+      # renews the sign-in itself, whose federated assertion expires long before a 320-minute longhaul ends.
       - task: AzureCLI@2
         displayName: Run tests
         inputs:
@@ -125,6 +126,7 @@ jobs:
           scriptLocation: scriptPath
           scriptPath: .azure-pipelines/scripts/run-e2e.ps1
           visibleAzLogin: false
+          keepAzSessionActive: true
         env:
           CONFIG_KEY: $(configKey)
           E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/test-config
