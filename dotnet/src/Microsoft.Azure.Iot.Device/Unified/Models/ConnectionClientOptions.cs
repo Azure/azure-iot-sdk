@@ -1,14 +1,12 @@
 ﻿// Copyright (c) Microsoft. All rights reserved. Licensed under the MIT license.
 // See LICENSE file in the project root for full license information.
 
+using Microsoft.Azure.Iot.Device.Authentication;
 using Microsoft.Azure.Iot.Device.Mqtt;
 using Microsoft.Azure.Iot.Device.MqttNetAdapter;
 using Microsoft.Azure.Iot.Device.MQTTnetAdapter;
 using Microsoft.Azure.Iot.Device.Retry;
-using System;
-using System.Collections.Generic;
 using System.Net;
-using System.Text;
 
 namespace Microsoft.Azure.Iot.Device.Unified.Models
 {
@@ -47,7 +45,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Models
         /// <see cref="MqttNetClient"/> will be created for you.
         /// 
         /// Note that, if you provide a custom MQTT client, you are also responsible for configuring the proxy + websocket settings via <see cref="MqttNetClientOptions"/> 
-        /// since, by default, a custom MQTT client created without those options set will ignore any prxoy + websocket settings defined in this class.
+        /// since, by default, a custom MQTT client created without those options set will ignore any proxy + websocket settings defined in this class.
         /// </remarks>
         public IMqttClient? MqttClient { get; set; }
 
@@ -70,9 +68,9 @@ namespace Microsoft.Azure.Iot.Device.Unified.Models
         /// falls back to its secondary credentials) or the device is re-provisioned to a different IoT hub.
         /// </para>
         /// <para>
-        /// Return a new HTTP client on each call that presents <see cref="Authentication.AuthenticationCredentials.ClientCertificate"/>, if any,
-        /// and applies <see cref="Authentication.AuthenticationCredentials.RemoteCertificateValidationCallback"/> and
-        /// <see cref="Authentication.AuthenticationCredentials.LocalCertificateSelectionCallback"/>, if set. When a request authenticates with a
+        /// Return a new HTTP client on each call that presents <see cref="AuthenticationCredentials.ClientCertificate"/>, if any,
+        /// and applies <see cref="AuthenticationCredentials.RemoteCertificateValidationCallback"/> and
+        /// <see cref="AuthenticationCredentials.LocalCertificateSelectionCallback"/>, if set. When a request authenticates with a
         /// SAS token instead (including one signed by a TPM), this SDK adds the token to the request's Authorization header itself.
         /// </para>
         /// <para>
@@ -87,7 +85,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Models
         /// </para>
         /// This value is read once when the connection client is constructed.
         /// </remarks>
-        public Func<Authentication.AuthenticationCredentials, HttpClient>? HttpClientFactory { get; set; }
+        public Func<AuthenticationCredentials, HttpClient>? HttpClientFactory { get; set; }
 
         /// <summary>
         /// True to make MQTT connections over websockets on port 443 rather than over TCP on port 8883. False (the default) to use TCP,
