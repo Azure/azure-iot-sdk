@@ -106,11 +106,6 @@ $configPath = Join-Path $env:E2E_CONFIG_DIRECTORY 'set_test_env_vars.ps1'
 try {
     if ($env:E2E_SUITE -in $dotnetSuites) {
         New-AzIotNetSDKE2ETestConfig -TestEnvInfo $testEnvironment -Target powershell -OutFile $configPath
-        # TODO: remove once the pinned framework's .NET renderer writes IOTHUB_HOSTNAME, and no
-        # IOTHUB_CONNECTION_STRING for a hub without local authentication.
-        $config = @(Get-Content $configPath | Where-Object { $_ -notmatch '^\$env:IOTHUB_CONNECTION_STRING\s*=' })
-        if (-not ($config -match '^\$env:IOTHUB_HOSTNAME\s*=')) { $config += "`$env:IOTHUB_HOSTNAME = '$hubHostName'" }
-        Set-Content $configPath $config
     }
     else {
         New-AzIotCSDKE2ETestConfig -TestEnvInfo $testEnvironment -Target powershell -OutFile $configPath
@@ -121,9 +116,9 @@ try {
         Add-Content $configPath "`$env:E2E_EVENTHUB_READABLE_AFTER = '$($testEnvironment.IotHub.TelemetryEventHub.ReadableAfterUnixSeconds)'"
     }
 
-    # The config renderer omits the enrollment group's intermediate-signed bootstrap identities:
-    # each as IOT_DPS_GROUP_X509_*_<i>, and the first also without the suffix.
-    if ($testEnvironment.Dps.Enrollments.GroupX509.Count -gt 0) {
+    # The C config renderer omits the enrollment group's intermediate-signed bootstrap identities:
+    # each as IOT_DPS_GROUP_X509_*_<i>, and the first also without the suffix. The .NET one writes them.
+    if ($env:E2E_SUITE -notin $dotnetSuites -and $testEnvironment.Dps.Enrollments.GroupX509.Count -gt 0) {
         $group = $testEnvironment.Dps.Enrollments.GroupX509[0]
         for ($i = 0; $i -lt $group.Identities.Count; $i++) {
             $identity = $group.Identities[$i]
