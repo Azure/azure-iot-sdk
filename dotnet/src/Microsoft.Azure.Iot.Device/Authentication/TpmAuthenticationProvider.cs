@@ -297,9 +297,8 @@ namespace Microsoft.Azure.Iot.Device.Authentication
 
                 iotHubKeyReplaced = Volatile.Read(ref _iotHubKeyReplaced);
                 _provisioningKeyOwner = null;
-            }
-
-            iotHubKeyReplaced?.TrySetResult(false);
+                    iotHubKeyReplaced?.TrySetResult(false);
+                }
         }
 
         /// <summary>
