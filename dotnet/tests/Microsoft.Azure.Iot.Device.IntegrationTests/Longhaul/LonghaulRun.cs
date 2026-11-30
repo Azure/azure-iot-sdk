@@ -207,9 +207,10 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Longhaul
                     await operation.ExecuteAsync(sequence, attempt.Token);
                     operation.Stats.RecordSuccess(Stopwatch.GetElapsedTime(started));
                 }
-                catch (OperationCanceledException) when (runToken.IsCancellationRequested)
+                catch (Exception) when (runToken.IsCancellationRequested)
                 {
-                    // The run ended while this operation was in flight; it neither succeeded nor failed.
+                    // The run ended while this operation was in flight; it neither succeeded nor failed. The client may
+                    // wrap the cancellation in its own exception, so any exception after the run ended counts here.
                     return;
                 }
                 catch (Exception e)
