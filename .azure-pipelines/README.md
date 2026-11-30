@@ -3,11 +3,12 @@
 These are Azure DevOps Services counterparts of the .NET workflows in
 `.github/workflows`, and the C end-to-end tests.
 
-.NET CodeQL analysis runs only in GitHub Actions
-(`.github/workflows/codeql-dotnet.yml`), including its weekly Monday 12:00 UTC
-scan. Disable or delete any existing Azure DevOps `codeql-dotnet` pipeline and
-remove its required-check or build-validation policy; use the GitHub Actions
-check instead.
+.NET CodeQL analysis, formatting and vulnerable-package checks run only in
+GitHub Actions (`.github/workflows/codeql-dotnet.yml`, `ci-dotnet-format.yml`
+and `ci-dotnet-vulnerable-packages.yml`). CodeQL runs weekly on Monday at
+12:00 UTC; the advisory scan runs daily at 13:00 UTC. Disable or delete any
+existing Azure DevOps pipelines for these checks and remove their required-check
+or build-validation policies; use the GitHub Actions checks instead.
 
 Create a separate Azure Pipeline using **Existing Azure Pipelines YAML file** for
 each entry point below. All pipelines also support **Run pipeline**.
@@ -15,8 +16,6 @@ each entry point below. All pipelines also support **Run pipeline**.
 | YAML file | Work |
 | --- | --- |
 | `ci-dotnet-build.yml` | Release build and unit tests on Linux and Windows |
-| `ci-dotnet-format.yml` | Existing formatting check, including projects outside the solution |
-| `ci-dotnet-vulnerable-packages.yml` | Existing direct/transitive NuGet advisory check; also daily at 13:00 UTC |
 | `ci-dotnet.yml` | Linux/Windows end-to-end tests, excluding certificate management, file upload and longhaul; also daily at 11:00 UTC |
 | `ci-dotnet-e2e-csr.yml` | Certificate-management tests on Linux/Windows, serialized; also daily at 11:00 UTC |
 | `longhaul-dotnet.yml` | Manual MQTTv3 longhaul with duration, OS, success-rate and memory-growth parameters |
@@ -28,7 +27,7 @@ each entry point below. All pipelines also support **Run pipeline**.
 1. Connect the GitHub repository to Azure Pipelines, or import it into Azure Repos.
    For GitHub, YAML `pr` triggers validate all target branches. For Azure Repos,
    configure **Build validation** branch policies instead: Azure Repos does not
-   implement YAML `pr` triggers. Make the build/format/advisory and
+   implement YAML `pr` triggers. Make the build and
    `ci-dotnet`/`ci-dotnet-e2e-csr`/`ci-c-e2e` pipelines required as appropriate;
    they always report a gate, even for unrelated PRs, and skip their work when a
    PR changes none of their inputs. Do not add a PR path filter to these required
@@ -68,8 +67,8 @@ each entry point below. All pipelines also support **Run pipeline**.
 
 ## Execution and cleanup
 
-The .NET pipelines install .NET 10 explicitly and call the existing .NET build,
-formatting and advisory-check commands. `ci-c-e2e` builds the C e2e tests with
+The .NET pipelines install .NET 10 explicitly and call the existing .NET build
+and test commands. `ci-c-e2e` builds the C e2e tests with
 the existing CMake presets; OpenSSL 4.1.0 is built once per image by
 `c/eng/install-openssl.sh` and cached. Relevant-change detection skips expensive
 checks, provisioning and tests only on unrelated PRs; main, manual and scheduled runs execute them.

@@ -4,7 +4,7 @@
 parameters:
   - name: check
     type: string
-    values: [build, format, vulnerable-packages]
+    values: [build]
 
 jobs:
   - job: changes
@@ -31,13 +31,6 @@ jobs:
             vmImage: windows-latest
       pool:
         vmImage: $(vmImage)
-    ${{ else }}:
-      pool:
-        vmImage: ubuntu-latest
-      ${{ if eq(parameters.check, 'format') }}:
-        timeoutInMinutes: 15
-      ${{ if eq(parameters.check, 'vulnerable-packages') }}:
-        timeoutInMinutes: 20
     variables:
       DOTNET_NOLOGO: '1'
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
@@ -62,12 +55,6 @@ jobs:
               testRunTitle: Unit tests ($(Agent.OS))
               failTaskOnFailedTests: true
               failTaskOnMissingResultsFile: true
-      - ${{ if eq(parameters.check, 'format') }}:
-          - bash: bash dotnet/eng/check-format.sh
-            displayName: Check formatting
-      - ${{ if eq(parameters.check, 'vulnerable-packages') }}:
-          - bash: bash dotnet/eng/check-vulnerable-packages.sh
-            displayName: Check vulnerable packages
 
   - job: gate
     displayName: ${{ parameters.check }} gate
