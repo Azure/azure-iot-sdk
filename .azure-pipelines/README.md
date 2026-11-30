@@ -3,15 +3,19 @@
 These are Azure DevOps Services counterparts of the .NET workflows in
 `.github/workflows`, and the C end-to-end tests.
 
+.NET CodeQL analysis, formatting and vulnerable-package checks run only in
+GitHub Actions (`.github/workflows/codeql-dotnet.yml`, `ci-dotnet-format.yml`
+and `ci-dotnet-vulnerable-packages.yml`). CodeQL runs weekly on Monday at
+12:00 UTC; the advisory scan runs daily at 13:00 UTC. Disable or delete any
+existing Azure DevOps pipelines for these checks and remove their required-check
+or build-validation policies; use the GitHub Actions checks instead.
+
 Create a separate Azure Pipeline using **Existing Azure Pipelines YAML file** for
 each entry point below. All pipelines also support **Run pipeline**.
 
 | YAML file | Work |
 | --- | --- |
 | `ci-dotnet-build.yml` | Release build and unit tests on Linux and Windows |
-| `ci-dotnet-format.yml` | Existing formatting check, including projects outside the solution |
-| `ci-dotnet-vulnerable-packages.yml` | Existing direct/transitive NuGet advisory check; also daily at 13:00 UTC |
-| `codeql-dotnet.yml` | C# security-extended analysis of the library and solution samples; also Mondays at 12:00 UTC |
 | `ci-dotnet.yml` | Linux/Windows end-to-end tests, excluding certificate management, file upload and longhaul; also daily at 11:00 UTC |
 | `ci-dotnet-e2e-csr.yml` | Certificate-management tests on Linux/Windows, serialized; also daily at 11:00 UTC |
 | `longhaul-dotnet.yml` | Manual MQTTv3 longhaul with duration, OS, success-rate and memory-growth parameters |
@@ -23,13 +27,13 @@ each entry point below. All pipelines also support **Run pipeline**.
 1. Connect the GitHub repository to Azure Pipelines, or import it into Azure Repos.
    For GitHub, YAML `pr` triggers validate all target branches. For Azure Repos,
    configure **Build validation** branch policies instead: Azure Repos does not
-   implement YAML `pr` triggers. Make the build/format/advisory/CodeQL and
+   implement YAML `pr` triggers. Make the build and
    `ci-dotnet`/`ci-dotnet-e2e-csr`/`ci-c-e2e` pipelines required as appropriate;
    they always report a gate, even for unrelated PRs, and skip their work when a
    PR changes none of their inputs. Do not add a PR path filter to these required
    pipeline definitions: a required check that never runs blocks the PR.
    The e2e pipelines need the service connection, which fork PR builds should not
-   get (see 5), so fork PRs that change their inputs cannot pass them as-is.
+   get (see 4), so fork PRs that change their inputs cannot pass them as-is.
 2. Use the Azure Resource Manager service connection named
    `aziotclb service connection`, configured with workload identity federation
    in the `azure-iot-sdks/azure-iot-sdk` project. For another project, change the
@@ -50,21 +54,12 @@ each entry point below. All pipelines also support **Run pipeline**.
    Data Receiver** on its Event Hub (`c/docs/eng/end-to-end-tests.md`).
    `azureLocation` (default `centraluseuap`) sets the region of the environments
    the pipelines provision; the shared environment's region is fixed.
-3. Configure CodeQL for the source host. For **Azure Repos**, enable GitHub Code
-   Security/Advanced Security for the repository; the pipeline uses native
-   `AdvancedSecurity-Codeql-*` tasks and publishes alerts to Azure DevOps.
-   For **GitHub**, define the secret pipeline variable `GitHubCodeScanningToken`
-   with code-scanning write access to this repository (classic PAT:
-   `security_events`). The pinned CodeQL CLI bundle performs analysis, retains
-   SARIF as an artifact, and uploads alerts to GitHub. Fork PRs retain SARIF but
-   do not run the token-authenticated upload. CodeQL licensing still applies;
-   standalone CLI use does not bypass private-repository licensing.
-4. Ensure the organization has Microsoft-hosted parallel-job capacity.
+3. Ensure the organization has Microsoft-hosted parallel-job capacity.
    Longhaul requests a 360-minute job, so the agent entitlement must permit that
    duration; Azure DevOps' free private-project hosted jobs are limited to
    60 minutes. Shorten `durationMinutes` to leave time for build/reporting if
    using a shorter job allowance.
-5. Restrict resource-using pipelines and service connections to trusted code.
+4. Restrict resource-using pipelines and service connections to trusted code.
    Do not expose service connections or secret variables to untrusted fork PRs.
    Configure pipeline retention and access to logs/artifacts for test credentials.
    These settings, branch policies and service connections are not created by
@@ -72,8 +67,8 @@ each entry point below. All pipelines also support **Run pipeline**.
 
 ## Execution and cleanup
 
-The .NET pipelines install .NET 10 explicitly and call the existing .NET build,
-formatting and advisory-check commands. `ci-c-e2e` builds the C e2e tests with
+The .NET pipelines install .NET 10 explicitly and call the existing .NET build
+and test commands. `ci-c-e2e` builds the C e2e tests with
 the existing CMake presets; OpenSSL 4.1.0 is built once per image by
 `c/eng/install-openssl.sh` and cached. Relevant-change detection skips expensive
 checks, provisioning and tests only on unrelated PRs; main, manual and scheduled runs execute them.
