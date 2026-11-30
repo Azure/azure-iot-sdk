@@ -64,6 +64,7 @@ jobs:
           scriptLocation: scriptPath
           scriptPath: .azure-pipelines/scripts/provision.ps1
           visibleAzLogin: false
+          keepAzSessionActive: true
         env:
           E2E_SUITE: ${{ parameters.suite }}
           E2E_LOCATION: ${{ parameters.azureLocation }}
