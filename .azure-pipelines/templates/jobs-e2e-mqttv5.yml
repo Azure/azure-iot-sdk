@@ -52,6 +52,8 @@ jobs:
           scriptLocation: scriptPath
           scriptPath: .azure-pipelines/scripts/provision-mqttv5.ps1
           visibleAzLogin: false
+          # Provisioning can outlast the sign-in's federated assertion; the role grant then needs new tokens.
+          keepAzSessionActive: true
         env:
           E2E_LOCATION: ${{ parameters.azureLocation }}
           E2E_RUN_ID: $(System.TeamProjectId)-$(Build.BuildId)
@@ -104,6 +106,7 @@ jobs:
           scriptLocation: scriptPath
           scriptPath: .azure-pipelines/scripts/run-mqttv5-e2e.ps1
           visibleAzLogin: false
+          keepAzSessionActive: true
         env:
           CONFIG_KEY: $(configKey)
           E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/mqttv5-test-config
