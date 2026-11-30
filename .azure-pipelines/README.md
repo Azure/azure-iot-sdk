@@ -23,8 +23,10 @@ each entry point below. All pipelines also support **Run pipeline**.
 
 On `releases/public-preview`, these pipelines cover only the classic (MQTTv3) IoT
 hub: the e2e and CSR filters exclude tests with trait `Hub=MQTTv5`. MQTTv5 IoT hub
-tests still run in the GitHub Actions workflows `ci-dotnet-e2e-mqttv5.yml` and
-`longhaul-dotnet.yml`. The MQTTv5 certificate-management cases run in no pipeline:
+tests run in `ci-dotnet-e2e-mqttv5.yml` (pull requests, and daily at 11:45 UTC on
+`releases/public-preview`, against MQTTv5 resources provisioned per run), and the
+MQTTv5 longhaul in the GitHub Actions workflow `longhaul-dotnet.yml`. The MQTTv5
+certificate-management cases run in no pipeline:
 the shared MQTTv5 environment has no symmetric-key enrollment group for them.
 
 ## Required configuration
