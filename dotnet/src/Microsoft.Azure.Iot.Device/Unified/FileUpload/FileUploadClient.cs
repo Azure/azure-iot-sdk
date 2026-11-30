@@ -94,8 +94,10 @@ namespace Microsoft.Azure.Iot.Device.Unified.FileUpload
                     // (for example, a certificate issued by certificate management) through a new HTTP client. Likewise, a device re-provisioned
                     // to a different IoT hub gets a new HTTP client so that connections to the previous IoT hub are not kept open.
                     // The old one is disposed once its in-flight requests complete since disposing an HTTP client cancels its pending requests.
+                    // The replacement is created first so that, if creating it throws, the current lease is left untouched.
+                    HttpClientLease replacement = CreateHttpClient(currentConnectionContext, credentials);
                     _httpClient.Release();
-                    _httpClient = CreateHttpClient(currentConnectionContext, credentials);
+                    _httpClient = replacement;
                 }
 
                 _httpClient.AddReference();

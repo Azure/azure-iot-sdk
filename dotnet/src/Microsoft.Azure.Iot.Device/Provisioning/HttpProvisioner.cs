@@ -81,6 +81,10 @@ namespace Microsoft.Azure.Iot.Device.Provisioning
 
             while (true)
             {
+                // Start this attempt with no standing service guidance so that only a Retry-After the service sends
+                // during this attempt can floor the backoff after it fails.
+                _serviceRetryAfter.Reset();
+
                 try
                 {
                     AuthenticationCredentials credentials = await authentication.GetPrimaryBootAuthenticationCredentialsAsync(cancellationToken).ConfigureAwait(false);
