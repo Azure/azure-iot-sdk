@@ -7,7 +7,7 @@ $key = [Convert]::FromBase64String($env:CONFIG_KEY)
 $encrypted = Get-Content (Join-Path $env:E2E_CONFIG_DIRECTORY 'test-config.encrypted') -Raw
 $secure = ConvertTo-SecureString $encrypted.Trim() -Key $key
 $config = [Net.NetworkCredential]::new('', $secure).Password | ConvertFrom-Json -AsHashtable
-$required = @('IOTHUB_CONNECTION_STRING_MQTTV5', 'IOT_DPS_CONNECTION_STRING_MQTTV5',
+$required = @('IOTHUB_HOSTNAME_MQTTV5', 'IOT_DPS_CONNECTION_STRING_MQTTV5',
     'IOT_DPS_ID_SCOPE_MQTTV5', 'IOT_DPS_GLOBAL_ENDPOINT_MQTTV5')
 $previous = @{}
 try {

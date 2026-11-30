@@ -23,7 +23,7 @@ try {
     switch ($env:E2E_SUITE) {
         'standard' {
             $projects['unit'] = './dotnet/tests/Microsoft.Azure.Iot.Device.UnitTests/Microsoft.Azure.Iot.Device.UnitTests.csproj'
-            $testArguments += @('--filter', 'Category!=CertificateManagement&Category!=Longhaul&Category!=FileUpload&Hub!=MQTTv5')
+            $testArguments += @('--filter', 'Category!=CertificateManagement&Category!=Longhaul&Hub!=MQTTv5')
             $testArguments += $hangDiagnosticArguments
             $testArguments += @('--collect', 'XPlat Code Coverage', '--', 'xunit.parallelizeAssembly=true')
         }
@@ -64,12 +64,12 @@ try {
                 }
                 [IO.File]::WriteAllText($env:AZ_IOT_TRUSTED_CA, $bundle.ToString())
             }
-            $testArguments += @('--filter', 'Category=CertificateManagement&Category!=FileUpload&Hub!=MQTTv5')
+            $testArguments += @('--filter', 'Category=CertificateManagement&Hub!=MQTTv5')
             $testArguments += $hangDiagnosticArguments
             $testArguments += @('--collect', 'XPlat Code Coverage', '--', 'xunit.parallelizeAssembly=true')
         }
         'longhaul' {
-            foreach ($name in @('IOTHUB_CONNECTION_STRING', 'IOT_DPS_CONNECTION_STRING', 'IOT_DPS_ID_SCOPE')) {
+            foreach ($name in @('IOTHUB_HOSTNAME', 'IOT_DPS_CONNECTION_STRING', 'IOT_DPS_ID_SCOPE')) {
                 if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Missing $name in test configuration." }
             }
             $env:LONGHAUL_OUTPUT_DIRECTORY = Join-Path $env:BUILD_SOURCESDIRECTORY 'longhaul-results'

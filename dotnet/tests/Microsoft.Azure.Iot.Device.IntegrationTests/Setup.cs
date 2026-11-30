@@ -1,6 +1,8 @@
 ﻿// Copyright (c) Microsoft. All rights reserved. Licensed under the MIT license.
 // See LICENSE file in the project root for full license information.
 
+using Azure.Core;
+using Azure.Identity;
 using Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5;
 using Microsoft.Azure.Iot.Device.IntegrationTests.Unified;
 using Microsoft.Azure.Iot.Device.Models;
@@ -27,9 +29,9 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
         public const string MQTTv5HubTraitValue = "MQTTv5";
 
         // Read on use rather than at type initialization so that a run targeting one hub does not need the other's config.
-        public static string MQTTv3IotHubConnectionString => GetRequiredEnvironmentVariable("IOTHUB_CONNECTION_STRING");
+        public static string MQTTv3IotHubHostName => GetRequiredEnvironmentVariable("IOTHUB_HOSTNAME");
 
-        public static string MQTTv5IotHubConnectionString => GetRequiredEnvironmentVariable("IOTHUB_CONNECTION_STRING_MQTTV5");
+        public static string MQTTv5IotHubHostName => GetRequiredEnvironmentVariable("IOTHUB_HOSTNAME_MQTTV5");
 
         public static string DpsConnectionString => GetRequiredEnvironmentVariable("IOT_DPS_CONNECTION_STRING");
 
@@ -52,13 +54,18 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
                 : value;
         }
 
-        public static ServiceClient GetMQTTv3IotHubServiceClient() => ServiceClient.CreateFromConnectionString(MQTTv3IotHubConnectionString);
+        // IoT hub service calls use Microsoft Entra ID: the test hubs accept no shared access policy keys. The Azure CLI
+        // sign-in (in CI, the AzureCLI@2 task's) issues and renews the tokens; the first call may start a slow CLI process.
+        private static readonly TokenCredential s_iotHubServiceCredential = new CachedTokenCredential(
+            new AzureCliCredential(new AzureCliCredentialOptions { ProcessTimeout = TimeSpan.FromMinutes(1) }));
 
-        public static RegistryManager GetMQTTv3IotHubRegistryManager() => RegistryManager.CreateFromConnectionString(MQTTv3IotHubConnectionString);
+        public static ServiceClient GetMQTTv3IotHubServiceClient() => ServiceClient.Create(MQTTv3IotHubHostName, s_iotHubServiceCredential);
 
-        public static ServiceClient GetMQTTv5IotHubServiceClient() => ServiceClient.CreateFromConnectionString(MQTTv5IotHubConnectionString);
+        public static RegistryManager GetMQTTv3IotHubRegistryManager() => RegistryManager.Create(MQTTv3IotHubHostName, s_iotHubServiceCredential);
 
-        public static RegistryManager GetMQTTv5IotHubRegistryManager() => RegistryManager.CreateFromConnectionString(MQTTv5IotHubConnectionString);
+        public static ServiceClient GetMQTTv5IotHubServiceClient() => ServiceClient.Create(MQTTv5IotHubHostName, s_iotHubServiceCredential);
+
+        public static RegistryManager GetMQTTv5IotHubRegistryManager() => RegistryManager.Create(MQTTv5IotHubHostName, s_iotHubServiceCredential);
 
         public static ProvisioningServiceClient GetDpsHubServiceClient(bool testAgainstClassicHub = true) =>
             ProvisioningServiceClient.CreateFromConnectionString(testAgainstClassicHub ? DpsConnectionString : MQTTv5DpsConnectionString);
@@ -74,37 +81,6 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
             }
 
             return provisioningSettings;
-        }
-
-        public static string GetMQTTv3IotHubHostName()
-        {
-            string[] connectionStringKeyValuePairs = MQTTv3IotHubConnectionString.Split(";");
-            foreach (string connectionStringKeyValuePair in connectionStringKeyValuePairs)
-            {
-                string[] keyAndValue = connectionStringKeyValuePair.Split("=");
-                if (keyAndValue[0].Equals("HostName", StringComparison.Ordinal))
-                {
-                    return keyAndValue[1];
-                }
-            }
-
-            throw new Exception("Malformed IoT hub connection string");
-        }
-
-
-        public static string GetMQTTv5IotHubHostName()
-        {
-            string[] connectionStringKeyValuePairs = MQTTv5IotHubConnectionString.Split(";");
-            foreach (string connectionStringKeyValuePair in connectionStringKeyValuePairs)
-            {
-                string[] keyAndValue = connectionStringKeyValuePair.Split("=");
-                if (keyAndValue[0].Equals("HostName", StringComparison.Ordinal))
-                {
-                    return keyAndValue[1];
-                }
-            }
-
-            throw new Exception("Malformed IoT hub connection string");
         }
 
         public const int TestTimeoutMilliseconds = 60 * 1000;
@@ -359,11 +335,8 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
                 string groupKeyVariable = testAgainstClassicHub
                     ? "IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY"
                     : "IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY_MQTTV5";
-                string? groupKey = Environment.GetEnvironmentVariable(groupKeyVariable);
-                if (string.IsNullOrWhiteSpace(groupKey))
-                {
-                    Assert.Skip($"{groupKeyVariable} is not set; certificate signing needs a symmetric-key enrollment group linked to a certificate policy.");
-                }
+                // The primary key of a symmetric-key enrollment group linked to a certificate policy.
+                string groupKey = GetRequiredEnvironmentVariable(groupKeyVariable);
 
                 using HMACSHA256 hmac = new(Convert.FromBase64String(groupKey));
                 symmetricKey = hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(registrationId));

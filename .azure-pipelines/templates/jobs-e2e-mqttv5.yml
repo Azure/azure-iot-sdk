@@ -95,12 +95,15 @@ jobs:
           buildType: current
           artifactName: mqttv5-test-config
           targetPath: $(Agent.TempDirectory)/mqttv5-test-config
-      - task: PowerShell@2
+      # AzureCLI@2: the tests' hub service calls use this sign-in's Microsoft Entra tokens (AzureCliCredential).
+      - task: AzureCLI@2
         displayName: Run MQTTv5 integration tests
         inputs:
-          pwsh: true
-          targetType: filePath
-          filePath: .azure-pipelines/scripts/run-mqttv5-e2e.ps1
+          azureSubscription: ${{ parameters.azureServiceConnection }}
+          scriptType: pscore
+          scriptLocation: scriptPath
+          scriptPath: .azure-pipelines/scripts/run-mqttv5-e2e.ps1
+          visibleAzLogin: false
         env:
           CONFIG_KEY: $(configKey)
           E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/mqttv5-test-config
