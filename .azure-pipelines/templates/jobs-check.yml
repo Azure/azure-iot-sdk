@@ -16,6 +16,10 @@ jobs:
         parameters:
           includeCommon: ${{ eq(parameters.check, 'build') }}
           workflow: ci-dotnet-${{ parameters.check }}
+          pipelineFiles:
+            - ci-dotnet-${{ parameters.check }}.yml
+            - templates/jobs-check.yml
+            - templates/steps-dotnet.yml
 
   - job: check
     displayName: ${{ parameters.check }}
