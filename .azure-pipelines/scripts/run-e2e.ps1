@@ -23,9 +23,11 @@ try {
     switch ($env:E2E_SUITE) {
         'standard' {
             $projects['unit'] = './dotnet/tests/Microsoft.Azure.Iot.Device.UnitTests/Microsoft.Azure.Iot.Device.UnitTests.csproj'
+            # Wait for DPS to assign devices promptly before the tests start; see IntegrationTestAssemblyFixture.
+            $env:E2E_WARM_UP_DPS = 'true'
             $testArguments += @('--filter', 'Category!=CertificateManagement&Category!=Longhaul')
             $testArguments += $hangDiagnosticArguments
-            $testArguments += @('--collect', 'XPlat Code Coverage', '--', 'xunit.parallelizeAssembly=true')
+            $testArguments += @('--collect', 'XPlat Code Coverage', '--', 'xunit.parallelizeAssembly=true', 'xunit.diagnosticMessages=true')
         }
         'csr' {
             $index = $env:DEVICE_INDEX
