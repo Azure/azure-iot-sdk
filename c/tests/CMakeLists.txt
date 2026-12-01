@@ -70,6 +70,20 @@ if(TARGET cmocka)
     endif()
 endif()
 
+# If cmocka built as a shared lib (e.g. on Windows when something forced
+# BUILD_SHARED_LIBS=ON), copy the DLL next to the test exe.
+function(az_iot_copy_cmocka_dll_next_to name)
+    if(WIN32 AND TARGET cmocka)
+        get_target_property(_cmocka_type cmocka TYPE)
+        if(_cmocka_type STREQUAL "SHARED_LIBRARY")
+            add_custom_command(TARGET ${name} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_FILE:cmocka> $<TARGET_FILE_DIR:${name}>
+                VERBATIM)
+        endif()
+    endif()
+endfunction()
+
 # Helper to register a cmocka-based test executable.
 #
 # Pass NO_CTEST anywhere in the argument list to build the executable without
@@ -101,17 +115,7 @@ function(az_iot_add_cmocka_test name)
             set_tests_properties(${name} PROPERTIES LABELS race)
         endif()
     endif()
-    # If cmocka built as a shared lib (e.g. on Windows when something forced
-    # BUILD_SHARED_LIBS=ON), copy the DLL next to the test exe.
-    if(WIN32 AND TARGET cmocka)
-        get_target_property(_cmocka_type cmocka TYPE)
-        if(_cmocka_type STREQUAL "SHARED_LIBRARY")
-            add_custom_command(TARGET ${name} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    $<TARGET_FILE:cmocka> $<TARGET_FILE_DIR:${name}>
-                VERBATIM)
-        endif()
-    endif()
+    az_iot_copy_cmocka_dll_next_to(${name})
 endfunction()
 
 # Test-support library: in-memory mqtt_iface mock used by multiple test exes.
@@ -1297,6 +1301,11 @@ if(NOT AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C)
         if(_definitions)
             target_compile_definitions(${_test} PRIVATE ${_definitions})
         endif()
+        # Upstream registers its tests by bare executable name, which CTest looks up in the
+        # test's own directory, not in CMAKE_RUNTIME_OUTPUT_DIRECTORY (Windows shared builds).
+        get_target_property(_test_binary_dir ${_test} BINARY_DIR)
+        set_target_properties(${_test} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${_test_binary_dir}")
+        az_iot_copy_cmocka_dll_next_to(${_test})
         # Upstream's create_map_file passes ld64's -map to Clang; GNU ld rejects it.
         if(NOT APPLE)
             get_target_property(_link_options ${_test} LINK_OPTIONS)
@@ -1305,6 +1314,7 @@ if(NOT AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C)
         endif()
     endforeach()
     unset(_test)
+    unset(_test_binary_dir)
     unset(_link_options)
     unset(_definitions)
     unset(_pal)
