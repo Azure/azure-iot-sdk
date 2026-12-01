@@ -1537,6 +1537,7 @@ namespace Microsoft.Azure.Iot.Device
             TpmAuthenticationProvider? tpmAuthentication = authentication as TpmAuthenticationProvider;
 
             using ProvisioningRun run = new(provisioningSettings, authentication, cancellationToken);
+            DeviceRegistrationResult registrationResult;
 
             // A canceled run can still be finishing a step that does not observe cancellation, such as a TPM key import,
             // after this one starts. Taking ownership here, before targeting DPS, keeps that run from undoing either.
@@ -1560,7 +1561,8 @@ namespace Microsoft.Azure.Iot.Device
                 // Tell the connection layer (and, through it, the retry policy) that every connection it now maintains
                 // targets Device Provisioning Service. This also waits for any feature operation meant for IoT hub that is
                 // still in flight to finish, so that none of them can be sent over the DPS connection established below.
-                await ManagedMqttConnection.SwitchEndpointAsync(ConnectionEndpoint.DeviceProvisioningService, cancellationToken);
+                // Waiting on the run's token lets a deliberate disconnect or disposal cancel this run while it waits.
+                await ManagedMqttConnection.SwitchEndpointAsync(ConnectionEndpoint.DeviceProvisioningService, run.Token);
 
                 // This client is establishing a connection again, so any earlier fault no longer describes its state.
                 ClearUnrecoverableFault();
@@ -1571,7 +1573,7 @@ namespace Microsoft.Azure.Iot.Device
                 // A disconnect that started before this run was published could not cancel it, so check for one.
                 ThrowIfDeliberatelyDisconnectedSince(deliberateDisconnectCount);
 
-                DeviceRegistrationResult registrationResult = tpmAuthentication != null
+                registrationResult = tpmAuthentication != null
                     ? await CreateHttpProvisioner().RegisterAsync(run, tpmAuthentication, run.Token)
                     : await ProvisionOverMqttAsync(run, deliberateDisconnectCount);
 
@@ -1580,8 +1582,6 @@ namespace Microsoft.Azure.Iot.Device
                 // would connect this client to the hub after the disconnect completed.
                 run.Token.ThrowIfCancellationRequested();
                 ThrowIfDeliberatelyDisconnectedSince(deliberateDisconnectCount);
-
-                return registrationResult;
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && run.IsCancellationRequested)
             {
@@ -1612,6 +1612,18 @@ namespace Microsoft.Azure.Iot.Device
                     await DisconnectFromDpsAsync();
                 }
             }
+
+            // A disconnect can also complete while the connection to DPS is being closed above, after this run stopped
+            // being the current one and so could no longer be cancelled. It still takes precedence over the result.
+            cancellationToken.ThrowIfCancellationRequested();
+            if (run.IsCancellationRequested)
+            {
+                throw new OperationCanceledException("Provisioning was canceled because the connection client was deliberately disconnected or disposed.");
+            }
+
+            ThrowIfDeliberatelyDisconnectedSince(deliberateDisconnectCount);
+
+            return registrationResult;
         }
 
         // Re-provisioning retries every failed registration itself (see ReprovisionWithRetryAsync), so on that flow the
