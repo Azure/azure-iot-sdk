@@ -82,7 +82,9 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
                             cancellationToken: registrationCancellation.Token);
                         return true;
                     }
-                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    // The client can wrap the cancellation, for example while connecting, so any failure after this
+                    // registration's deadline counts as a stall.
+                    catch (Exception) when (registrationCancellation.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                     {
                         return false;
                     }
