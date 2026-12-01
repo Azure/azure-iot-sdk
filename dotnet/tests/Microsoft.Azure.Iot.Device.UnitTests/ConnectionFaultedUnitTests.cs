@@ -202,6 +202,38 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         }
 
         [Fact]
+        public async Task DisconnectCancelsProvisioningOverMqtt()
+        {
+            TaskCompletionSource registrationSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using MockConnectionMqttClient mockMqttClient = new();
+            mockMqttClient.OnConnect = _ => Task.FromResult(new MqttConnectAck() { ResultCode = MqttConnectReasonCode.Success });
+
+            // DPS acknowledges the registration request but never answers it.
+            mockMqttClient.OnPublish = publish =>
+            {
+                if (publish.Topic.StartsWith(ProvisioningTopicPrefix, StringComparison.Ordinal))
+                {
+                    registrationSent.TrySetResult();
+                }
+
+                return Task.FromResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success });
+            };
+
+            using TestConnectionClient connectionClient = new(new() { MqttClient = mockMqttClient });
+
+            Task<ConnectionContext> provisioning = connectionClient.ProvisionAndConnectAsync(
+                CreateProvisioningSettings(),
+                CreateAuthenticationProvider(),
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            await registrationSent.Task.WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
+            await connectionClient.DisconnectAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                async () => await provisioning.WaitAsync(s_testTimeout, TestContext.Current.CancellationToken));
+        }
+
+        [Fact]
         public async Task ProvisionAndConnectAsyncAfterDisconnectReconnectsToTheCachedHubWithoutProvisioning()
         {
             using MockConnectionMqttClient mockMqttClient = new();
@@ -546,6 +578,127 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
 
             Assert.Equal(1, connectAttemptCount);
             Assert.Equal(0, mockDps.RegistrationCount);
+        }
+
+        [Fact]
+        public async Task DisconnectDuringTheFinalDpsTeardownDoesNotConnectToTheHub()
+        {
+            using MockConnectionMqttClient mockMqttClient = new();
+            MockDeviceProvisioningService mockDps = new(mockMqttClient, _ => FirstAssignedHub);
+
+            List<string> connectedHostNames = new();
+            mockMqttClient.OnConnect = connect =>
+            {
+                lock (connectedHostNames)
+                {
+                    connectedHostNames.Add(connect.HostName);
+                }
+
+                return Task.FromResult(new MqttConnectAck() { ResultCode = MqttConnectReasonCode.Success });
+            };
+
+            // Hold the disconnect that closes the connection to DPS once registration has succeeded.
+            TaskCompletionSource dpsTeardownStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource releaseDpsTeardown = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int disconnectAttemptCount = 0;
+            mockMqttClient.OnDisconnect = async _ =>
+            {
+                if (Interlocked.Increment(ref disconnectAttemptCount) == 1)
+                {
+                    dpsTeardownStarted.TrySetResult();
+                    await releaseDpsTeardown.Task;
+                }
+            };
+
+            using TestConnectionClient connectionClient = new(new() { MqttClient = mockMqttClient });
+            Task<ConnectionContext> provisioning = connectionClient.ProvisionAndConnectAsync(
+                CreateProvisioningSettings(),
+                CreateAuthenticationProvider(),
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            try
+            {
+                await dpsTeardownStarted.Task.WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
+                Assert.Equal(1, mockDps.RegistrationCount);
+
+                // Complete a public disconnect while successful provisioning is still waiting for its DPS teardown.
+                await connectionClient.DisconnectAsync(null, TestContext.Current.CancellationToken)
+                    .WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
+            }
+            finally
+            {
+                releaseDpsTeardown.TrySetResult();
+            }
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                async () => await provisioning.WaitAsync(s_testTimeout, TestContext.Current.CancellationToken));
+
+            lock (connectedHostNames)
+            {
+                Assert.DoesNotContain(FirstAssignedHub, connectedHostNames);
+            }
+
+            Assert.Equal(ConnectionEndpoint.None, connectionClient.CurrentEndpoint);
+        }
+
+        [Fact]
+        public async Task DisconnectCancelsProvisioningThatIsWaitingForHubOperationsToDrain()
+        {
+            using MockConnectionMqttClient mockMqttClient = new();
+            MockDeviceProvisioningService mockDps = new(mockMqttClient, _ => FirstAssignedHub);
+            mockMqttClient.OnConnect = _ => Task.FromResult(new MqttConnectAck() { ResultCode = MqttConnectReasonCode.Success });
+
+            using TestConnectionClient connectionClient = new(new() { MqttClient = mockMqttClient });
+
+            await connectionClient
+                .ProvisionAndConnectAsync(CreateProvisioningSettings(), CreateAuthenticationProvider(), cancellationToken: TestContext.Current.CancellationToken)
+                .WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
+
+            // The hub never acknowledges this publish, so it stays in flight for IoT hub.
+            Func<MqttPublish, Task<MqttPublishAck>> dpsPublishHandler = mockMqttClient.OnPublish!;
+            TaskCompletionSource hubPublishSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<MqttPublishAck> hubPuback = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            mockMqttClient.OnPublish = publish =>
+            {
+                if (publish.Topic.StartsWith(ProvisioningTopicPrefix, StringComparison.Ordinal))
+                {
+                    return dpsPublishHandler(publish);
+                }
+
+                hubPublishSent.TrySetResult();
+                return hubPuback.Task;
+            };
+
+            Task<MqttPublishAck> hubPublish = Task.Run(
+                () => connectionClient.PublishAsync(new MqttPublish() { Topic = $"devices/{DeviceId}/messages/events/" }, TestContext.Current.CancellationToken),
+                TestContext.Current.CancellationToken);
+            await hubPublishSent.Task.WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
+
+            Task<ConnectionContext> provisioning;
+            try
+            {
+                // Provisioning again has to wait for that publish to finish before it may target DPS.
+                provisioning = connectionClient.ProvisionAndConnectAsync(
+                    CreateProvisioningSettings(),
+                    CreateAuthenticationProvider(),
+                    forceProvisioning: true,
+                    cancellationToken: TestContext.Current.CancellationToken);
+                Assert.Equal(ConnectionEndpoint.DeviceProvisioningService, connectionClient.CurrentEndpoint);
+
+                await connectionClient.DisconnectAsync(null, TestContext.Current.CancellationToken)
+                    .WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
+
+                // The disconnect cancels provisioning even though the publish is still in flight.
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                    async () => await provisioning.WaitAsync(s_testTimeout, TestContext.Current.CancellationToken));
+                Assert.Equal(1, mockDps.RegistrationCount);
+            }
+            finally
+            {
+                hubPuback.TrySetResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success });
+            }
+
+            await hubPublish.WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
         }
 
         [Fact]
