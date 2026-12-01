@@ -8,7 +8,10 @@ GitHub Actions (`.github/workflows/codeql-dotnet.yml`, `ci-dotnet-format.yml`
 and `ci-dotnet-vulnerable-packages.yml`). CodeQL runs weekly on Monday at
 12:00 UTC; the advisory scan runs daily at 13:00 UTC. Disable or delete any
 existing Azure DevOps pipelines for these checks and remove their required-check
-or build-validation policies; use the GitHub Actions checks instead.
+or build-validation policies; use the GitHub Actions checks instead. Each of
+these workflows ends with a gate job named after the workflow (`codeql-dotnet`,
+`ci-dotnet-format`, `ci-dotnet-vulnerable-packages`): the check name for
+rulesets to require.
 
 Create a separate Azure Pipeline using **Existing Azure Pipelines YAML file** for
 each entry point below. All pipelines also support **Run pipeline**.
