@@ -47,7 +47,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
         private static readonly TokenRequestContext s_iotHubServiceTokenRequest = new(["https://iothubs.azure.net/.default"]);
 
         /// <summary>
-        /// Gets the IoT hub service token into the shared cache. <see cref="IotHubServiceTokenFixture"/> calls this before any test starts.
+        /// Gets the IoT hub service token into the shared cache. <see cref="IntegrationTestAssemblyFixture"/> calls this before any test starts.
         /// </summary>
         public static async ValueTask CacheIotHubServiceTokenAsync(CancellationToken cancellationToken)
         {
@@ -287,6 +287,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
                 {
                     if (e.Message.Contains("NotAuthorized"))
                     {
+                        System.Diagnostics.Trace.TraceWarning("Retrying after an authorization failure: {0}", e.Message);
                         await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
                     }
                     else
@@ -314,6 +315,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
                 {
                     if (e.Message.Contains("NotAuthorized"))
                     {
+                        System.Diagnostics.Trace.TraceWarning("Retrying after an authorization failure: {0}", e.Message);
                         await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
                     }
                     else
