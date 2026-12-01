@@ -39,9 +39,20 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
         }
 
         // IoT hub service calls use Microsoft Entra ID: the test hubs accept no shared access policy keys. The Azure CLI
-        // sign-in (in CI, the AzureCLI@2 task's) issues and renews the tokens; the first call may start a slow CLI process.
+        // sign-in (in CI, the AzureCLI@2 task's) issues and renews the tokens.
         private static readonly TokenCredential s_iotHubServiceCredential = new CachedTokenCredential(
             new AzureCliCredential(new AzureCliCredentialOptions { ProcessTimeout = TimeSpan.FromMinutes(1) }));
+
+        // The scope the IoT hub service clients request their tokens for.
+        private static readonly TokenRequestContext s_iotHubServiceTokenRequest = new(["https://iothubs.azure.net/.default"]);
+
+        /// <summary>
+        /// Gets the IoT hub service token into the shared cache. <see cref="IotHubServiceTokenFixture"/> calls this before any test starts.
+        /// </summary>
+        public static async ValueTask CacheIotHubServiceTokenAsync(CancellationToken cancellationToken)
+        {
+            await s_iotHubServiceCredential.GetTokenAsync(s_iotHubServiceTokenRequest, cancellationToken);
+        }
 
         public static ServiceClient GetMQTTv3IotHubServiceClient() => ServiceClient.Create(MQTTv3IotHubHostName, s_iotHubServiceCredential);
 
