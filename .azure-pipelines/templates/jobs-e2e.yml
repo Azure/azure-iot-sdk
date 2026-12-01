@@ -54,7 +54,7 @@ jobs:
         persistCredentials: false
       - template: steps-e2e-framework.yml
         parameters:
-          revision: b02ad4550a7904844cde29cfe6fd3c4a8dd9f265
+          revision: e68158f72174c66491b7966479116638b186874d
       - task: AzureCLI@2
         name: configure
         displayName: Provision and encrypt test configuration
