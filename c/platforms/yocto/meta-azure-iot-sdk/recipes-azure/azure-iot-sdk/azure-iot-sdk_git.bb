@@ -11,22 +11,28 @@ SECTION = "libs"
 LICENSE = "MIT & (EPL-2.0 | EDL-1.0)"
 LIC_FILES_CHKSUM = " \
     file://../LICENSE;md5=383e8100f32a37cb8ab324979b03d266 \
-    file://deps/azure-sdk-for-c/LICENSE;md5=2fad5f5ca21999718a06030e56ab52c8 \
+    file://${WORKDIR}/deps/azure-sdk-for-c/LICENSE;md5=2fad5f5ca21999718a06030e56ab52c8 \
     file://${WORKDIR}/deps/paho.mqtt.c/epl-v20;md5=d9fc0efef5228704e7f5b37f27192723 \
     file://${WORKDIR}/deps/paho.mqtt.c/edl-v10;md5=3adfcc70f5aeb7a44f3f9b495aa1fbf3 \
 "
 
 require azure-iot-sdk-src.inc
 
-# CMake fetches Paho at configure time; Yocto fetches it here instead. Keep the
-# revision in step with PAHO_C_TAG (c/adapters/paho/CMakeLists.txt).
-# azure-sdk-for-c is vendored in the source tree (c/deps/azure-sdk-for-c).
+# CMake fetches these at configure time; Yocto fetches them here instead. Keep
+# the revisions in step with AZ_SDK_C_TAG (c/CMakeLists.txt at SRCREV_sdk) and
+# PAHO_C_TAG (c/adapters/paho/CMakeLists.txt).
+# Sources that vendor azure-sdk-for-c in c/deps/azure-sdk-for-c ignore its fetch
+# here; it serves a SRCREV_sdk from before that. Remove it, and its
+# FETCHCONTENT_SOURCE_DIR and license entry, once SRCREV_sdk vendors it.
 SRC_URI += " \
+    git://github.com/Azure/azure-sdk-for-c.git;protocol=https;nobranch=1;name=azure-sdk-for-c;destsuffix=deps/azure-sdk-for-c \
     git://github.com/eclipse/paho.mqtt.c.git;protocol=https;nobranch=1;name=paho;destsuffix=deps/paho.mqtt.c \
 "
+# 1.5.0
+SRCREV_azure-sdk-for-c = "6d6e634a3bb7f4d6bb5666ec8e1005ecd248e635"
 # v1.3.16
 SRCREV_paho = "4a939ddb01eea581a32fd6f0adcfee51b91d2601"
-SRCREV_FORMAT = "sdk_paho"
+SRCREV_FORMAT = "sdk_azure-sdk-for-c_paho"
 
 S = "${WORKDIR}/git/c"
 
@@ -46,10 +52,13 @@ EXTRA_OECMAKE = " \
     -DAZ_IOT_BUILD_TESTS=OFF \
     -DAZ_IOT_BUILD_SAMPLES=OFF \
     -DAZ_IOT_WARNINGS_AS_ERRORS=OFF \
+    -DFETCHCONTENT_SOURCE_DIR_AZURE_SDK_FOR_C=${WORKDIR}/deps/azure-sdk-for-c \
     -DFETCHCONTENT_SOURCE_DIR_PAHO_MQTT_C=${WORKDIR}/deps/paho.mqtt.c \
 "
+# azure-sdk-for-c otherwise clones vcpkg when no toolchain file is given.
+export AZURE_SDK_DISABLE_AUTO_VCPKG = "1"
 
-# Paho's sources are outside ${S}: keep their build paths out of the output.
+# The bundled sources are outside ${S}: keep their build paths out of the output.
 DEBUG_PREFIX_MAP:append = " \
     -fmacro-prefix-map=${WORKDIR}/deps=${TARGET_DBGSRC_DIR}/deps \
     -fdebug-prefix-map=${WORKDIR}/deps=${TARGET_DBGSRC_DIR}/deps \

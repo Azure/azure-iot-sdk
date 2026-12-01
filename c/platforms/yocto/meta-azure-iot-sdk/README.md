@@ -38,10 +38,12 @@ A selected component that does not build fails `do_install`.
   commit on `main` and `PV` to that commit's `AZ_IOT_VERSION_STRING` (`-` -> `~`).
   For a release, the last pull request before the tag sets them to the `main` head
   it branched from: the tagged commit then differs from it only in this layer.
-- Eclipse Paho MQTT C is fetched by bitbake, not by CMake, and passed with
-  `FETCHCONTENT_SOURCE_DIR_PAHO_MQTT_C`. Its `SRCREV` in `azure-iot-sdk_git.bb`
-  must match `PAHO_C_TAG`. azure-sdk-for-c is vendored in the source tree
-  (`c/deps/azure-sdk-for-c`).
+- azure-sdk-for-c and Eclipse Paho MQTT C are fetched by bitbake, not by CMake,
+  and passed with `FETCHCONTENT_SOURCE_DIR_*`. Their `SRCREV`s in
+  `azure-iot-sdk_git.bb` must match `AZ_SDK_C_TAG` (at `SRCREV_sdk`) and
+  `PAHO_C_TAG`. Sources that vendor azure-sdk-for-c (`c/deps/azure-sdk-for-c`)
+  build that copy and ignore the fetched one, which stays until `SRCREV_sdk`
+  vendors it too.
 - To build another source, e.g. a local checkout, set in `local.conf`:
 
   ```
