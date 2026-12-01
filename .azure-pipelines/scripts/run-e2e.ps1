@@ -74,10 +74,12 @@ try {
             foreach ($name in @('IOTHUB_HOSTNAME', 'IOT_DPS_CONNECTION_STRING', 'IOT_DPS_ID_SCOPE')) {
                 if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Missing $name in test configuration." }
             }
+            # The longhaul device is provisioned once; a stalled assignment fails the whole run.
+            $env:E2E_WARM_UP_DPS = 'true'
             $env:LONGHAUL_OUTPUT_DIRECTORY = Join-Path $env:BUILD_SOURCESDIRECTORY 'longhaul-results'
             New-Item -ItemType Directory -Force $env:LONGHAUL_OUTPUT_DIRECTORY | Out-Null
             $testArguments += @('--filter', 'Category=Longhaul&LonghaulScenario=UnifiedMQTTv3Hub')
-            $testArguments += @('--logger', 'console;verbosity=normal', '--', 'xunit.diagnosticMessages=true')
+            $testArguments += @('--logger', 'console;verbosity=normal', '--', 'xUnit.DiagnosticMessages=true')
         }
         default { throw 'Unknown test suite.' }
     }
