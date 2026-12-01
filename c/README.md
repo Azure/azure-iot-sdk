@@ -3,7 +3,9 @@
 
 # Azure IoT C SDK
 
-[![ci-c](https://github.com/Azure/azure-iot-sdk/actions/workflows/ci-c.yml/badge.svg?branch=main)](https://github.com/Azure/azure-iot-sdk/actions/workflows/ci-c.yml)
+| Pipeline | Status |
+| --- | --- |
+| ci-c-e2e | [![ci-c-e2e](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2Fci-c-e2e?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=569&branchName=main) |
 
 A C99 device SDK for Azure IoT Hub and the Azure IoT Hub Device Provisioning Service (DPS),
 built for constrained and embedded devices.
