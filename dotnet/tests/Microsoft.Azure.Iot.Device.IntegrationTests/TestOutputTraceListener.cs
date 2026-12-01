@@ -2,6 +2,7 @@
 // See LICENSE file in the project root for full license information.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using Xunit;
@@ -10,7 +11,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
 {
     /// <summary>
     /// Writes the SDK's <see cref="Trace"/> messages, with a UTC timestamp, to the output of the test that caused them, so
-    /// that a failed test's results show what the SDK was doing.
+    /// that a failed test's results show what the SDK was doing. Longhaul tests are left out.
     /// </summary>
     public sealed class TestOutputTraceListener : TraceListener
     {
@@ -31,6 +32,13 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
 
         public override void WriteLine(string? message)
         {
+            // Test output is kept in memory until the test ends, and longhaul tests fail on managed memory growth.
+            if (TestContext.Current.Test?.Traits.TryGetValue("Category", out IReadOnlyCollection<string>? categories) == true
+                && categories.Contains("Longhaul"))
+            {
+                return;
+            }
+
             try
             {
                 TestContext.Current.TestOutputHelper?.WriteLine($"[{DateTime.UtcNow.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture)}] {message}");
