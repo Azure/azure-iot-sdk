@@ -30,7 +30,8 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
             if (string.Equals(Environment.GetEnvironmentVariable("E2E_WARM_UP_DPS"), "true", StringComparison.OrdinalIgnoreCase))
             {
                 await Setup.WarmUpDeviceProvisioningServiceAsync(
-                    devicesPerRound: 4,
+                    devicesPerRound: 8,
+                    cleanRoundsRequired: 3,
                     registrationTimeout: TimeSpan.FromSeconds(20),
                     warmUpTimeout: TimeSpan.FromMinutes(5),
                     TestContext.Current.CancellationToken);

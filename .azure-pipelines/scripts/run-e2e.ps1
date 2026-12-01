@@ -27,7 +27,7 @@ try {
             $env:E2E_WARM_UP_DPS = 'true'
             $testArguments += @('--filter', 'Category!=CertificateManagement&Category!=Longhaul')
             $testArguments += $hangDiagnosticArguments
-            $testArguments += @('--collect', 'XPlat Code Coverage', '--', 'xunit.parallelizeAssembly=true', 'xunit.diagnosticMessages=true')
+            $testArguments += @('--collect', 'XPlat Code Coverage', '--', 'xunit.parallelizeAssembly=true', 'xUnit.DiagnosticMessages=true')
         }
         'csr' {
             $index = $env:DEVICE_INDEX
