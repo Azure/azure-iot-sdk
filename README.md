@@ -1,8 +1,7 @@
 # Azure IoT SDK
 
-[![ci-c](https://github.com/Azure/azure-iot-sdk/actions/workflows/ci-c.yml/badge.svg?branch=main)](https://github.com/Azure/azure-iot-sdk/actions/workflows/ci-c.yml)
-[![ci-dotnet](https://github.com/Azure/azure-iot-sdk/actions/workflows/ci-dotnet.yml/badge.svg?branch=main)](https://github.com/Azure/azure-iot-sdk/actions/workflows/ci-dotnet.yml)
-
+[![ci-c](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2Fci-c-e2e?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=569&branchName=main)
+[![ci-dotnet](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2F.NET%2Fci-dotnet?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=565&branchName=main)
 Device SDKs for Azure IoT Hub Device Provisioning Service (DPS) and Azure IoT Hub, all in one repository.
 
 ## Table of Contents
