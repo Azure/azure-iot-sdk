@@ -162,15 +162,23 @@ namespace TpmAuthenticationSample
                 var policy = new PolicyTree(_endorsementKey.nameAlg);
                 policy.SetPolicyRoot(new TpmPolicySecret(TpmHandle.RhEndorsement, false, 0, Array.Empty<byte>(), Array.Empty<byte>()));
                 AuthSession endorsementKeySession = _tpm2.StartAuthSessionEx(TpmSe.Policy, _endorsementKey.nameAlg);
-                endorsementKeySession.RunPolicy(_tpm2, policy);
-                endorsementKeySession.Attrs &= ~SessionAttr.ContinueSession;
+                byte[] activationSecret;
+                try
+                {
+                    endorsementKeySession.RunPolicy(_tpm2, policy);
+                    endorsementKeySession.Attrs &= ~SessionAttr.ContinueSession;
 
-                // Only this TPM's endorsement key can recover the secret that the key is wrapped with.
-                byte[] activationSecret = _tpm2[Array.Empty<byte>(), endorsementKeySession].ActivateCredential(
-                    new TpmHandle(StorageRootKeyHandle),
-                    new TpmHandle(EndorsementKeyHandle),
-                    credential.credential,
-                    encryptedSecret);
+                    // Only this TPM's endorsement key can recover the secret that the key is wrapped with.
+                    activationSecret = _tpm2[Array.Empty<byte>(), endorsementKeySession].ActivateCredential(
+                        new TpmHandle(StorageRootKeyHandle),
+                        new TpmHandle(EndorsementKeyHandle),
+                        credential.credential,
+                        encryptedSecret);
+                }
+                finally
+                {
+                    _tpm2._AllowErrors().FlushContext(endorsementKeySession.Handle);
+                }
 
                 TpmPrivate importedKey = _tpm2.Import(
                     new TpmHandle(StorageRootKeyHandle),
