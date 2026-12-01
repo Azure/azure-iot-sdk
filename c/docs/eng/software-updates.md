@@ -2104,11 +2104,11 @@ Operations MUST NOT be long-blocking. Each `do_work` invocation MUST process at 
 
 ## 14. The azure-sdk-for-c dependency
 
-`azure-sdk-for-c` (fetched at a pinned tag) provides the JSON reader and base64 decoder the engine
+`azure-sdk-for-c` (vendored in `c/deps/azure-sdk-for-c`) provides the JSON reader and base64 decoder the engine
 builds on. The request, manifest and install-result types are the SDK's own (`az_iot_su.h`);
 nothing of its Device Update client module is used.
 
-azure-sdk-for-c is archived at 1.5.0: it takes no fixes, so the SDK owns what it needs to change.
+azure-sdk-for-c is archived: it takes no upstream fixes, so the SDK owns what it needs to change.
 
 **What azure-sdk-for-c does NOT provide:**
 - State machine / workflow orchestration.

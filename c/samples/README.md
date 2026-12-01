@@ -89,7 +89,7 @@ The SDK is a C99 library built with CMake. You need a C99 compiler, CMake and th
 listed for your platform below, whichever compiler you pick. The SDK itself needs CMake 3.21 or
 newer (the minimum set in [c/CMakeLists.txt](../CMakeLists.txt)); the `cmake --preset` commands
 in these READMEs need CMake 3.25 or newer, to read [c/CMakePresets.json](../CMakePresets.json).
-The build fetches Paho MQTT C and azure-sdk-for-c itself.
+The build fetches Paho MQTT C itself; azure-sdk-for-c is vendored in `c/deps`.
 
 **Linux** (Debian/Ubuntu package names):
 

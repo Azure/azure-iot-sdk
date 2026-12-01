@@ -1,8 +1,8 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-# cmocka unit-test framework. Same framework azure-sdk-for-c uses. Fetched via
-# FetchContent for the same reason as azure-sdk-for-c (no vcpkg dependency).
+# cmocka unit-test framework, the one azure-sdk-for-c uses. Fetched via FetchContent
+# (no vcpkg dependency).
 include(FetchContent)
 
 # cmocka's signed release tarball from cmocka.org, pinned by hash; keep it in
@@ -1265,6 +1265,45 @@ endif()
 
 # Fuzz targets: libFuzzer executables with AZ_IOT_BUILD_FUZZERS, corpus replays otherwise.
 add_subdirectory(fuzz)
+
+# The vendored azure-sdk-for-c's own unit tests (deps/azure-sdk-for-c/sdk/tests), from its
+# unmodified CMake files. Its root CMakeLists.txt builds them with UNIT_TESTING, which also puts
+# its strict warning flags on the libraries the SDK ships, so here they get the variables that
+# option sets instead.
+if(NOT AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C)
+    list(APPEND CMAKE_MODULE_PATH "${AZ_IOT_AZURE_SDK_FOR_C_DIR}/cmake-modules")
+    set(CMOCKA_LIB cmocka)
+    # Not cmocka's cached DEFAULT_C_COMPILE_FLAGS: upstream builds its tests without them.
+    set(DEFAULT_C_COMPILE_FLAGS "")
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU")
+        set(NO_CLOBBERED_WARNING "-Wno-clobbered")
+    endif()
+    foreach(_pal IN ITEMS az_win32 az_posix az_noplatform)
+        if(TARGET ${_pal})
+            set(PAL ${_pal})
+        endif()
+    endforeach()
+    foreach(_suite IN ITEMS core iot/adu iot/common iot/hub iot/provisioning)
+        add_subdirectory("${AZ_IOT_AZURE_SDK_FOR_C_DIR}/sdk/tests/${_suite}"
+            "${CMAKE_CURRENT_BINARY_DIR}/azure-sdk-for-c/${_suite}")
+    endforeach()
+    # Its private headers, which sdk/tests/core finds from CMAKE_SOURCE_DIR (c/ here).
+    target_include_directories(az_core_test PRIVATE "${AZ_IOT_AZURE_SDK_FOR_C_DIR}/sdk/src/azure/core")
+    # Upstream builds with the compiler's default dialect; its JSON tests use strdup().
+    set_target_properties(az_core_test PROPERTIES C_EXTENSIONS ON)
+    # Upstream's create_map_file passes ld64's -map to Clang; GNU ld rejects it.
+    if(NOT APPLE)
+        foreach(_test IN ITEMS az_core_test az_iot_adu_test az_iot_common_test az_iot_hub_test az_iot_provisioning_test)
+            get_target_property(_link_options ${_test} LINK_OPTIONS)
+            list(FILTER _link_options EXCLUDE REGEX "^-Wl,-map,")
+            set_target_properties(${_test} PROPERTIES LINK_OPTIONS "${_link_options}")
+        endforeach()
+        unset(_test)
+        unset(_link_options)
+    endif()
+    unset(_pal)
+    unset(_suite)
+endif()
 
 # ---------------------------------------------------------------------------
 # End-to-end (e2e) test suite.

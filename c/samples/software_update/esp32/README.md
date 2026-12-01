@@ -213,11 +213,6 @@ production software updates roots compiled into the SDK. See
   shell (`export.sh`, `export.ps1` or `export.bat`).
 - An **ESP32 board with 4 MB flash** (for example ESP32-DevKitC with an
   ESP32-WROOM-32 module) and its USB serial port.
-- The `azure-sdk-for-c` submodule, which the ESP-IDF build compiles from source:
-
-  ```sh
-  git submodule update --init c/deps/azure-sdk-for-c
-  ```
 
 From the ESP Component Registry: `espressif/esp_secure_cert_mgr` (device identity, an exact
 version) and `espressif/ethernet_init`, at the version ESP-IDF's `protocol_examples_common`

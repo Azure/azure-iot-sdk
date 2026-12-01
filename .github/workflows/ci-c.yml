@@ -411,7 +411,8 @@ jobs:
       - name: Verify the requested standard is in effect
         # Fails if any first-party object would build under another standard,
         # e.g. a hard-coded C99. The last -std= on a compile line wins. _deps/
-        # is excluded: azure-sdk-for-c pins its own C_STANDARD 99. CMake spells
+        # and the vendored azure-sdk-for-c (library and its upstream tests) are
+        # excluded: azure-sdk-for-c pins its own C_STANDARD 99. CMake spells
         # C23 as -std=c2x or -std=c23 depending on its version.
         working-directory: c/build/${{ matrix.std }}-strict
         run: |
@@ -422,7 +423,7 @@ jobs:
             obj != "" && /^ *FLAGS = / {
               std = "none"; n = split($0, a, " ")
               for (i = 1; i <= n; i++) if (a[i] ~ /^-std=/) std = a[i]
-              if (obj !~ /^_deps\//) {
+              if (obj !~ /^(_deps|deps\/azure-sdk-for-c|tests\/azure-sdk-for-c)\//) {
                 checked++
                 if (std !~ want) { print "::error::" obj " builds with " std; bad = 1 }
               }
@@ -1330,13 +1331,13 @@ jobs:
             exit 1
           fi
           test ! -e "$AZ_IOT_CONFIGURED_PREFIX"
-          # Installed dependencies are used, not fetched.
+          # Installed dependencies are used, not built from source.
           if [ -n "$AZ_IOT_DEPS" ]; then
             shopt -s nullglob
-            fetched=(build/install/_deps/azure_sdk_for_c-* build/install/_deps/paho_mqtt_c-*)
+            fetched=(build/install/deps/azure-sdk-for-[c] build/install/_deps/paho_mqtt_c-*)
             shopt -u nullglob
             if [ "${#fetched[@]}" -ne 0 ]; then
-              echo "::error::fetched instead of using $AZ_IOT_DEPS: ${fetched[*]}"
+              echo "::error::built instead of using $AZ_IOT_DEPS: ${fetched[*]}"
               exit 1
             fi
           fi
@@ -1753,8 +1754,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          # The ESP-IDF component builds azure-sdk-for-c from c/deps.
-          submodules: true
       - name: Build
         env:
           SAMPLE: ${{ matrix.sample }}

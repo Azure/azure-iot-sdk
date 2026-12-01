@@ -22,8 +22,8 @@ built for constrained and embedded devices.
 - **Pluggable MQTT.** Any MQTT client library can be used through a small adapter interface.
   Eclipse Paho C is the default.
 - **Built on [azure-sdk-for-c](https://github.com/Azure/azure-sdk-for-c)** for spans, JSON,
-  logging, and the IoT Hub and DPS MQTT topic formats. It is fetched at a pinned tag
-  (`AZ_SDK_C_TAG`).
+  logging, and the IoT Hub and DPS MQTT topic formats. The upstream repository is archived; its
+  sources are vendored in [deps/azure-sdk-for-c](../deps/azure-sdk-for-c/VENDORED.md).
 
 ## Layers
 

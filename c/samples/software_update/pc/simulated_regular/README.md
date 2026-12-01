@@ -225,8 +225,7 @@ default).
 
 ### Prerequisites
 
-The build fetches its CMake dependencies (Paho MQTT, azure-sdk-for-c)
-automatically, so you only need a toolchain, CMake, and OpenSSL on the host.
+The build fetches Paho MQTT automatically (azure-sdk-for-c is in the repository), so you only need a toolchain, CMake, and OpenSSL on the host.
 
 **Linux** (Debian/Ubuntu package names shown; adjust for your distro):
 
@@ -320,8 +319,8 @@ cd /azure-iot-sdk/c/build/linux-gcc-debug/samples/software_update
 ./az_iot_sample_simulated_regular
 ```
 
-> The container needs outbound network access to clone the repo, fetch CMake
-> dependencies (Paho MQTT, azure-sdk-for-c), and reach your DPS.
+> The container needs outbound network access to clone the repo, fetch Paho MQTT,
+> and reach your DPS.
 
 </details>
 
