@@ -845,9 +845,20 @@ namespace Microsoft.Azure.Iot.Device
         internal async Task ConnectToHubAsync(ConnectionContext connectionContext, CancellationToken cancellationToken)
         {
             // From here on, every connection this client establishes targets IoT hub, so every connection (including the
-            // ones the connection layer re-establishes on its own) runs the device presence flow.
-            Trace.TraceInformation("ConnectionClient's current endpoint is now IoT Hub");
-            CurrentEndpoint = ConnectionEndpoint.IotHub;
+            // ones the connection layer re-establishes on its own) runs the device presence flow. A canceled provisioning
+            // run can still be finishing a step that does not observe cancellation, such as a TPM key import, so take
+            // ownership away from it here, together with targeting IoT hub, to keep its cleanup from resetting the endpoint.
+            lock (_currentProvisioningRunLock)
+            {
+                if (Volatile.Read(ref _currentProvisioningRun) != null)
+                {
+                    CancelCurrentProvisioningFlow();
+                    Volatile.Write(ref _currentProvisioningRun, null);
+                }
+
+                Trace.TraceInformation("ConnectionClient's current endpoint is now IoT Hub");
+                CurrentEndpoint = ConnectionEndpoint.IotHub;
+            }
 
             // Tell the connection layer whether this client could actually re-provision -- that is, whether it holds the
             // inputs of a previous provisioning run. A device connected with credentials the application supplied

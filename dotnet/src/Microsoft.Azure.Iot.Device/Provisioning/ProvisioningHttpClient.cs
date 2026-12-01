@@ -110,7 +110,9 @@ namespace Microsoft.Azure.Iot.Device.Provisioning
 
             while (true)
             {
-                if (operation.Status != ProvisioningRegistrationStatus.Assigning)
+                // An unassigned registration is still being processed, so it is polled just like one that is assigning.
+                if (operation.Status != ProvisioningRegistrationStatus.Assigning
+                    && operation.Status != ProvisioningRegistrationStatus.Unassigned)
                 {
                     // The service may finish the registration without handing back an operation to poll.
                     DeviceRegistrationResult result = operation.RegistrationState

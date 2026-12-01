@@ -293,6 +293,82 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         }
 
         [Fact]
+        public async Task ARunCanceledDuringTheFinalTpmKeyImportLeavesACachedReconnectThatStartedMeanwhileAlone()
+        {
+            byte[] firstHubKey = Encoding.UTF8.GetBytes("some-first-hub-key-for-unit-tests");
+            byte[] secondHubKey = Encoding.UTF8.GetBytes("some-second-hub-key-for-unit-tests");
+            int registrations = 0;
+            FakeDpsHandler dps = new(request =>
+            {
+                if (!request.Headers.Contains("Authorization"))
+                {
+                    return Respond(HttpStatusCode.Unauthorized, new JsonObject { ["authenticationKey"] = Convert.ToBase64String(PrimaryKey) }.ToJsonString());
+                }
+
+                return Respond(HttpStatusCode.OK, AssignedTpm(Interlocked.Increment(ref registrations) == 1 ? firstHubKey : secondHubKey));
+            });
+
+            TaskCompletionSource secondHubKeyImportStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource finishSecondHubKeyImport = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            FakeTpm tpm = new()
+            {
+                OnImport = key =>
+                {
+                    if (!key.SequenceEqual(secondHubKey))
+                    {
+                        return Task.CompletedTask;
+                    }
+
+                    secondHubKeyImportStarted.TrySetResult();
+                    return finishSecondHubKeyImport.Task;
+                },
+            };
+            TpmAuthenticationProvider authentication = new(RegistrationId, IdScope, tpm);
+
+            using MockConnectionMqttClient mockMqttClient = CreateAcceptingMqttClient();
+            using TestConnectionClient connectionClient = CreateClient(mockMqttClient, dps);
+
+            await connectionClient
+                .ProvisionAndConnectAsync(CreateSettings(), authentication, cancellationToken: TestContext.Current.CancellationToken)
+                .WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
+
+            // Hold back the reconnect's CONNACK until the canceled run has finished cleaning up.
+            TaskCompletionSource allowReconnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            mockMqttClient.OnConnect = async _ =>
+            {
+                await allowReconnect.Task;
+                return new MqttConnectAck() { ResultCode = MqttConnectReasonCode.Success };
+            };
+
+            Task<ConnectionContext> forcedProvisioning = connectionClient.ProvisionAndConnectAsync(
+                CreateSettings(),
+                authentication,
+                forceProvisioning: true,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            await secondHubKeyImportStarted.Task.WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
+            await connectionClient.DisconnectAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+            // The application reconnects to the cached assignment while the TPM is still importing the canceled run's key.
+            Task<ConnectionContext> reconnect = connectionClient.ProvisionAndConnectAsync(
+                CreateSettings(),
+                authentication,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            finishSecondHubKeyImport.SetResult();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                async () => await forcedProvisioning.WaitAsync(s_testTimeout, TestContext.Current.CancellationToken));
+
+            // The canceled run ending did not take the endpoint away from the reconnect.
+            Assert.Equal(ConnectionEndpoint.IotHub, connectionClient.CurrentEndpoint);
+
+            allowReconnect.SetResult();
+            ConnectionContext context = await reconnect.WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
+            Assert.Equal(AssignedHub, context.IotHubHostName);
+            Assert.Equal(ConnectionEndpoint.IotHub, connectionClient.CurrentEndpoint);
+        }
+
+        [Fact]
         public async Task IotHubTokensWaitForTheIotHubKeyWhileRegistrationHoldsTheChallengeKey()
         {
             byte[] dpsKey = Encoding.UTF8.GetBytes("some-dps-key-for-unit-tests");
@@ -621,6 +697,38 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
             TimeSpan secondPollDelay = Stopwatch.GetElapsedTime(pollRequests[0].Timestamp, pollRequests[1].Timestamp);
             Assert.True(firstPollDelay >= TimeSpan.FromMilliseconds(2900), $"Polled {firstPollDelay} after registering, sooner than the service's Retry-After of 3s.");
             Assert.True(secondPollDelay >= TimeSpan.FromMilliseconds(1900), $"Polled again after {secondPollDelay}, sooner than the minimum polling interval of 2s.");
+        }
+
+        [Fact]
+        public async Task ProvisioningOverHttpKeepsPollingWhileTheRegistrationIsUnassigned()
+        {
+            FakeDpsHandler dps = new(request =>
+            {
+                if (!request.Headers.Contains("Authorization"))
+                {
+                    return Respond(HttpStatusCode.Unauthorized, new JsonObject { ["authenticationKey"] = Convert.ToBase64String(PrimaryKey) }.ToJsonString());
+                }
+
+                // Device Provisioning Service reports a registration it has not finished processing as unassigned,
+                // without a registration state.
+                return request.Method == HttpMethod.Put
+                    ? Respond(HttpStatusCode.Accepted, new RegistrationOperationStatus { OperationId = OperationId, Status = ProvisioningRegistrationStatus.Unassigned })
+                    : Respond(HttpStatusCode.OK, AssignedTpm(PrimaryKey));
+            });
+
+            using MockConnectionMqttClient mockMqttClient = CreateAcceptingMqttClient();
+            using TestConnectionClient connectionClient = CreateClient(mockMqttClient, dps);
+
+            ConnectionContext context = await connectionClient
+                .ProvisionAndConnectAsync(CreateSettings(), new TpmAuthenticationProvider(RegistrationId, IdScope, new FakeTpm()), cancellationToken: TestContext.Current.CancellationToken)
+                .WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
+
+            Assert.Equal(AssignedHub, context.IotHubHostName);
+
+            // Challenged, registered, then polled for the same operation.
+            Assert.Equal(3, dps.Requests.Count);
+            Assert.Equal(HttpMethod.Get, dps.Requests[2].Method);
+            Assert.Equal($"https://{GlobalDeviceEndpoint}/{IdScope}/registrations/{RegistrationId}/operations/{OperationId}?api-version=2026-11-02-preview", dps.Requests[2].Uri);
         }
 
         [Fact]
