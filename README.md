@@ -1,13 +1,14 @@
 # Azure IoT SDK
 
-[![ci-dotnet-build](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2F.NET%2Fci-dotnet-build?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=561&branchName=main)
-[![ci-dotnet-e2e-csr](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2F.NET%2Fci-dotnet-e2e-csr?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=566&branchName=main)
-[![ci-dotnet-e2e-mqttv5](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2F.NET%2Fci-dotnet-e2e-mqttv5?branchName=releases%2Fpublic-preview)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=570&branchName=releases%2Fpublic-preview)
-[![ci-dotnet](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2F.NET%2Fci-dotnet?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=565&branchName=main)
-
-[![ci-c-e2e-adu](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2Fci-c-e2e-adu?branchName=releases%2Fpublic-preview)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=576&branchName=releases%2Fpublic-preview)
-[![ci-c-e2e-mqttv5](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2Fci-c-e2e-mqttv5?branchName=releases%2Fpublic-preview)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=577&branchName=releases%2Fpublic-preview)
-[![ci-c-e2e](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2Fci-c-e2e?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=569&branchName=main)
+| Pipeline | Status |
+| --- | --- |
+| ci-dotnet-build | [![ci-dotnet-build](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2F.NET%2Fci-dotnet-build?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=561&branchName=main) |
+| ci-dotnet-e2e-csr | [![ci-dotnet-e2e-csr](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2F.NET%2Fci-dotnet-e2e-csr?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=566&branchName=main) |
+| ci-dotnet-e2e-mqttv5 | [![ci-dotnet-e2e-mqttv5](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2F.NET%2Fci-dotnet-e2e-mqttv5?branchName=releases%2Fpublic-preview)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=570&branchName=releases%2Fpublic-preview) |
+| ci-dotnet | [![ci-dotnet](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2F.NET%2Fci-dotnet?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=565&branchName=main) |
+| ci-c-e2e-adu | [![ci-c-e2e-adu](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2Fci-c-e2e-adu?branchName=releases%2Fpublic-preview)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=576&branchName=releases%2Fpublic-preview) |
+| ci-c-e2e-mqttv5 | [![ci-c-e2e-mqttv5](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2Fci-c-e2e-mqttv5?branchName=releases%2Fpublic-preview)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=577&branchName=releases%2Fpublic-preview) |
+| ci-c-e2e | [![ci-c-e2e](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2Fci-c-e2e?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=569&branchName=main) |
 
 Device SDKs for Azure IoT Hub Device Provisioning Service (DPS) and Azure IoT Hub, all in one repository.
 
