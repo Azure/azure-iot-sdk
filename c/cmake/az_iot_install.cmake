@@ -156,7 +156,9 @@ if(AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C)
     # The config file finds it with this module.
     install(FILES "${CMAKE_CURRENT_LIST_DIR}/Findazure-sdk-for-c.cmake" DESTINATION ${_az_iot_pkg_cmake_dir})
     # find_dependency() takes a numeric version only: drop a pre-release label (1.6.0-beta.1).
+    # The config file compares the full version string after finding it.
     string(REGEX MATCH "^[0-9]+(\\.[0-9]+)*" AZ_IOT_PACKAGE_AZURE_SDK_FOR_C_VERSION "${azure-sdk-for-c_VERSION}")
+    set(AZ_IOT_PACKAGE_AZURE_SDK_FOR_C_VERSION_STRING "${azure-sdk-for-c_VERSION}")
 else()
     install(FILES "${AZ_IOT_AZURE_SDK_FOR_C_DIR}/LICENSE" "${AZ_IOT_AZURE_SDK_FOR_C_DIR}/NOTICE.txt"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/${_az_iot_pkg}/azure-sdk-for-c")
