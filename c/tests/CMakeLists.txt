@@ -70,20 +70,6 @@ if(TARGET cmocka)
     endif()
 endif()
 
-# If cmocka built as a shared lib (e.g. on Windows when something forced
-# BUILD_SHARED_LIBS=ON), copy the DLL next to the test exe.
-function(az_iot_copy_cmocka_dll_next_to name)
-    if(WIN32 AND TARGET cmocka)
-        get_target_property(_cmocka_type cmocka TYPE)
-        if(_cmocka_type STREQUAL "SHARED_LIBRARY")
-            add_custom_command(TARGET ${name} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    $<TARGET_FILE:cmocka> $<TARGET_FILE_DIR:${name}>
-                VERBATIM)
-        endif()
-    endif()
-endfunction()
-
 # Helper to register a cmocka-based test executable.
 #
 # Pass NO_CTEST anywhere in the argument list to build the executable without
@@ -115,7 +101,17 @@ function(az_iot_add_cmocka_test name)
             set_tests_properties(${name} PROPERTIES LABELS race)
         endif()
     endif()
-    az_iot_copy_cmocka_dll_next_to(${name})
+    # If cmocka built as a shared lib (e.g. on Windows when something forced
+    # BUILD_SHARED_LIBS=ON), copy the DLL next to the test exe.
+    if(WIN32 AND TARGET cmocka)
+        get_target_property(_cmocka_type cmocka TYPE)
+        if(_cmocka_type STREQUAL "SHARED_LIBRARY")
+            add_custom_command(TARGET ${name} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_FILE:cmocka> $<TARGET_FILE_DIR:${name}>
+                VERBATIM)
+        endif()
+    endif()
 endfunction()
 
 # Test-support library: in-memory mqtt_iface mock used by multiple test exes.
@@ -1080,9 +1076,10 @@ if(NOT AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C)
     target_include_directories(az_core_test PRIVATE "${AZ_IOT_AZURE_SDK_FOR_C_DIR}/sdk/src/azure/core")
     # Upstream builds with the compiler's default dialect; its JSON tests use strdup().
     set_target_properties(az_core_test PROPERTIES C_EXTENSIONS ON)
+    set(_tests az_core_test az_iot_adu_test az_iot_common_test az_iot_hub_test az_iot_provisioning_test)
     # The libraries' feature switches (PRECONDITIONS, LOGGING) are directory definitions there.
     get_directory_property(_definitions DIRECTORY "${AZ_IOT_AZURE_SDK_FOR_C_DIR}" COMPILE_DEFINITIONS)
-    foreach(_test IN ITEMS az_core_test az_iot_adu_test az_iot_common_test az_iot_hub_test az_iot_provisioning_test)
+    foreach(_test IN LISTS _tests)
         if(_definitions)
             target_compile_definitions(${_test} PRIVATE ${_definitions})
         endif()
@@ -1090,7 +1087,6 @@ if(NOT AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C)
         # test's own directory, not in CMAKE_RUNTIME_OUTPUT_DIRECTORY (Windows shared builds).
         get_target_property(_test_binary_dir ${_test} BINARY_DIR)
         set_target_properties(${_test} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${_test_binary_dir}")
-        az_iot_copy_cmocka_dll_next_to(${_test})
         # Upstream's create_map_file passes ld64's -map to Clang; GNU ld rejects it.
         if(NOT APPLE)
             get_target_property(_link_options ${_test} LINK_OPTIONS)
@@ -1098,6 +1094,36 @@ if(NOT AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C)
             set_target_properties(${_test} PROPERTIES LINK_OPTIONS "${_link_options}")
         endif()
     endforeach()
+    # A shared cmocka must sit next to them on Windows. az_iot_add_cmocka_test's POST_BUILD copy
+    # only works in the directory that creates the target, so a custom target copies it here.
+    if(WIN32 AND TARGET cmocka)
+        get_target_property(_cmocka_type cmocka TYPE)
+        if(_cmocka_type STREQUAL "SHARED_LIBRARY")
+            # Not $<TARGET_FILE_DIR:test>: that would make this target depend on the tests.
+            get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+            set(_config_subdirectory "")
+            if(_multi_config)
+                set(_config_subdirectory "/$<CONFIG>")
+            endif()
+            set(_copy_commands "")
+            foreach(_test IN LISTS _tests)
+                get_target_property(_test_binary_dir ${_test} BINARY_DIR)
+                list(APPEND _copy_commands
+                    COMMAND ${CMAKE_COMMAND} -E make_directory "${_test_binary_dir}${_config_subdirectory}"
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:cmocka> "${_test_binary_dir}${_config_subdirectory}")
+            endforeach()
+            add_custom_target(az_copy_cmocka_dll_to_azure_sdk_for_c_tests ${_copy_commands} VERBATIM)
+            add_dependencies(az_copy_cmocka_dll_to_azure_sdk_for_c_tests cmocka)
+            foreach(_test IN LISTS _tests)
+                add_dependencies(${_test} az_copy_cmocka_dll_to_azure_sdk_for_c_tests)
+            endforeach()
+            unset(_copy_commands)
+            unset(_config_subdirectory)
+            unset(_multi_config)
+        endif()
+        unset(_cmocka_type)
+    endif()
+    unset(_tests)
     unset(_test)
     unset(_test_binary_dir)
     unset(_link_options)
