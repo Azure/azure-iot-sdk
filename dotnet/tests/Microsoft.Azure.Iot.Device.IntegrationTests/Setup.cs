@@ -71,31 +71,41 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
         }
 
         /// <summary>
-        /// Provisions rounds of devices at once until every device in a round is assigned and connected within
-        /// <paramref name="registrationTimeout"/>, and throws if no round does so before <paramref name="warmUpTimeout"/>.
+        /// Provisions rounds of devices at once, alternating X.509 and symmetric key enrollments, until
+        /// <paramref name="cleanRoundsRequired"/> rounds in a row have every device assigned and connected within
+        /// <paramref name="registrationTimeout"/>. Throws if that has not happened after <paramref name="warmUpTimeout"/>.
         /// </summary>
         /// <remarks>
-        /// A Device Provisioning Service that assigns devices to its IoT hub through its own identity can leave the first
-        /// registrations after it has been idle in the "assigning" state for minutes, past any test's timeout, while
-        /// later registrations are assigned in seconds. A stalled registration is abandoned and a new device tried.
+        /// A Device Provisioning Service that assigns devices to its IoT hub through its own identity can leave some of
+        /// its first registrations in the "assigning" state for minutes, past any test's timeout, while others are
+        /// assigned in seconds. A stalled registration is abandoned.
         /// </remarks>
         public static async ValueTask WarmUpDeviceProvisioningServiceAsync(
             int devicesPerRound,
+            int cleanRoundsRequired,
             TimeSpan registrationTimeout,
             TimeSpan warmUpTimeout,
             CancellationToken cancellationToken)
         {
             DateTime deadline = DateTime.UtcNow + warmUpTimeout;
-            for (int round = 1; ; round++)
+            int cleanRounds = 0;
+            for (int round = 1; cleanRounds < cleanRoundsRequired; round++)
             {
-                bool[] assigned = await Task.WhenAll(Enumerable.Range(0, devicesPerRound).Select(async _ =>
+                if (DateTime.UtcNow >= deadline)
+                {
+                    throw new TimeoutException(
+                        $"Device Provisioning Service did not assign every device within {registrationTimeout} in {cleanRoundsRequired} rounds in a row for {warmUpTimeout}.");
+                }
+
+                bool[] assigned = await Task.WhenAll(Enumerable.Range(0, devicesPerRound).Select(async device =>
                 {
                     using var registrationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     registrationCancellation.CancelAfter(registrationTimeout);
                     try
                     {
-                        await using UnifiedDeviceTestContext device = await CreateConnectedUnifiedConnectionClientWithSymmetricKeyAsync(
-                            cancellationToken: registrationCancellation.Token);
+                        await using UnifiedDeviceTestContext context = device % 2 == 0
+                            ? await CreateConnectedUnifiedConnectionClientAsync(testAgainstClassicHub: true, cancellationToken: registrationCancellation.Token)
+                            : await CreateConnectedUnifiedConnectionClientWithSymmetricKeyAsync(cancellationToken: registrationCancellation.Token);
                         return true;
                     }
                     // The client can wrap the cancellation, for example while connecting, so any failure after this
@@ -107,19 +117,10 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
                 }));
 
                 int assignedCount = assigned.Count(isAssigned => isAssigned);
+                cleanRounds = assignedCount == devicesPerRound ? cleanRounds + 1 : 0;
                 TestContext.Current.SendDiagnosticMessage(
-                    "Device Provisioning Service warm-up round {0}: {1} of {2} devices assigned within {3}.",
-                    round, assignedCount, devicesPerRound, registrationTimeout);
-                if (assignedCount == devicesPerRound)
-                {
-                    return;
-                }
-
-                if (DateTime.UtcNow >= deadline)
-                {
-                    throw new TimeoutException(
-                        $"Device Provisioning Service did not assign {devicesPerRound} devices within {registrationTimeout} in any round for {warmUpTimeout}.");
-                }
+                    "Device Provisioning Service warm-up round {0} at {1:HH:mm:ss}: {2} of {3} devices assigned within {4}.",
+                    round, DateTime.UtcNow, assignedCount, devicesPerRound, registrationTimeout);
             }
         }
 
