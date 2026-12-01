@@ -484,13 +484,15 @@ jobs:
           # valgrind is slow and its failures would be about the broker, not
           # about memory. az_iot_tests_fixed_sizes_refuse_overrides is excluded
           # too: it runs CMake and the compiler, not SDK code; other jobs run it.
+          # eng/sanitizers/memcheck.supp: uninitialised inputs of the vendored
+          # azure-sdk-for-c unit tests only.
           AZ_IOT_MQTT_BROKER_HOST: localhost
           AZ_IOT_MQTT_BROKER_PORT: '1883'
         working-directory: c/build/linux-gcc-debug
         run: |
           ctest --output-on-failure -E 'conformance|^az_iot_tests_fixed_sizes_refuse_overrides$' \
             --overwrite MemoryCheckCommand=/usr/bin/valgrind \
-            --overwrite "MemoryCheckCommandOptions=--error-exitcode=1 --leak-check=full --show-leak-kinds=definite,possible --track-origins=yes --errors-for-leak-kinds=definite,possible" \
+            --overwrite "MemoryCheckCommandOptions=--suppressions=${GITHUB_WORKSPACE}/c/eng/sanitizers/memcheck.supp --error-exitcode=1 --leak-check=full --show-leak-kinds=definite,possible --track-origins=yes --errors-for-leak-kinds=definite,possible" \
             -T memcheck
           if grep -lE "Defects: [1-9]" Testing/Temporary/MemoryChecker.*.log 2>/dev/null; then
             echo "::error::valgrind found memory defects"
