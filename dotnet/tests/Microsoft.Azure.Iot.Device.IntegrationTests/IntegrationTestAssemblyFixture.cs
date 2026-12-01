@@ -15,16 +15,26 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
     /// <item>Gets the IoT hub service token. <see cref="Microsoft.Azure.Devices.RegistryManager"/> requests tokens
     /// synchronously, so tests starting in parallel would otherwise block the thread-pool threads that the first Azure CLI
     /// token request needs to complete.</item>
+    /// <item>When <c>E2E_WARM_UP_DPS</c> is <c>true</c>, waits until Device Provisioning Service assigns devices promptly
+    /// (see <see cref="Setup.WarmUpDeviceProvisioningServiceAsync"/>).</item>
     /// </list>
     /// </summary>
     public sealed class IntegrationTestAssemblyFixture : IAsyncLifetime
     {
         private readonly TestOutputTraceListener _traceListener = new();
 
-        public ValueTask InitializeAsync()
+        public async ValueTask InitializeAsync()
         {
             Trace.Listeners.Add(_traceListener);
-            return Setup.CacheIotHubServiceTokenAsync(TestContext.Current.CancellationToken);
+            await Setup.CacheIotHubServiceTokenAsync(TestContext.Current.CancellationToken);
+            if (string.Equals(Environment.GetEnvironmentVariable("E2E_WARM_UP_DPS"), "true", StringComparison.OrdinalIgnoreCase))
+            {
+                await Setup.WarmUpDeviceProvisioningServiceAsync(
+                    devicesPerRound: 4,
+                    registrationTimeout: TimeSpan.FromSeconds(20),
+                    warmUpTimeout: TimeSpan.FromMinutes(5),
+                    TestContext.Current.CancellationToken);
+            }
         }
 
         public ValueTask DisposeAsync()

@@ -70,6 +70,57 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
             await s_iotHubServiceCredential.GetTokenAsync(s_iotHubServiceTokenRequest, cancellationToken);
         }
 
+        /// <summary>
+        /// Provisions rounds of devices at once until every device in a round is assigned and connected within
+        /// <paramref name="registrationTimeout"/>, and throws if no round does so before <paramref name="warmUpTimeout"/>.
+        /// </summary>
+        /// <remarks>
+        /// A Device Provisioning Service that assigns devices to its IoT hub through its own identity can leave the first
+        /// registrations after it has been idle in the "assigning" state for minutes, past any test's timeout, while
+        /// later registrations are assigned in seconds. A stalled registration is abandoned and a new device tried.
+        /// </remarks>
+        public static async ValueTask WarmUpDeviceProvisioningServiceAsync(
+            int devicesPerRound,
+            TimeSpan registrationTimeout,
+            TimeSpan warmUpTimeout,
+            CancellationToken cancellationToken)
+        {
+            DateTime deadline = DateTime.UtcNow + warmUpTimeout;
+            for (int round = 1; ; round++)
+            {
+                bool[] assigned = await Task.WhenAll(Enumerable.Range(0, devicesPerRound).Select(async _ =>
+                {
+                    using var registrationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    registrationCancellation.CancelAfter(registrationTimeout);
+                    try
+                    {
+                        await using UnifiedDeviceTestContext device = await CreateConnectedUnifiedConnectionClientWithSymmetricKeyAsync(
+                            cancellationToken: registrationCancellation.Token);
+                        return true;
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        return false;
+                    }
+                }));
+
+                int assignedCount = assigned.Count(isAssigned => isAssigned);
+                TestContext.Current.SendDiagnosticMessage(
+                    "Device Provisioning Service warm-up round {0}: {1} of {2} devices assigned within {3}.",
+                    round, assignedCount, devicesPerRound, registrationTimeout);
+                if (assignedCount == devicesPerRound)
+                {
+                    return;
+                }
+
+                if (DateTime.UtcNow >= deadline)
+                {
+                    throw new TimeoutException(
+                        $"Device Provisioning Service did not assign {devicesPerRound} devices within {registrationTimeout} in any round for {warmUpTimeout}.");
+                }
+            }
+        }
+
         public static ServiceClient GetMQTTv3IotHubServiceClient() => ServiceClient.Create(MQTTv3IotHubHostName, s_iotHubServiceCredential);
 
         public static RegistryManager GetMQTTv3IotHubRegistryManager() => RegistryManager.Create(MQTTv3IotHubHostName, s_iotHubServiceCredential);
