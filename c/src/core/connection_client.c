@@ -4068,7 +4068,7 @@ static void on_dps_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
               "register: status=%s operationId=%.*s; querying again in %u s",
               resp.operation_status == AZ_IOT_PROVISIONING_STATUS_UNASSIGNED ? "unassigned"
                                                                              : "assigning",
-              op_n,
+              (int)op_n,
               op_n > 0 ? c->dps_operation_id : "",
               (unsigned)resp.retry_after_seconds);
           c->dps_poll_due_ms = az_iot_time_mono_ms() + (uint64_t)resp.retry_after_seconds * 1000ull;
