@@ -162,9 +162,13 @@ $config = @{
     IOT_DPS_ID_SCOPE_MQTTV5 = $dps.properties.idScope
     IOT_DPS_GLOBAL_ENDPOINT_MQTTV5 = $dps.properties.deviceProvisioningHostName
 }
-$key = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
-$secure = ConvertTo-SecureString ($config | ConvertTo-Json -Compress) -AsPlainText -Force
 New-Item -ItemType Directory -Force $env:E2E_CONFIG_DIRECTORY | Out-Null
-ConvertFrom-SecureString $secure -Key $key |
-    Set-Content (Join-Path $env:E2E_CONFIG_DIRECTORY 'test-config.encrypted')
-Write-Host "##vso[task.setvariable variable=configKey;isOutput=true;issecret=true]$([Convert]::ToBase64String($key))"
+$configPath = Join-Path $env:E2E_CONFIG_DIRECTORY 'set_test_env_vars.ps1'
+try {
+    Set-Content $configPath ($config.GetEnumerator() |
+        ForEach-Object { "`$env:{0} = '{1}'" -f $_.Key, $_.Value.Replace("'", "''") })
+    & (Join-Path $PSScriptRoot 'protect-test-config.ps1') -Path $configPath
+}
+finally {
+    Remove-Item $configPath -Force -ErrorAction SilentlyContinue
+}
