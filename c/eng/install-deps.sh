@@ -2,9 +2,10 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 #
-# Build and install azure-sdk-for-c and Eclipse Paho C (static, with OpenSSL) at
-# the commits pinned in cgmanifest.json, for a build that uses installed
-# dependencies (AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C, AZ_IOT_USE_INSTALLED_PAHO).
+# Build and install azure-sdk-for-c (the vendored copy in deps/azure-sdk-for-c)
+# and Eclipse Paho C (static, with OpenSSL, at the commit pinned in
+# cgmanifest.json), for a build that uses installed dependencies
+# (AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C, AZ_IOT_USE_INSTALLED_PAHO).
 #
 #   eng/install-deps.sh <prefix> [azure-sdk-for-c] [paho]   (default: both)
 #
@@ -47,16 +48,13 @@ clone() {
 build_azure_sdk_for_c() {
     local type="$1" platform="$2" libdir="$3" build="${work}/azure-sdk-for-c-build-$1" generator=()
     if [ "${windows}" = 1 ]; then generator=(-G Ninja); fi
-    # Without a toolchain file, azure-sdk-for-c would clone vcpkg.
-    AZURE_SDK_DISABLE_AUTO_VCPKG=1 cmake -S "${work}/azure-sdk-for-c" -B "${build}" "${generator[@]}" \
+    cmake -S "${azure_sdk_for_c_dir}" -B "${build}" "${generator[@]}" \
         -DCMAKE_BUILD_TYPE="${type}" \
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
         -DAZ_PLATFORM_IMPL="${platform}" \
         -DUNIT_TESTING=OFF \
         -DTRANSPORT_CURL=OFF \
-        -DTRANSPORT_PAHO=OFF \
-        -DWARNINGS_AS_ERRORS=OFF \
-        -DAZ_SDK_C_NO_SAMPLES=ON
+        -DWARNINGS_AS_ERRORS=OFF
     cmake --build "${build}" --parallel \
         --target az_core az_iot_common az_iot_hub az_iot_provisioning "az_$(echo "${platform}" | tr '[:upper:]' '[:lower:]')"
     mkdir -p "${libdir}"
@@ -64,9 +62,9 @@ build_azure_sdk_for_c() {
 }
 
 if [[ "${components}" == *" azure-sdk-for-c "* ]]; then
-    clone azure-sdk-for-c https://github.com/Azure/azure-sdk-for-c 1.5.0
+    azure_sdk_for_c_dir="${root_dir}/deps/azure-sdk-for-c"
     mkdir -p "${prefix}/include"
-    cp -R "${work}/azure-sdk-for-c/sdk/inc/." "${prefix}/include/"
+    cp -R "${azure_sdk_for_c_dir}/sdk/inc/." "${prefix}/include/"
     if [ "${windows}" = 1 ]; then
         build_azure_sdk_for_c Release WIN32 "${prefix}/lib"
         build_azure_sdk_for_c Debug WIN32 "${prefix}/debug/lib"

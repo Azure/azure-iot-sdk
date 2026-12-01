@@ -5,7 +5,7 @@
 
 How coverage of the C SDK is measured and reported.
 
-Scope: first-party C code in `c/src/` and `c/adapters/`. Fetched dependencies (azure-sdk-for-c,
+Scope: first-party C code in `c/src/` and `c/adapters/`. Third-party dependencies (azure-sdk-for-c,
 cmocka, Paho), test code and samples are outside the denominator.
 
 ---
@@ -25,7 +25,7 @@ cmocka, Paho), test code and samples are outside the denominator.
 `-DAZ_IOT_ENABLE_COVERAGE=ON` (the `linux-gcc-coverage` preset sets it).
 
 - Flags are applied **per target**, to shipped library targets only. Setting `--coverage`
-  globally would instrument the fetched dependencies and pollute the denominator.
+  globally would instrument the third-party dependencies and pollute the denominator.
 - Test executables and test-support libraries are not instrumented.
 - The module is a no-op on MSVC.
 - A `coverage` custom target runs gcovr, when gcovr is installed.

@@ -49,7 +49,7 @@ endif()
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-# Keep MSVC C runtime aligned across this project and FetchContent'd dependencies.
+# Keep MSVC C runtime aligned across this project and its dependencies.
 # We use /MT[d] (static CRT) to match azure-sdk-for-c and produce self-contained
 # binaries with no Visual C++ Redistributable dependency.
 if(POLICY CMP0091)
@@ -79,56 +79,32 @@ endif()
 include(az_iot_options)
 include(compiler_warnings)
 include(az_iot_coverage)
-# Before any dependency is fetched, so dependencies are hardened too.
+# Before any dependency is added, so dependencies are hardened too.
 include(az_iot_hardening)
 
-# azure-sdk-for-c is a mandatory dependency.
+# azure-sdk-for-c is a mandatory dependency, vendored in deps/azure-sdk-for-c (VENDORED.md).
 #   az::core                 — spans, JSON, log, contexts, result codes.
 #   az::iot::hub             — MQTTv3 hub MQTT topic build/parse.
 #   az::iot::provisioning    — Azure DPS MQTT topic build/parse.
 # All three are MQTT-stack-agnostic; we feed their topic strings into our
-# adapter. Upstream is no longer published as a vcpkg port; the project's own
-# README recommends FetchContent. We pin to a release tag for reproducibility.
-# AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C uses an installed copy instead.
+# adapter. AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C uses an installed copy instead.
+set(AZ_IOT_AZURE_SDK_FOR_C_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps/azure-sdk-for-c")
 if(AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C)
-    # The release AZ_SDK_C_TAG pins, or a later compatible one.
-    find_package(azure-sdk-for-c 1.5.0 REQUIRED)
+    # The vendored version (deps/azure-sdk-for-c/sdk/inc/azure/core/az_version.h), or a later one.
+    find_package(azure-sdk-for-c 1.6.0 REQUIRED)
     message(STATUS "Using installed azure-sdk-for-c ${azure-sdk-for-c_VERSION} (${AZURE_SDK_FOR_C_INCLUDE_DIR})")
 else()
-    include(FetchContent)
-
-    # azure-sdk-for-c's AzureVcpkg.cmake still uses FetchContent_Populate() which
-    # CMake >= 3.30 deprecates (CMP0169). Suppress the resulting dev warning until
-    # upstream migrates. The policy set here is overridden by azure-sdk-for-c's own
-    # cmake_minimum_required(), so we also suppress developer warnings temporarily.
-    if(POLICY CMP0169)
-        cmake_policy(SET CMP0169 OLD)
-    endif()
-    set(CMAKE_SUPPRESS_DEVELOPER_WARNINGS ON CACHE INTERNAL "")
-    # Keep the commit for this tag in c/cgmanifest.json.
-    set(AZ_SDK_C_TAG "1.5.0" CACHE STRING "azure-sdk-for-c git tag/branch")
-    set(AZ_SDK_C_REPO "https://github.com/Azure/azure-sdk-for-c.git" CACHE STRING "azure-sdk-for-c git repository")
-
     # Disable the parts we never use to keep the build small.
     set(AZ_NO_PRECONDITION_CHECKING OFF CACHE BOOL "" FORCE)
     set(WARNINGS_AS_ERRORS         OFF CACHE BOOL "" FORCE)
     set(UNIT_TESTING               OFF CACHE BOOL "" FORCE)
     set(TRANSPORT_CURL             OFF CACHE BOOL "" FORCE)
-    set(TRANSPORT_PAHO             OFF CACHE BOOL "" FORCE)
-    set(BUILD_SAMPLES              OFF CACHE BOOL "" FORCE)
-    set(AZ_SDK_C_NO_SAMPLES        ON  CACHE BOOL "" FORCE)
     if(WIN32)
         set(AZ_PLATFORM_IMPL "WIN32" CACHE STRING "" FORCE)
     elseif(UNIX)
         set(AZ_PLATFORM_IMPL "POSIX" CACHE STRING "" FORCE)
     endif()
 
-    FetchContent_Declare(
-        azure_sdk_for_c
-        GIT_REPOSITORY ${AZ_SDK_C_REPO}
-        GIT_TAG        ${AZ_SDK_C_TAG}
-        GIT_SHALLOW    TRUE
-    )
     # Always static: az_core and its platform library depend on each other, which
     # CMake allows only between static libraries. Position-independent in a shared
     # build, so it links into our shared libraries.
@@ -138,14 +114,11 @@ else()
     if(_az_iot_shared)
         set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     endif()
-    FetchContent_MakeAvailable(azure_sdk_for_c)
+    add_subdirectory("${AZ_IOT_AZURE_SDK_FOR_C_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/deps/azure-sdk-for-c")
     set(BUILD_SHARED_LIBS "${_az_iot_shared}")
     set(CMAKE_POSITION_INDEPENDENT_CODE "${_az_iot_pic}")
     unset(_az_iot_shared)
     unset(_az_iot_pic)
-
-    # Restore developer warnings for our own code.
-    set(CMAKE_SUPPRESS_DEVELOPER_WARNINGS OFF CACHE INTERNAL "")
 
     # az_posix.c uses usleep()/useconds_t which require POSIX feature-test macros
     # under glibc on modern Ubuntu. Upstream doesn't set them; inject here.
