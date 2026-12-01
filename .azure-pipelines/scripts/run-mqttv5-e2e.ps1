@@ -11,6 +11,9 @@ foreach ($name in @('IOTHUB_CONNECTION_STRING_MQTTV5', 'IOT_DPS_CONNECTION_STRIN
     }
 }
 $results = Join-Path $env:COMMON_TESTRESULTSDIRECTORY 'mqttv5'
+$null = New-Item -ItemType Directory -Force -Path $results
+# Published with the raw test results, to diagnose failures from the client's side.
+$env:E2E_CLIENT_TRACE_FILE = Join-Path $results 'client-trace.log'
 $project = Join-Path $PSScriptRoot '../../dotnet/tests/Microsoft.Azure.Iot.Device.IntegrationTests/Microsoft.Azure.Iot.Device.IntegrationTests.csproj'
 & dotnet test $project --no-build `
     --filter 'Hub=MQTTv5&Category!=CertificateManagement&Category!=Longhaul' `
