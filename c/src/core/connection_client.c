@@ -3905,6 +3905,16 @@ static void on_dps_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
           }
           memcpy(c->dps_operation_id, az_span_ptr(resp.operation_id), (size_t)op_n);
           c->dps_operation_id_len = (size_t)op_n;
+          /* Each answer is logged: a long assignment is otherwise silent, indistinguishable from
+           * a hang, and its operation ID is what traces it in the service. */
+          AZ_IOT_LOG_INFOF(
+              AZ_IOT_LOG_COMPONENT_DPS,
+              "register: status=%s operationId=%.*s; querying again in %u s",
+              resp.operation_status == AZ_IOT_PROVISIONING_STATUS_UNASSIGNED ? "unassigned"
+                                                                             : "assigning",
+              (int)op_n,
+              op_n > 0 ? c->dps_operation_id : "",
+              (unsigned)resp.retry_after_seconds);
           c->dps_poll_due_ms = az_iot_time_mono_ms() + (uint64_t)resp.retry_after_seconds * 1000ull;
           c->dps_phase = DPS_PHASE_POLLING;
           break;
