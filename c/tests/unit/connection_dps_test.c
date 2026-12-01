@@ -925,6 +925,46 @@ static void dps_honors_the_retry_after_delay(void** state)
   assert_int_equal(az_iot_mock_mqtt_client_count_of(m, AZ_IOT_MOCK_CALL_PUBLISH), 1);
 }
 
+/** @brief Keeps the last INFO DPS "register: status=" line. */
+static void capture_registration_status(
+    void* user_ctx,
+    az_iot_log_level level,
+    const char* component,
+    const char* file,
+    int line,
+    const char* msg)
+{
+  char* out = (char*)user_ctx;
+  (void)file;
+  (void)line;
+  if (level == AZ_IOT_LOG_LEVEL_INFO && strcmp(component, AZ_IOT_LOG_COMPONENT_DPS) == 0
+      && strncmp(msg, "register: status=", 17) == 0)
+  {
+    size_t n = strlen(msg);
+    n = n < 127u ? n : 127u;
+    memcpy(out, msg, n);
+    out[n] = '\0';
+  }
+}
+
+/* Each pending answer is visible at INFO, with its operation ID and retry-after. */
+static void dps_logs_each_assigning_response(void** state)
+{
+  az_iot_test_conn* fx = (az_iot_test_conn*)*state;
+  az_iot_mock_mqtt_client* m = dps_open_to_registering(fx);
+  char logged[128] = { 0 };
+  az_iot_log_sink sink = { .sink = capture_registration_status,
+                           .user_ctx = logged,
+                           .min_level = AZ_IOT_LOG_LEVEL_INFO };
+
+  az_iot_log_set_global_sink(&sink);
+  assert_true(inject_dps_response(m, DPS_RESPONSE_TOPIC_ACCEPTED, k_assigning_body));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  az_iot_log_set_global_sink(NULL);
+
+  assert_string_equal(logged, "register: status=assigning operationId=op-1; querying again in 1 s");
+}
+
 /* ------------------------------------------------------------------------- */
 /* response timeout                                                          */
 /* ------------------------------------------------------------------------- */
@@ -6621,6 +6661,7 @@ int main(void)
     cmocka_unit_test_setup_teardown(
         dps_polls_operation_status_after_an_assigning_response, setup, teardown),
     cmocka_unit_test_setup_teardown(dps_honors_the_retry_after_delay, setup, teardown),
+    cmocka_unit_test_setup_teardown(dps_logs_each_assigning_response, setup, teardown),
     /* response timeout */
     cmocka_unit_test_setup_teardown(
         dps_response_timeout_defaults_and_resolves_zero, setup, teardown),
