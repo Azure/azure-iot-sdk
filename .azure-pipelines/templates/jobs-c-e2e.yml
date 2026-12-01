@@ -159,6 +159,7 @@ jobs:
             - templates/jobs-e2e-teardown.yml
             - templates/steps-c-e2e-access.yml
             - templates/steps-c-e2e-test.yml
+            - templates/steps-c-libcurl-windows.yml
             - templates/steps-c-samples-test.yml
             - templates/steps-c-toolchain.yml
             - templates/steps-e2e-framework.yml

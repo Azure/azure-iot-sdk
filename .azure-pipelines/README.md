@@ -89,6 +89,7 @@ A PR is relevant to a pipeline when it changes its source directory (`c/` or
 its `.azure-pipelines/` files: those in its `pipelineFiles` list and
 `templates/steps-detect-changes.yml`. When a pipeline starts using another
 template or script, add it to that list; detection fails if a listed file is missing.
+`ci-dotnet-e2e-mqttv5` keeps its own list in `templates/jobs-e2e-mqttv5.yml`.
 Test results appear in Azure Pipelines' Tests tab, coverage in Code Coverage,
 and raw results in pipeline artifacts. Longhaul Markdown is also attached to
 the run summary.
