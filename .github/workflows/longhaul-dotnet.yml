@@ -19,9 +19,11 @@
 # managed memory grows more than max-memory-growth-mb, an operation never
 # runs, or the client faults unrecoverably.
 #
-# The MQTTv5 scenarios use the shared environment of ci-dotnet-e2e-mqttv5.yml
-# (same vars and secrets). A GitHub-hosted job runs for at most 360 minutes,
-# which bounds duration-minutes to 320 (build, setup and teardown included).
+# The MQTTv5 scenarios use the shared MQTTv5 environment (vars
+# E2E_MQTTV5_SHARED_ID_SCOPE and E2E_MQTTV5_SHARED_DPS_HOST, secrets
+# E2E_MQTTV5_SHARED_IOTHUB_CS and E2E_MQTTV5_SHARED_DPS_CS). A GitHub-hosted
+# job runs for at most 360 minutes, which bounds duration-minutes to 320
+# (build, setup and teardown included).
 
 name: longhaul-dotnet
 

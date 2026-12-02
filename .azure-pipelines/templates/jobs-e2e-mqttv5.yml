@@ -24,8 +24,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Could not determine PR changes.' }
             $relevant = @($files | Where-Object {
               ($_ -match '^(dotnet|common)/' -and $_ -notmatch '\.md$') -or
-              $_ -in @('.github/workflows/ci-dotnet-e2e-mqttv5.yml',
-                'c/eng/e2e-mqttv5-adr-namespace.ps1',
+              $_ -in @('c/eng/e2e-mqttv5-adr-namespace.ps1',
                 '.azure-pipelines/ci-dotnet-e2e-mqttv5.yml',
                 '.azure-pipelines/templates/jobs-e2e-mqttv5.yml',
                 '.azure-pipelines/scripts/import-test-config.ps1',
