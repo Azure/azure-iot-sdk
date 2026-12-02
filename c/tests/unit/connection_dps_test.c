@@ -1000,7 +1000,7 @@ static void dps_logs_each_assigning_response(void** state)
   az_iot_log_set_global_sink(&sink);
   /* retry-after 0: this pump queries the operation status; its answer is the second one. */
   (void)az_iot_connection_client_do_work(fx->client, 0);
-  int polls = az_iot_mock_mqtt_client_count_of(m, AZ_IOT_MOCK_CALL_PUBLISH);
+  size_t polls = az_iot_mock_mqtt_client_count_of(m, AZ_IOT_MOCK_CALL_PUBLISH);
   bool injected_second = inject_dps_response(m, DPS_RESPONSE_TOPIC_ACCEPTED, k_assigning_body);
   (void)az_iot_connection_client_do_work(fx->client, 0);
   az_iot_log_set_global_sink(NULL);
