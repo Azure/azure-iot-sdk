@@ -1,0 +1,69 @@
+# Copyright (c) Microsoft. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+# Publishes c/deps/azure-sdk-for-c on branch deps/azure-sdk-for-c, with the folder as the branch
+# root (the layout of the archived azure-sdk-for-c repository), so other repositories can use it as
+# a git submodule. `git subtree split` is deterministic: each run's result descends from the
+# previous one, and the push is a fast-forward. A push that is not one fails; never force it.
+
+name: mirror-azure-sdk-for-c
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'c/deps/azure-sdk-for-c/**'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      PREFIX: c/deps/azure-sdk-for-c
+      BRANCH: deps/azure-sdk-for-c
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Split
+        id: split
+        run: |
+          set -euo pipefail
+          split="$(git subtree split -q --prefix="$PREFIX" HEAD)"
+          for f in CMakeLists.txt LICENSE VENDORED.md sdk/inc sdk/src; do
+            git cat-file -e "$split:$f"
+          done
+          echo "commit=$split" >> "$GITHUB_OUTPUT"
+      - name: Push (fast-forward only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPLIT: ${{ steps.split.outputs.commit }}
+        run: |
+          set -euo pipefail
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          current="$(git ls-remote "$remote" "refs/heads/$BRANCH" | cut -f1)"
+          if [ "$current" = "$SPLIT" ]; then
+            echo "$BRANCH is already at $SPLIT"
+            exit 0
+          fi
+          if [ -n "$current" ]; then
+            git fetch --quiet "$remote" "refs/heads/$BRANCH"
+            if ! git merge-base --is-ancestor "$current" "$SPLIT"; then
+              echo "::error::$SPLIT does not descend from $BRANCH ($current); not pushing"
+              exit 1
+            fi
+          fi
+          # No --force: the server also refuses anything but a fast-forward.
+          git push "$remote" "$SPLIT:refs/heads/$BRANCH"
+          echo "$BRANCH: ${current:-(new)} -> $SPLIT" >> "$GITHUB_STEP_SUMMARY"
