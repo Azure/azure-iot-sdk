@@ -30,16 +30,16 @@ it adds `c/`.
 | `BUILD_SHARED_LIBS` | `OFF` | Build `core` and `mqttv3` as shared libraries. Adapters are always static. See [Struct versioning](struct_versioning.md). |
 | `AZ_IOT_WARNINGS_AS_ERRORS` | `ON` | Treat compiler warnings as errors. |
 | `AZ_IOT_ENABLE_HARDENING` | `ON` | Hardened compiler and linker flags: stack protector, FORTIFY, PIE and RELRO on GCC and Clang; `/guard:cf`, `/CETCOMPAT` and `/sdl` on MSVC. |
-| `AZ_SDK_C_TAG`, `AZ_SDK_C_REPO` | `1.5.0`, GitHub | Version and source of azure-sdk-for-c, fetched at configure time. |
 | `PAHO_C_TAG`, `PAHO_C_REPO` | `v1.3.16`, GitHub | Version and source of Eclipse Paho C, fetched at configure time. |
-| `AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C` | `OFF` | Use an installed azure-sdk-for-c 1.5.0+ instead of fetching it. See [Installed dependencies](#installed-dependencies). |
+| `AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C` | `OFF` | Use an installed azure-sdk-for-c 1.6.0+ instead of the vendored copy in `deps/azure-sdk-for-c`. See [Installed dependencies](#installed-dependencies). |
 | `AZ_IOT_USE_INSTALLED_PAHO` | `OFF` | Use an installed Eclipse Paho C 1.3.14+ (`eclipse-paho-mqtt-c` CMake package) instead of fetching it. See [Installed dependencies](#installed-dependencies). |
 
 Options for the test suites, coverage and static analysis are described in [docs/eng](eng/).
 
 ### Installed dependencies
 
-azure-sdk-for-c and Eclipse Paho C are fetched and built from source by default. Versions and known
+azure-sdk-for-c (vendored in `deps/azure-sdk-for-c`) and Eclipse Paho C (fetched) are built from
+source by default. Versions and known
 issues: [Dependencies](dependencies.md). To use installed
 copies instead (e.g. from vcpkg or a package feed), turn on `AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C`
 and/or `AZ_IOT_USE_INSTALLED_PAHO` and put their prefixes on `CMAKE_PREFIX_PATH`:
@@ -50,8 +50,8 @@ and/or `AZ_IOT_USE_INSTALLED_PAHO` and put their prefixes on `CMAKE_PREFIX_PATH`
   `az_win32` or `az_noplatform`) libraries under `lib`. Debug builds link libraries of the same
   names from `debug/lib` (vcpkg layout) when present. Consumers of the installed SDK need exactly the
   azure-sdk-for-c version it was built with.
-  [eng/install-deps.sh](../eng/install-deps.sh) (POSIX) builds such a prefix, and Paho's, from the pinned
-  commits.
+  [eng/install-deps.sh](../eng/install-deps.sh) (POSIX) builds such a prefix from the vendored copy,
+  and Paho's from the pinned commit.
 - Paho is found with `find_package(eclipse-paho-mqtt-c CONFIG)`; its static, SSL-capable target
   is preferred. With vcpkg, add the `installed-paho` feature:
   `-DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake -DVCPKG_MANIFEST_FEATURES=installed-paho -DAZ_IOT_USE_INSTALLED_PAHO=ON`.

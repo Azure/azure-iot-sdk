@@ -8,7 +8,7 @@ ESP-IDF (v6.0 or later) components that compile the SDK from this repository. Ad
 application uses, and set `CONFIG_AZ_MQTT_BUILD_AZ_CORE=n` and
 `CONFIG_AZ_MQTT_AZ_CORE_COMPONENT="azure-sdk-for-c"` (azure-sdk-for-c is compiled once), and
 `CONFIG_AZ_MQTT_ENABLE_MQTTV5=n` (the SDK uses MQTT 3.1.1 only).
-The `azure-sdk-for-c` component needs the `c/deps/azure-sdk-for-c` submodule.
+The `azure-sdk-for-c` component builds the vendored copy in `c/deps/azure-sdk-for-c`.
 
 | Component | Builds | Header |
 |---|---|---|

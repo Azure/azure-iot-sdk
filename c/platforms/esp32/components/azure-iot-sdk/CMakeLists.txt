@@ -5,7 +5,7 @@
 # out of this repository, so ESP32 applications link the very same sources the
 # desktop build uses. The azure-sdk-for-c dependency it needs (az_core, az_iot
 # hub/provisioning) is built by the sibling `azure-sdk-for-c`
-# component from the in-repo git submodule (deps/azure-sdk-for-c).
+# component from the vendored copy (deps/azure-sdk-for-c).
 
 # c/, four levels up from platforms/esp32/components/azure-iot-sdk/.
 get_filename_component(AZ_IOT_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
