@@ -11,7 +11,8 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
 {
     /// <summary>
     /// Writes the SDK's <see cref="Trace"/> messages, with a UTC timestamp, to the output of the test that caused them, so
-    /// that a failed test's results show what the SDK was doing. Longhaul tests are left out.
+    /// that a failed test's results show what the SDK was doing. Longhaul tests are left out. Every message, including
+    /// one passed to <see cref="Write(string?)"/>, becomes its own line.
     /// </summary>
     public sealed class TestOutputTraceListener : TraceListener
     {
