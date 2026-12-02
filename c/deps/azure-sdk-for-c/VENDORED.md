@@ -23,3 +23,25 @@ In [Azure/azure-iot-sdk](https://github.com/Azure/azure-iot-sdk) this folder is
 `AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C` is on, and by the ESP-IDF component
 `c/platforms/esp32/components/azure-sdk-for-c`. The upstream unit tests are built and run with the
 SDK's (`AZ_IOT_BUILD_TESTS`, see `c/tests/CMakeLists.txt`).
+
+## Branch `deps/azure-sdk-for-c`
+
+Branch [`deps/azure-sdk-for-c`](https://github.com/Azure/azure-iot-sdk/tree/deps/azure-sdk-for-c)
+holds this folder as its root, the layout of the upstream repository, for projects that used the
+upstream repository as a git submodule:
+
+```
+[submodule "azure-sdk-for-c"]
+	path = <path>
+	url = https://github.com/Azure/azure-iot-sdk.git
+	branch = deps/azure-sdk-for-c
+	shallow = true
+```
+
+The workflow `.github/workflows/mirror-azure-sdk-for-c.yml` updates it from `main` with
+`git subtree split` whenever this folder changes. Its history only moves forward: it is never
+force-pushed or rewritten, so submodule commits recorded elsewhere stay reachable.
+
+## Updating
+
+Change files here only to fix the SDK; record each change in this file.
