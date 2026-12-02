@@ -50,6 +50,12 @@ jobs:
           includeCommon: false
           workflow: ci-c-e2e-adu
           sourceRoot: c
+          pipelineFiles:
+            - ci-c-e2e-adu.yml
+            - templates/jobs-e2e-gate.yml
+            - templates/steps-c-libcurl-windows.yml
+            - templates/steps-c-toolchain.yml
+            - scripts/run-c-e2e-adu.ps1
 
   # Seconds when the offers are staged. Otherwise typically about 11 min; at most 11 x (10 min
   # import + 5 min job) + 10 min to Active + 5 min grace, + 15 min to delete older offer sets.

@@ -24,9 +24,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Could not determine PR changes.' }
             $relevant = @($files | Where-Object {
               ($_ -match '^(dotnet|common)/' -and $_ -notmatch '\.md$') -or
-              $_ -match '^\.azure-pipelines/' -or
               $_ -in @('.github/workflows/ci-dotnet-e2e-mqttv5.yml',
-                'c/eng/e2e-mqttv5-adr-namespace.ps1')
+                'c/eng/e2e-mqttv5-adr-namespace.ps1',
+                '.azure-pipelines/ci-dotnet-e2e-mqttv5.yml',
+                '.azure-pipelines/templates/jobs-e2e-mqttv5.yml',
+                '.azure-pipelines/scripts/import-test-config.ps1',
+                '.azure-pipelines/scripts/protect-test-config.ps1',
+                '.azure-pipelines/scripts/provision-mqttv5.ps1',
+                '.azure-pipelines/scripts/run-mqttv5-e2e.ps1')
             }).Count -gt 0
           }
           Write-Host "##vso[task.setvariable variable=relevant;isOutput=true]$($relevant.ToString().ToLowerInvariant())"
