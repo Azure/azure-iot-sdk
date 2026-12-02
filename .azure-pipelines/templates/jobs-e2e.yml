@@ -69,10 +69,7 @@ jobs:
         persistCredentials: false
       - template: steps-e2e-framework.yml
         parameters:
-          ${{ if eq(parameters.suite, 'csr') }}:
-            revision: 9109e1ce6d9d19bbc750f4715b85db1f5167190e
-          ${{ else }}:
-            revision: b96d2aa2eb2b36e1e4dfbdb04aa56cf3dccecf8a
+          revision: e68158f72174c66491b7966479116638b186874d
       - task: AzureCLI@2
         name: configure
         displayName: Provision and encrypt test configuration
@@ -82,6 +79,7 @@ jobs:
           scriptLocation: scriptPath
           scriptPath: .azure-pipelines/scripts/provision.ps1
           visibleAzLogin: false
+          keepAzSessionActive: true
         env:
           E2E_SUITE: ${{ parameters.suite }}
           E2E_LOCATION: ${{ parameters.azureLocation }}
@@ -133,12 +131,18 @@ jobs:
           buildType: current
           artifactName: e2e-test-config
           targetPath: $(Agent.TempDirectory)/test-config
-      - task: PowerShell@2
+      # The hub accepts no shared access keys: the tests' Azure.Identity AzureCliCredential gets
+      # Microsoft Entra tokens from this task's sign-in, renewing them as they expire. keepAzSessionActive
+      # renews the sign-in itself, whose federated assertion expires long before a 320-minute longhaul ends.
+      - task: AzureCLI@2
         displayName: Run tests
         inputs:
-          pwsh: true
-          targetType: filePath
-          filePath: .azure-pipelines/scripts/run-e2e.ps1
+          azureSubscription: ${{ parameters.azureServiceConnection }}
+          scriptType: pscore
+          scriptLocation: scriptPath
+          scriptPath: .azure-pipelines/scripts/run-e2e.ps1
+          visibleAzLogin: false
+          keepAzSessionActive: true
         env:
           CONFIG_KEY: $(configKey)
           E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/test-config

@@ -4,7 +4,7 @@
 #Requires -Version 7.0
 $ErrorActionPreference = 'Stop'
 & (Join-Path $PSScriptRoot 'import-test-config.ps1')
-foreach ($name in @('IOTHUB_CONNECTION_STRING_MQTTV5', 'IOT_DPS_CONNECTION_STRING_MQTTV5',
+foreach ($name in @('IOTHUB_HOSTNAME_MQTTV5', 'IOT_DPS_CONNECTION_STRING_MQTTV5',
     'IOT_DPS_ID_SCOPE_MQTTV5', 'IOT_DPS_GLOBAL_ENDPOINT_MQTTV5')) {
     if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
         throw "Missing $name in test configuration."
