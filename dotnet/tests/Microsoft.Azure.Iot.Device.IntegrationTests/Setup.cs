@@ -1,6 +1,8 @@
 ﻿// Copyright (c) Microsoft. All rights reserved. Licensed under the MIT license.
 // See LICENSE file in the project root for full license information.
 
+using Azure.Core;
+using Azure.Identity;
 using Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5;
 using Microsoft.Azure.Iot.Device.IntegrationTests.Unified;
 using Microsoft.Azure.Iot.Device.Models;
@@ -27,9 +29,9 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
         public const string MQTTv5HubTraitValue = "MQTTv5";
 
         // Read on use rather than at type initialization so that a run targeting one hub does not need the other's config.
-        public static string MQTTv3IotHubConnectionString => GetRequiredEnvironmentVariable("IOTHUB_CONNECTION_STRING");
+        public static string MQTTv3IotHubHostName => GetRequiredEnvironmentVariable("IOTHUB_HOSTNAME");
 
-        public static string MQTTv5IotHubConnectionString => GetRequiredEnvironmentVariable("IOTHUB_CONNECTION_STRING_MQTTV5");
+        public static string MQTTv5IotHubHostName => GetRequiredEnvironmentVariable("IOTHUB_HOSTNAME_MQTTV5");
 
         public static string DpsConnectionString => GetRequiredEnvironmentVariable("IOT_DPS_CONNECTION_STRING");
 
@@ -52,13 +54,83 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
                 : value;
         }
 
-        public static ServiceClient GetMQTTv3IotHubServiceClient() => ServiceClient.CreateFromConnectionString(MQTTv3IotHubConnectionString);
+        // IoT hub service calls use Microsoft Entra ID: the test hubs accept no shared access policy keys. The Azure CLI
+        // sign-in (in CI, the AzureCLI@2 task's) issues and renews the tokens.
+        private static readonly TokenCredential s_iotHubServiceCredential = new CachedTokenCredential(
+            new AzureCliCredential(new AzureCliCredentialOptions { ProcessTimeout = TimeSpan.FromMinutes(1) }));
 
-        public static RegistryManager GetMQTTv3IotHubRegistryManager() => RegistryManager.CreateFromConnectionString(MQTTv3IotHubConnectionString);
+        // The scope the IoT hub service clients request their tokens for.
+        private static readonly TokenRequestContext s_iotHubServiceTokenRequest = new(["https://iothubs.azure.net/.default"]);
 
-        public static ServiceClient GetMQTTv5IotHubServiceClient() => ServiceClient.CreateFromConnectionString(MQTTv5IotHubConnectionString);
+        /// <summary>
+        /// Gets the IoT hub service token into the shared cache. <see cref="IntegrationTestAssemblyFixture"/> calls this before any test starts.
+        /// </summary>
+        public static async ValueTask CacheIotHubServiceTokenAsync(CancellationToken cancellationToken)
+        {
+            await s_iotHubServiceCredential.GetTokenAsync(s_iotHubServiceTokenRequest, cancellationToken);
+        }
 
-        public static RegistryManager GetMQTTv5IotHubRegistryManager() => RegistryManager.CreateFromConnectionString(MQTTv5IotHubConnectionString);
+        /// <summary>
+        /// Provisions rounds of devices at once, alternating X.509 and symmetric key enrollments, until
+        /// <paramref name="cleanRoundsRequired"/> rounds in a row have every device assigned and connected within
+        /// <paramref name="registrationTimeout"/>. Throws if that has not happened after <paramref name="warmUpTimeout"/>.
+        /// </summary>
+        /// <remarks>
+        /// A Device Provisioning Service that assigns devices to its IoT hub through its own identity can leave some of
+        /// its first registrations in the "assigning" state for minutes, past any test's timeout, while others are
+        /// assigned in seconds. A stalled registration is abandoned.
+        /// </remarks>
+        public static async ValueTask WarmUpDeviceProvisioningServiceAsync(
+            int devicesPerRound,
+            int cleanRoundsRequired,
+            TimeSpan registrationTimeout,
+            TimeSpan warmUpTimeout,
+            CancellationToken cancellationToken)
+        {
+            DateTime deadline = DateTime.UtcNow + warmUpTimeout;
+            int cleanRounds = 0;
+            for (int round = 1; cleanRounds < cleanRoundsRequired; round++)
+            {
+                if (DateTime.UtcNow >= deadline)
+                {
+                    throw new TimeoutException(
+                        $"Device Provisioning Service did not assign every device within {registrationTimeout} in {cleanRoundsRequired} rounds in a row for {warmUpTimeout}.");
+                }
+
+                bool[] assigned = await Task.WhenAll(Enumerable.Range(0, devicesPerRound).Select(async device =>
+                {
+                    using var registrationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    registrationCancellation.CancelAfter(registrationTimeout);
+                    try
+                    {
+                        await using UnifiedDeviceTestContext context = device % 2 == 0
+                            ? await CreateConnectedUnifiedConnectionClientAsync(testAgainstClassicHub: true, cancellationToken: registrationCancellation.Token)
+                            : await CreateConnectedUnifiedConnectionClientWithSymmetricKeyAsync(cancellationToken: registrationCancellation.Token);
+                        return true;
+                    }
+                    // The client can wrap the cancellation, for example while connecting, so any failure after this
+                    // registration's deadline counts as a stall.
+                    catch (Exception) when (registrationCancellation.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                    {
+                        return false;
+                    }
+                }));
+
+                int assignedCount = assigned.Count(isAssigned => isAssigned);
+                cleanRounds = assignedCount == devicesPerRound ? cleanRounds + 1 : 0;
+                TestContext.Current.SendDiagnosticMessage(
+                    "Device Provisioning Service warm-up round {0} at {1:HH:mm:ss}: {2} of {3} devices assigned within {4}.",
+                    round, DateTime.UtcNow, assignedCount, devicesPerRound, registrationTimeout);
+            }
+        }
+
+        public static ServiceClient GetMQTTv3IotHubServiceClient() => ServiceClient.Create(MQTTv3IotHubHostName, s_iotHubServiceCredential);
+
+        public static RegistryManager GetMQTTv3IotHubRegistryManager() => RegistryManager.Create(MQTTv3IotHubHostName, s_iotHubServiceCredential);
+
+        public static ServiceClient GetMQTTv5IotHubServiceClient() => ServiceClient.Create(MQTTv5IotHubHostName, s_iotHubServiceCredential);
+
+        public static RegistryManager GetMQTTv5IotHubRegistryManager() => RegistryManager.Create(MQTTv5IotHubHostName, s_iotHubServiceCredential);
 
         public static ProvisioningServiceClient GetDpsHubServiceClient(bool testAgainstClassicHub = true) =>
             ProvisioningServiceClient.CreateFromConnectionString(testAgainstClassicHub ? DpsConnectionString : MQTTv5DpsConnectionString);
@@ -74,37 +146,6 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
             }
 
             return provisioningSettings;
-        }
-
-        public static string GetMQTTv3IotHubHostName()
-        {
-            string[] connectionStringKeyValuePairs = MQTTv3IotHubConnectionString.Split(";");
-            foreach (string connectionStringKeyValuePair in connectionStringKeyValuePairs)
-            {
-                string[] keyAndValue = connectionStringKeyValuePair.Split("=");
-                if (keyAndValue[0].Equals("HostName", StringComparison.Ordinal))
-                {
-                    return keyAndValue[1];
-                }
-            }
-
-            throw new Exception("Malformed IoT hub connection string");
-        }
-
-
-        public static string GetMQTTv5IotHubHostName()
-        {
-            string[] connectionStringKeyValuePairs = MQTTv5IotHubConnectionString.Split(";");
-            foreach (string connectionStringKeyValuePair in connectionStringKeyValuePairs)
-            {
-                string[] keyAndValue = connectionStringKeyValuePair.Split("=");
-                if (keyAndValue[0].Equals("HostName", StringComparison.Ordinal))
-                {
-                    return keyAndValue[1];
-                }
-            }
-
-            throw new Exception("Malformed IoT hub connection string");
         }
 
         public const int TestTimeoutMilliseconds = 60 * 1000;
@@ -359,11 +400,8 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
                 string groupKeyVariable = testAgainstClassicHub
                     ? "IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY"
                     : "IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY_MQTTV5";
-                string? groupKey = Environment.GetEnvironmentVariable(groupKeyVariable);
-                if (string.IsNullOrWhiteSpace(groupKey))
-                {
-                    Assert.Skip($"{groupKeyVariable} is not set; certificate signing needs a symmetric-key enrollment group linked to a certificate policy.");
-                }
+                // The primary key of a symmetric-key enrollment group linked to a certificate policy.
+                string groupKey = GetRequiredEnvironmentVariable(groupKeyVariable);
 
                 using HMACSHA256 hmac = new(Convert.FromBase64String(groupKey));
                 symmetricKey = hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(registrationId));
@@ -449,6 +487,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
                 {
                     if (e.Message.Contains("NotAuthorized"))
                     {
+                        System.Diagnostics.Trace.TraceWarning("Retrying after an authorization failure: {0}", e.Message);
                         await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
                     }
                     else
@@ -476,6 +515,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
                 {
                     if (e.Message.Contains("NotAuthorized"))
                     {
+                        System.Diagnostics.Trace.TraceWarning("Retrying after an authorization failure: {0}", e.Message);
                         await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
                     }
                     else
