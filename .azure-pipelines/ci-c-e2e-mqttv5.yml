@@ -51,6 +51,13 @@ jobs:
           includeCommon: false
           workflow: ci-c-e2e-mqttv5
           sourceRoot: c
+          pipelineFiles:
+            - ci-c-e2e-mqttv5.yml
+            - templates/jobs-e2e-gate.yml
+            - templates/steps-c-e2e-access.yml
+            - templates/steps-c-toolchain.yml
+            - scripts/get-c-e2e-access.ps1
+            - scripts/run-c-e2e-mqttv5.ps1
 
   # Builds the Windows legs' OpenSSL into the pipeline cache once per run, so the legs restore it
   # instead of each building it on a cache miss.
