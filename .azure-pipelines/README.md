@@ -19,8 +19,8 @@ each entry point below. All pipelines also support **Run pipeline**.
 | YAML file | Work |
 | --- | --- |
 | `ci-dotnet-build.yml` | Release build and unit tests on Linux and Windows |
-| `ci-dotnet.yml` | Linux/Windows end-to-end tests, excluding certificate management, file upload and longhaul; also daily at 11:00 UTC |
-| `ci-dotnet-e2e-csr.yml` | Certificate-management tests on Linux/Windows, serialized; also daily at 11:00 UTC |
+| `ci-dotnet.yml` | Linux/Windows end-to-end tests, including file upload, excluding certificate management and longhaul; also daily at 11:00 UTC |
+| `ci-dotnet-e2e-csr.yml` | Certificate-management tests, including file upload with an issued certificate, on Linux/Windows, serialized; also daily at 11:00 UTC |
 | `longhaul-dotnet.yml` | Manual MQTTv3 longhaul with duration, OS, success-rate and memory-growth parameters |
 | `ci-c-e2e.yml` | C end-to-end tests (Linux on OpenSSL 3.0 and 4.1.0, Windows on 4.1.0, four groups each; the certificate-management (CSR) suites on Linux and Windows; the connecting samples and the CSR samples on Linux and Windows; the ESP32 sample in QEMU; merged Linux coverage and, outside pull requests, the coverage combined with the unit tests') against IoT Hubs with local authentication disabled: on pull requests the shared environments, daily at 11:00 UTC on `main` and 14:00 UTC on `releases/public-preview` its own |
 | `cleanup-e2e-resources.yml` | Age-gated cleanup of leaked Azure Pipelines e2e resources; also daily at 02:00 UTC |
@@ -47,8 +47,10 @@ each entry point below. All pipelines also support **Run pipeline**.
    `ci-c-e2e` creates its hub and an Event Hubs namespace with local
    authentication disabled. It grants the service connection's principal
    **IoT Hub Data Contributor** on the hub and **Azure Event Hubs Data Receiver**
-   on the Event Hub, and the hub's identity **Azure Event Hubs Data Sender**, so
-   that principal also needs `Microsoft.Authorization/roleAssignments/write` on
+   on the Event Hub, and the hub's identity **Azure Event Hubs Data Sender**.
+   The .NET e2e and longhaul pipelines create their hubs with local
+   authentication disabled too, and grant that principal **IoT Hub Data
+   Contributor** on them. So that principal also needs `Microsoft.Authorization/roleAssignments/write` on
    the test resource groups (for example Owner, User Access Administrator, or
    Role Based Access Control Administrator limited to those roles).
    For `ci-c-e2e` pull requests and its ESP32 jobs, it also needs **Key Vault
@@ -84,10 +86,14 @@ Test results appear in Azure Pipelines' Tests tab, coverage in Code Coverage,
 and raw results in pipeline artifacts. Longhaul Markdown is also attached to
 the run summary.
 
-Provisioning uses the same pinned `Azure/iot-sdks-e2e-fx` PowerShell module and
-configuration renderer as GitHub Actions, including the CSR-specific revision.
-File upload remains disabled for .NET. `ci-c-e2e` pins a revision with
-`-DisableLocalAuth`: its hub accepts no shared access keys, and each test job
+Provisioning uses a pinned revision of the `Azure/iot-sdks-e2e-fx` PowerShell
+module and its configuration renderers, with `-DisableLocalAuth`: the hubs
+accept no shared access keys. The .NET hubs, except longhaul's, have file
+upload. The .NET test configuration names the hub by host name
+(`IOTHUB_HOSTNAME`), with no connection string; the tests run in an `AzureCLI@2`
+step on the service connection, and its sign-in issues and renews the
+Microsoft Entra tokens of their hub service calls (Azure.Identity
+`AzureCliCredential`). No .NET test reads device telemetry. In `ci-c-e2e`, each test job
 passes the service connection's Microsoft Entra tokens to the tests: for
 `https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`) and for
 `https://eventhubs.azure.net` (`IOTHUB_EVENTHUB_ACCESS_TOKEN`). The built-in Event

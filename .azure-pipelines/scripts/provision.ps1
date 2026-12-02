@@ -24,6 +24,18 @@ $resourceGroup = $env:E2E_RESOURCE_GROUP
 if (-not $resourceGroup) { throw 'E2E_RESOURCE_GROUP is not set.' }
 Import-Module (Join-Path $env:E2E_FRAMEWORK_ROOT 'scripts/AzIotSdkTest/AzIotSdkTest.psd1')
 
+# The framework downloads its pinned azure-iot CLI extension from a GitHub release without retrying,
+# and that download fails transiently. Installing the same release here, with retries, leaves the
+# framework nothing to download.
+& (Get-Module AzIotSdkTest) {
+    $installed = az extension list --output json --only-show-errors | ConvertFrom-Json | Where-Object name -eq 'azure-iot'
+    if (-not $installed) {
+        Invoke-WithRetry -Step 'Install Azure IoT extension' -RetryOnPattern 'Request to \S+ failed' -Command {
+            az extension add --source $script:AzureIotCliExtensionSource --yes --only-show-errors
+        }
+    }
+}
+
 $arguments = @{
     ResourceGroup = $resourceGroup
     AzureLocation = $env:E2E_LOCATION
@@ -38,6 +50,13 @@ if ($env:E2E_SUITE -eq 'longhaul') {
 if ($env:E2E_SUITE -eq 'csr') {
     $arguments.EnableCertificateManagement = $true
     $arguments.DpsSymmKeyGroupEnrollmentDevices = 1
+}
+# The .NET suites: local authentication is disabled, so the tests authorize hub service calls with
+# Microsoft Entra ID (the Azure CLI sign-in of the test step). No .NET test reads device telemetry.
+$dotnetSuites = @('standard', 'csr', 'longhaul')
+if ($env:E2E_SUITE -in $dotnetSuites) {
+    $arguments.DisableLocalAuth = $true
+    $arguments.EnableFileUpload = $env:E2E_SUITE -ne 'longhaul'
 }
 if ($env:E2E_SUITE -in @('c-e2e', 'c-samples')) {
     # One enrollment per job (c-e2e: test device index 0..11; c-samples: samples slot 0..7), a
@@ -69,11 +88,12 @@ $consumerGroups = @(switch ($env:E2E_SUITE) {
 })
 $testEnvironment = New-AzIotTestEnvironment @arguments
 
+# The connection string names the hub; its key is unusable with local authentication disabled.
+$hubHostName = ($testEnvironment.IotHub.ConnectionString -split ';' | Where-Object { $_ -like 'HostName=*' }) -replace '^HostName=', ''
+if (-not $hubHostName) { throw 'Could not read the IoT Hub host name from the test environment.' }
+
 if ($consumerGroups.Count -gt 0) {
-    # The connection string names the hub; its key is unusable with local authentication disabled.
-    $hostName = ($testEnvironment.IotHub.ConnectionString -split ';' | Where-Object { $_ -like 'HostName=*' }) -replace '^HostName=', ''
-    $hubName = "$hostName".Split('.')[0]
-    if (-not $hubName) { throw 'Could not read the IoT Hub name from the test environment.' }
+    $hubName = "$hubHostName".Split('.')[0]
 
     # The built-in Event Hub-compatible endpoint accepts only SAS keys, which a hub without local
     # authentication refuses. Device telemetry is routed instead to an Event Hub with local
@@ -96,16 +116,21 @@ if ($consumerGroups.Count -gt 0) {
 New-Item -ItemType Directory -Force $env:E2E_CONFIG_DIRECTORY | Out-Null
 $configPath = Join-Path $env:E2E_CONFIG_DIRECTORY 'set_test_env_vars.ps1'
 try {
-    New-AzIotCSDKE2ETestConfig -TestEnvInfo $testEnvironment -Target powershell -OutFile $configPath
+    if ($env:E2E_SUITE -in $dotnetSuites) {
+        New-AzIotNetSDKE2ETestConfig -TestEnvInfo $testEnvironment -Target powershell -OutFile $configPath
+    }
+    else {
+        New-AzIotCSDKE2ETestConfig -TestEnvInfo $testEnvironment -Target powershell -OutFile $configPath
+    }
 
     if ($consumerGroups.Count -gt 0) {
         # Reads are refused until the Event Hubs role assignments apply; the run scripts wait until then.
         Add-Content $configPath "`$env:E2E_EVENTHUB_READABLE_AFTER = '$($testEnvironment.IotHub.TelemetryEventHub.ReadableAfterUnixSeconds)'"
     }
 
-    # The config renderer omits the enrollment group's intermediate-signed bootstrap identities:
-    # each as IOT_DPS_GROUP_X509_*_<i>, and the first also without the suffix.
-    if ($testEnvironment.Dps.Enrollments.GroupX509.Count -gt 0) {
+    # The C config renderer omits the enrollment group's intermediate-signed bootstrap identities:
+    # each as IOT_DPS_GROUP_X509_*_<i>, and the first also without the suffix. The .NET one writes them.
+    if ($env:E2E_SUITE -notin $dotnetSuites -and $testEnvironment.Dps.Enrollments.GroupX509.Count -gt 0) {
         $group = $testEnvironment.Dps.Enrollments.GroupX509[0]
         for ($i = 0; $i -lt $group.Identities.Count; $i++) {
             $identity = $group.Identities[$i]
