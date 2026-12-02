@@ -25,10 +25,15 @@ if (-not $resourceGroup) { throw 'E2E_RESOURCE_GROUP is not set.' }
 Import-Module (Join-Path $env:E2E_FRAMEWORK_ROOT 'scripts/AzIotSdkTest/AzIotSdkTest.psd1')
 
 # The framework downloads its pinned azure-iot CLI extension from a GitHub release without retrying,
-# and that download fails transiently. Installing the same release here, with retries, leaves the
-# framework nothing to download.
+# and that download fails transiently. Installing the same release here, with retries, after removing
+# any other installed version as the framework would, leaves the framework nothing to download.
 & (Get-Module AzIotSdkTest) {
     $installed = az extension list --output json --only-show-errors | ConvertFrom-Json | Where-Object name -eq 'azure-iot'
+    if ($installed -and $installed.version -ne $script:AzureIotCliExtensionVersion) {
+        az extension remove --name azure-iot --only-show-errors | Out-Null
+        Stop-OnError -Step 'Remove Azure IoT extension'
+        $installed = $null
+    }
     if (-not $installed) {
         Invoke-WithRetry -Step 'Install Azure IoT extension' -RetryOnPattern 'Request to \S+ failed' -Command {
             az extension add --source $script:AzureIotCliExtensionSource --yes --only-show-errors
