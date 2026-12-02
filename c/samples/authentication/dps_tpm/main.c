@@ -70,6 +70,8 @@ typedef sample_tpm_sim sample_tpm;
 /** @brief Lifetime of each hub token, in seconds. */
 #define SAMPLE_TOKEN_LIFETIME_S 3600u
 #define SAMPLE_REGISTER_TIMEOUT_MS 120000u
+/** @brief Wait before resending a DPS request that got no HTTPS response. */
+#define SAMPLE_HTTPS_RESEND_DELAY_MS 2000u
 #define SAMPLE_CONNECT_TIMEOUT_MS 60000u
 #define SAMPLE_TICK_MS 50u
 #define SAMPLE_DEFAULT_ENDPOINT "global.azure-devices-provisioning.net"
@@ -281,8 +283,12 @@ static bool https_send(
  * requests: az_iot_dps_tpm_client_get_request() builds each request,
  * az_iot_dps_tpm_client_handle_response() consumes its response.
  *
- * @return AZ_IOT_OK when assigned; AZ_IOT_ERR_TIMEOUT after @p timeout_ms;
- * AZ_IOT_ERR_NOT_CONNECTED when HTTPS fails; the client's error otherwise.
+ * A request that gets no HTTPS response is sent again after
+ * SAMPLE_HTTPS_RESEND_DELAY_MS.
+ *
+ * @return AZ_IOT_OK when assigned; AZ_IOT_ERR_TIMEOUT after @p timeout_ms, or
+ * AZ_IOT_ERR_NOT_CONNECTED if the last request got no response; the client's
+ * error otherwise.
  */
 static az_iot_result register_with_dps(
     az_iot_dps_tpm_client* dps,
@@ -293,6 +299,7 @@ static az_iot_result register_with_dps(
 {
   static char buffer[AZ_IOT_DPS_TPM_REQUEST_BUFFER_SIZE + 4096]; /* room for a CSR and payload */
   uint64_t deadline = sample_now_ms() + timeout_ms;
+  bool transport_failed = false;
   while (sample_now_ms() < deadline)
   {
     az_iot_dps_tpm_request request;
@@ -303,43 +310,50 @@ static az_iot_result register_with_dps(
       return r;
     }
     memset(response, 0, sizeof(*response));
-    if (!https_send(ca, host, &request, response))
+    uint64_t wait_ms;
+    transport_failed = !https_send(ca, host, &request, response);
+    if (transport_failed)
     {
-      return AZ_IOT_ERR_NOT_CONNECTED;
+      /* Transient; the next az_iot_dps_tpm_client_get_request() rebuilds the same request. */
+      fprintf(stderr, "[dps_tpm] %s %s: no response; resending\n", request.method, request.path);
+      wait_ms = SAMPLE_HTTPS_RESEND_DELAY_MS;
     }
-    fprintf(stderr, "[dps_tpm] %s %s -> %u\n", request.method, request.path, response->status);
+    else
+    {
+      fprintf(stderr, "[dps_tpm] %s %s -> %u\n", request.method, request.path, response->status);
 
-    az_iot_dps_tpm_next next;
-    r = az_iot_dps_tpm_client_handle_response(
-        dps,
-        response->status,
-        az_span_create((uint8_t*)response->body, (int32_t)response->body_len),
-        response->retry_after_seconds,
-        &next);
-    if (r != AZ_IOT_OK)
-    {
-      uint16_t status = 0;
-      int32_t code = 0;
-      az_iot_dps_tpm_client_get_error(dps, &status, &code);
-      fprintf(
-          stderr,
-          "[dps_tpm] registration failed: %s (HTTP %u, errorCode %ld)\n",
-          az_iot_result_to_string(r),
-          status,
-          (long)code);
-      return r;
-    }
-    if (next.assigned)
-    {
-      return AZ_IOT_OK;
+      az_iot_dps_tpm_next next;
+      r = az_iot_dps_tpm_client_handle_response(
+          dps,
+          response->status,
+          az_span_create((uint8_t*)response->body, (int32_t)response->body_len),
+          response->retry_after_seconds,
+          &next);
+      if (r != AZ_IOT_OK)
+      {
+        uint16_t status = 0;
+        int32_t code = 0;
+        az_iot_dps_tpm_client_get_error(dps, &status, &code);
+        fprintf(
+            stderr,
+            "[dps_tpm] registration failed: %s (HTTP %u, errorCode %ld)\n",
+            az_iot_result_to_string(r),
+            status,
+            (long)code);
+        return r;
+      }
+      if (next.assigned)
+      {
+        return AZ_IOT_OK;
+      }
+      wait_ms = (uint64_t)next.retry_after_seconds * 1000u;
     }
     /* Wait as asked, but not past the deadline. */
     uint64_t now = sample_now_ms();
-    uint64_t wait_ms = (uint64_t)next.retry_after_seconds * 1000u;
     uint64_t left_ms = deadline > now ? deadline - now : 0;
     sample_sleep_ms((long)(wait_ms < left_ms ? wait_ms : left_ms));
   }
-  return AZ_IOT_ERR_TIMEOUT;
+  return transport_failed ? AZ_IOT_ERR_NOT_CONNECTED : AZ_IOT_ERR_TIMEOUT;
 }
 
 /**
