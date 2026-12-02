@@ -94,11 +94,13 @@ $consumerGroups = @(switch ($env:E2E_SUITE) {
 $testEnvironment = New-AzIotTestEnvironment @arguments
 
 # The connection string names the hub; its key is unusable with local authentication disabled.
-$hubHostName = ($testEnvironment.IotHub.ConnectionString -split ';' | Where-Object { $_ -like 'HostName=*' }) -replace '^HostName=', ''
-if (-not $hubHostName) { throw 'Could not read the IoT Hub host name from the test environment.' }
+if ($testEnvironment.IotHub.ConnectionString -notmatch '(?:^|;)HostName=([^;]+)') {
+    throw 'Could not read the IoT Hub host name from the test environment.'
+}
+$hubHostName = $Matches[1]
 
 if ($consumerGroups.Count -gt 0) {
-    $hubName = "$hubHostName".Split('.')[0]
+    $hubName = $hubHostName.Split('.')[0]
 
     # The built-in Event Hub-compatible endpoint accepts only SAS keys, which a hub without local
     # authentication refuses. Device telemetry is routed instead to an Event Hub with local
