@@ -681,7 +681,11 @@ jobs:
           test -x "$symbolizer"
           export ASAN_SYMBOLIZER_PATH="$symbolizer"
           export UBSAN_OPTIONS="$UBSAN_OPTIONS:external_symbolizer_path=$symbolizer"
-          ctest --preset linux-clang-debug --output-on-failure
+          # azure-sdk-for-c's own unit tests get its suppressions; the other suites do not.
+          upstream_tests='^(az_core_test|az_iot_adu_test|az_iot_common_test|az_iot_hub_test|az_iot_provisioning_test)$'
+          ctest --preset linux-clang-debug --output-on-failure -E "$upstream_tests"
+          UBSAN_OPTIONS="$UBSAN_OPTIONS:suppressions=$GITHUB_WORKSPACE/c/eng/sanitizers/ubsan-azure-sdk-for-c.supp" \
+            ctest --preset linux-clang-debug --output-on-failure --no-tests=error -R "$upstream_tests"
 
   # ThreadSanitizer over the whole ctest set, conformance against a real broker
   # included. Paho is built instrumented too. TSan needs fewer ASLR bits than
