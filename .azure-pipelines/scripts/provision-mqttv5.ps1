@@ -123,17 +123,41 @@ if ($group.Count -ne 1 -or
     (Compare-Object @($group[0].topicTemplates) @('e2e/{deviceId}/#', 'e2e/shared/#'))) {
     throw 'Hub does not report the required custom-topic templates after ADR linking.'
 }
-$hubKeys = Invoke-Arm post "$arm$scope/providers/Microsoft.Devices/IotHubs/$hubName/listkeys?api-version=$hubApi" -Sensitive
 $dpsKeys = Invoke-Arm post "$arm$scope/providers/Microsoft.Devices/provisioningServices/$dpsName/listkeys?api-version=$dpsApi" -Sensitive
-$hubKey = ($hubKeys.value | Where-Object keyName -EQ 'iothubowner').primaryKey
 $dpsKey = ($dpsKeys.value | Where-Object keyName -EQ 'provisioningserviceowner').primaryKey
-if (-not $hubKey -or -not $dpsKey -or -not $hub.properties.serviceHostName -or
+if (-not $dpsKey -or -not $hub.properties.serviceHostName -or
     -not $dps.properties.serviceOperationsHostName -or -not $dps.properties.deviceProvisioningHostName -or
     -not $dps.properties.idScope) {
     throw 'Provisioned environment is missing service credentials or endpoints.'
 }
+
+# The tests call the hub's service API with this pipeline's Microsoft Entra sign-in, not a shared access key.
+$hubHostName = $hub.properties.serviceHostName
+$tokenPayload = (Invoke-AzureJson @('account', 'get-access-token', '--only-show-errors', '-o', 'json') -Sensitive).accessToken.Split('.')[1]
+$tokenPayload = $tokenPayload.Replace('-', '+').Replace('_', '/')
+$tokenPayload = $tokenPayload.PadRight($tokenPayload.Length + (4 - $tokenPayload.Length % 4) % 4, '=')
+$principalId = ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($tokenPayload)) | ConvertFrom-Json).oid
+$principalType = if ($account.user.type -eq 'user') { 'User' } else { 'ServicePrincipal' }
+[void](Invoke-AzureJson @('role', 'assignment', 'create', '--assignee-object-id', $principalId,
+        '--assignee-principal-type', $principalType, '--role', 'IoT Hub Data Contributor',
+        '--scope', "$scope/providers/Microsoft.Devices/IotHubs/$hubName", '--only-show-errors', '-o', 'json'))
+$deadline = [DateTime]::UtcNow.AddMinutes(15)
+do {
+    $hubToken = (Invoke-AzureJson @('account', 'get-access-token', '--resource', 'https://iothubs.azure.net',
+            '--only-show-errors', '-o', 'json') -Sensitive).accessToken
+    # A device that does not exist: 404 means the call was authorized.
+    $probe = Invoke-WebRequest -Uri "https://$hubHostName/devices/$([Guid]::NewGuid())?api-version=2021-04-12" `
+        -Headers @{ Authorization = "Bearer $hubToken" } -SkipHttpErrorCheck
+    if ($probe.StatusCode -in 200, 404) { break }
+    if ([DateTime]::UtcNow -ge $deadline) {
+        throw "The hub's service API still refuses the pipeline's Microsoft Entra sign-in (HTTP $($probe.StatusCode))."
+    }
+    Write-Host "Waiting for IoT Hub Data Contributor to apply on $hubName (HTTP $($probe.StatusCode))."
+    Start-Sleep -Seconds 20
+} while ($true)
+$hubToken = $null
 $config = @{
-    IOTHUB_CONNECTION_STRING_MQTTV5 = "HostName=$($hub.properties.serviceHostName);SharedAccessKeyName=iothubowner;SharedAccessKey=$hubKey"
+    IOTHUB_HOSTNAME_MQTTV5 = $hubHostName
     IOT_DPS_CONNECTION_STRING_MQTTV5 = "HostName=$($dps.properties.serviceOperationsHostName);SharedAccessKeyName=provisioningserviceowner;SharedAccessKey=$dpsKey"
     IOT_DPS_ID_SCOPE_MQTTV5 = $dps.properties.idScope
     IOT_DPS_GLOBAL_ENDPOINT_MQTTV5 = $dps.properties.deviceProvisioningHostName
