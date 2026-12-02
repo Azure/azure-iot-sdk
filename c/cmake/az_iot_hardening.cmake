@@ -4,7 +4,7 @@
 # Compiler and linker hardening for GCC, Clang and MSVC (AZ_IOT_ENABLE_HARDENING, default ON).
 #
 # Applied with add_compile_options()/add_link_options() from the top-level CMakeLists.txt before
-# any dependency is fetched, so azure-sdk-for-c, Paho, the SDK, samples and tests are all built
+# any dependency is added, so azure-sdk-for-c, Paho, the SDK, samples and tests are all built
 # hardened. It does not reach a parent project that adds this tree as a subdirectory. Each flag
 # is probed first, so a toolchain without it (e.g. -fcf-protection off x86) skips it.
 #
@@ -21,7 +21,7 @@
 #   /guard:cf                     Control Flow Guard, compiler and linker
 #   /CETCOMPAT                    CET shadow stack compatible (x64 linker only)
 #   /sdl                          security warnings as errors; first-party targets only (see
-#                                 az_iot_apply_hardening), as fetched dependencies are not clean
+#                                 az_iot_apply_hardening), as third-party dependencies are not clean
 #
 # eng/check-hardening.sh verifies the resulting ELF or PE binaries.
 

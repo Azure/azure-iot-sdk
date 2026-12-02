@@ -2,7 +2,7 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 #
 # ESP-IDF component that builds the Azure SDK for Embedded C (azure-sdk-for-c)
-# straight from the in-repo git submodule at deps/azure-sdk-for-c. The
+# straight from the vendored copy at deps/azure-sdk-for-c. The
 # upstream project ships its own (host-oriented) CMake, so rather than invoke
 # it we register the platform-independent az_core + az_iot translation units
 # directly as an IDF component. Only the MQTT-stack-agnostic pieces our SDK

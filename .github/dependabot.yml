@@ -1,11 +1,8 @@
 # Dependabot version updates. Security updates are enabled in the repository settings.
 #
 # Not covered here:
-# - c/deps/azure-sdk-for-c (git submodule): it must stay on the same release as the FetchContent
-#   tag in c/CMakeLists.txt (AZ_SDK_C_TAG). Dependabot would move it to the tip of the default
-#   branch.
-# - C dependencies fetched by CMake at configure time (azure-sdk-for-c, cmocka, Paho): Dependabot
-#   cannot see them.
+# - c/deps/azure-sdk-for-c and c/deps/az_mqtt: vendored sources (see their VENDORED.md).
+# - C dependencies fetched by CMake at configure time (cmocka, Paho): Dependabot cannot see them.
 version: 2
 updates:
   - package-ecosystem: github-actions

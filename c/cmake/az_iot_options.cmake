@@ -101,10 +101,10 @@ option(AZ_IOT_RACE_ANNOTATIONS "Annotate SDK synchronization for helgrind and DR
 # MANDATORY dependency. It is how we talk to DPS and the MQTTv3 hub. There is
 # intentionally no option to disable it.
 #
-# Dependencies are built from source (FetchContent) by default. These use an
-# installed copy instead, found through CMAKE_PREFIX_PATH (e.g. a vcpkg or
+# Dependencies are built from source by default (azure-sdk-for-c vendored in
+# deps/azure-sdk-for-c, Paho with FetchContent). These use an installed copy instead, found through CMAKE_PREFIX_PATH (e.g. a vcpkg or
 # package-feed prefix); see docs/client-configuration.md.
-option(AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C "Use an installed azure-sdk-for-c (cmake/Findazure-sdk-for-c.cmake) instead of fetching it" OFF)
+option(AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C "Use an installed azure-sdk-for-c (cmake/Findazure-sdk-for-c.cmake) instead of the vendored copy" OFF)
 option(AZ_IOT_USE_INSTALLED_PAHO "Use an installed Eclipse Paho C (find_package(eclipse-paho-mqtt-c)) instead of fetching it" OFF)
 
 # Options that would otherwise create nothing without saying so.

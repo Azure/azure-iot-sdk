@@ -18,6 +18,13 @@ if(@AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C@)
     find_dependency(azure-sdk-for-c @AZ_IOT_PACKAGE_AZURE_SDK_FOR_C_VERSION@ EXACT)
     set(CMAKE_MODULE_PATH "${_az_iot_module_path}")
     unset(_az_iot_module_path)
+    # EXACT compares only the numeric part: 1.6.0 also matches 1.6.0-beta.1.
+    if(NOT azure-sdk-for-c_VERSION STREQUAL "@AZ_IOT_PACKAGE_AZURE_SDK_FOR_C_VERSION_STRING@")
+        set(${CMAKE_FIND_PACKAGE_NAME}_FOUND FALSE)
+        set(${CMAKE_FIND_PACKAGE_NAME}_NOT_FOUND_MESSAGE
+            "found azure-sdk-for-c ${azure-sdk-for-c_VERSION}, but this package was built against @AZ_IOT_PACKAGE_AZURE_SDK_FOR_C_VERSION_STRING@")
+        return()
+    endif()
 endif()
 if(@AZ_IOT_PACKAGE_NEEDS_PAHO@)
     if(@AZ_IOT_USE_INSTALLED_PAHO@)

@@ -7,7 +7,7 @@
         "type": "git",
         "git": {
           "repositoryUrl": "https://github.com/Azure/azure-sdk-for-c",
-          "commitHash": "6d6e634a3bb7f4d6bb5666ec8e1005ecd248e635"
+          "commitHash": "19d99b758986eed912112786cc17ae6523bb24a5"
         }
       },
       "developmentDependency": false
