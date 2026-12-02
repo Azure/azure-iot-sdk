@@ -17,8 +17,9 @@ try {
     # A test that runs longer than the hang timeout aborts the run instead of the job timeout.
     # The console lists every finished test, and the blame sequence file and mini dumps land in
     # the published raw test results, so the hung test and its thread stacks can be identified.
-    $hangDiagnosticArguments = @('--logger', 'console;verbosity=normal',
-        '--blame-hang-timeout', '5m', '--blame-hang-dump-type', 'mini')
+    # The timer also runs before the first test, while IntegrationTestAssemblyFixture gets the
+    # service token and, when enabled, warms up DPS.
+    $hangDiagnosticArguments = @('--logger', 'console;verbosity=normal', '--blame-hang-dump-type', 'mini')
 
     switch ($env:E2E_SUITE) {
         'standard' {
@@ -26,7 +27,8 @@ try {
             # Wait for DPS to assign devices promptly before the tests start; see IntegrationTestAssemblyFixture.
             $env:E2E_WARM_UP_DPS = 'true'
             $testArguments += @('--filter', 'Category!=CertificateManagement&Category!=Longhaul')
-            $testArguments += $hangDiagnosticArguments
+            # Up to a minute for the token, five for the warm-up and its last round must fit before the first test.
+            $testArguments += $hangDiagnosticArguments + @('--blame-hang-timeout', '10m')
             $testArguments += @('--collect', 'XPlat Code Coverage', '--', 'xunit.parallelizeAssembly=true', 'xUnit.DiagnosticMessages=true')
         }
         'csr' {
@@ -67,7 +69,7 @@ try {
                 [IO.File]::WriteAllText($env:AZ_IOT_TRUSTED_CA, $bundle.ToString())
             }
             $testArguments += @('--filter', 'Category=CertificateManagement')
-            $testArguments += $hangDiagnosticArguments
+            $testArguments += $hangDiagnosticArguments + @('--blame-hang-timeout', '5m')
             $testArguments += @('--collect', 'XPlat Code Coverage', '--', 'xunit.parallelizeAssembly=true')
         }
         'longhaul' {
