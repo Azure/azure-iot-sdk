@@ -28,8 +28,6 @@ variables:
   # Dependencies are declared in c/cgmanifest.json.
   BUILD_DIR: $(Build.BinariesDirectory)/build
   BUILD_STATIC_DIR: $(Build.BinariesDirectory)/build-static
-  # azure-sdk-for-c clones vcpkg when no toolchain file is set; the SDK does not need it.
-  AZURE_SDK_DISABLE_AUTO_VCPKG: 1
 
 resources:
   repositories:

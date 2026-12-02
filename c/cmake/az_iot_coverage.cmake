@@ -4,7 +4,7 @@
 # Code-coverage instrumentation for first-party targets.
 #
 # Coverage flags are applied PER TARGET, mirroring az_iot_apply_warnings(), so
-# that FetchContent'd dependencies (azure-sdk-for-c, cmocka, Paho) are never
+# that third-party dependencies (azure-sdk-for-c, cmocka, Paho) are never
 # instrumented and never appear in the report. Setting --coverage globally via
 # CMAKE_C_FLAGS would leak into those trees and pollute the denominator.
 #

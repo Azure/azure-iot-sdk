@@ -388,63 +388,6 @@
       "createdDate": "2026-11-03 07:09:33Z",
       "expirationDate": "2027-04-22 07:11:53Z",
       "justification": "This error is baselined with an expiration date of 180 days from 2026-11-03 07:11:53Z"
-    },
-    "6fa15dd70099abd1dac96bb60596f2b1a289e9c5e1f3aadec51911bb2550e7ff": {
-      "signature": "6fa15dd70099abd1dac96bb60596f2b1a289e9c5e1f3aadec51911bb2550e7ff",
-      "alternativeSignatures": [
-        "7e0b858eec0a95158e928a017de6f03203a07db68579767579286d1083c7d214",
-        "eac742b2d1efc3c546669df13adf6d5d3eca995c048209fc58f960422bf77a40",
-        "3abe21b89c4f058d663d98902324cd4f21e6fbd184b249d2898f905eb14e92fc"
-      ],
-      "target": "c/deps/azure-sdk-for-c/eng/common/TestResources/New-TestResources.ps1",
-      "line": 187,
-      "uriBaseId": "file:///D:/a/_work/1/s/",
-      "memberOf": [
-        "default"
-      ],
-      "tool": "psscriptanalyzer",
-      "ruleId": "PSAvoidUsingConvertToSecureStringWithPlainText",
-      "createdDate": "2026-11-03 06:46:45Z",
-      "expirationDate": "2027-04-22 07:11:53Z",
-      "justification": "This error is baselined with an expiration date of 180 days from 2026-11-03 07:11:53Z"
-    },
-    "5bc14edacbe3f7bb7082ed8bfe4eaecceb37ebbf515c1418c3f34e850a106cf0": {
-      "signature": "5bc14edacbe3f7bb7082ed8bfe4eaecceb37ebbf515c1418c3f34e850a106cf0",
-      "alternativeSignatures": [
-        "bd7337ccf7bb1cbd0e08de707e3572ef7fc8aa2c9cac1da7adf58488b07d1b75",
-        "da1615451e85d3a41a190f15bc10f4b3452e7a449a907ae6c2c871794a902863",
-        "798d42637ef6e65ac719b2f990fb504008ea1fc67d86d81b43f534d6c53bb589"
-      ],
-      "target": "c/deps/azure-sdk-for-c/eng/common/TestResources/New-TestResources.ps1",
-      "line": 489,
-      "uriBaseId": "file:///D:/a/_work/1/s/",
-      "memberOf": [
-        "default"
-      ],
-      "tool": "psscriptanalyzer",
-      "ruleId": "PSAvoidUsingConvertToSecureStringWithPlainText",
-      "createdDate": "2026-11-03 06:46:45Z",
-      "expirationDate": "2027-04-22 07:11:53Z",
-      "justification": "This error is baselined with an expiration date of 180 days from 2026-11-03 07:11:53Z"
-    },
-    "ece4f05bca2d2d41c2aaa48300c2f0d439dfa9698b74cf0b8c5e4b155bc46f89": {
-      "signature": "ece4f05bca2d2d41c2aaa48300c2f0d439dfa9698b74cf0b8c5e4b155bc46f89",
-      "alternativeSignatures": [
-        "c3d39d727aa3fc4c0bd3180dbc1a3113fc876baf9a8a0784ee2b9abf7e431f43",
-        "6188093677525557bfe14d88250baa3d52120a54dbeb98dbec5ba76727a31535",
-        "c0becbf3ba46906f57808daf98be1748a0ef3ab46eb12a89cafc13195e68b69b"
-      ],
-      "target": "c/deps/azure-sdk-for-c/eng/common/TestResources/Remove-TestResources.ps1",
-      "line": 117,
-      "uriBaseId": "file:///D:/a/_work/1/s/",
-      "memberOf": [
-        "default"
-      ],
-      "tool": "psscriptanalyzer",
-      "ruleId": "PSAvoidUsingConvertToSecureStringWithPlainText",
-      "createdDate": "2026-11-03 06:46:45Z",
-      "expirationDate": "2027-04-22 07:11:53Z",
-      "justification": "This error is baselined with an expiration date of 180 days from 2026-11-03 07:11:53Z"
     }
   }
 }

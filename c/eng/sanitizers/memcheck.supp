@@ -1,0 +1,30 @@
+# Memcheck suppressions (see ci-c.yml, job valgrind).
+#
+# The azure-sdk-for-c unit tests (c/deps/azure-sdk-for-c/sdk/tests, vendored unmodified; built as
+# tests/azure-sdk-for-c/*) pass uninitialised stack objects to precondition tests and compare a
+# buffer with itself. Only uninitialised-value errors, and only inside those test executables, are
+# suppressed: invalid accesses and leaks are still reported.
+{
+   azure-sdk-for-c-unit-tests-uninitialised-input-cond
+   Memcheck:Cond
+   ...
+   obj:*/tests/azure-sdk-for-c/*
+}
+{
+   azure-sdk-for-c-unit-tests-uninitialised-input-value8
+   Memcheck:Value8
+   ...
+   obj:*/tests/azure-sdk-for-c/*
+}
+{
+   azure-sdk-for-c-unit-tests-uninitialised-input-value4
+   Memcheck:Value4
+   ...
+   obj:*/tests/azure-sdk-for-c/*
+}
+{
+   azure-sdk-for-c-unit-tests-uninitialised-input-value1
+   Memcheck:Value1
+   ...
+   obj:*/tests/azure-sdk-for-c/*
+}

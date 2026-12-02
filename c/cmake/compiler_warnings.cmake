@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-# Warning level for fetched dependencies (azure-sdk-for-c, Paho) built into SDK binaries.
+# Warning level for third-party dependencies (azure-sdk-for-c, Paho) built into SDK binaries.
 # MSVC: /W3. Without it they build at Visual Studio's default /W1, as CMP0092 drops CMake's
 # default /W3 and azure-sdk-for-c sets warning flags only for its own unit tests. BinSkim
 # (BA2007) rejects binaries containing modules built below /W3. Warnings stay non-fatal.
