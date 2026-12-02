@@ -86,6 +86,12 @@ and test commands. `ci-c-e2e` builds the C e2e tests with
 the existing CMake presets; OpenSSL 4.1.0 is built once per image by
 `c/eng/install-openssl.sh` and cached. Relevant-change detection skips expensive
 checks, provisioning and tests only on unrelated PRs; main, manual and scheduled runs execute them.
+A PR is relevant to a pipeline when it changes its source directory (`c/` or
+`dotnet/`, except Markdown), `common/` where used, its GitHub workflow, or one of
+its `.azure-pipelines/` files: those in its `pipelineFiles` list and
+`templates/steps-detect-changes.yml`. When a pipeline starts using another
+template or script, add it to that list; detection fails if a listed file is missing.
+`ci-dotnet-e2e-mqttv5` keeps its own list in `templates/jobs-e2e-mqttv5.yml`.
 Test results appear in Azure Pipelines' Tests tab, coverage in Code Coverage,
 and raw results in pipeline artifacts. Longhaul Markdown is also attached to
 the run summary.
