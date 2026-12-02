@@ -3,13 +3,13 @@
 
 # Loads the test configuration into this process's environment and masks its IOTHUB_*, IOT_DPS_*
 # and PROVISIONING_* values of 8 or more characters in the log. With CONFIG_KEY, decrypts the configuration published by
-# provision.ps1 (E2E_CONFIG_DIRECTORY/test-config.encrypted); without, reads and deletes the
+# protect-test-config.ps1 (E2E_CONFIG_DIRECTORY/test-config.encrypted); without, reads and deletes the
 # plaintext one that get-c-e2e-access.ps1 wrote in this job (E2E_CONFIG_DIRECTORY/set_test_env_vars.ps1).
 $ErrorActionPreference = 'Stop'
 $configPath = Join-Path $env:AGENT_TEMPDIRECTORY ("test-config-" + [Guid]::NewGuid().ToString('N') + '.ps1')
 if ($env:CONFIG_KEY) {
     $key = [Convert]::FromBase64String($env:CONFIG_KEY)
-    # Layout written by provision.ps1: nonce (12 bytes), tag (16 bytes), then ciphertext.
+    # Layout written by protect-test-config.ps1: nonce (12 bytes), tag (16 bytes), then ciphertext.
     $encrypted = [IO.File]::ReadAllBytes((Join-Path $env:E2E_CONFIG_DIRECTORY 'test-config.encrypted'))
     $nonce = [byte[]]::new(12)
     $tag = [byte[]]::new(16)
