@@ -1283,10 +1283,14 @@ if(NOT AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C)
             set(PAL ${_pal})
         endif()
     endforeach()
+    # Their cmake_minimum_required predates CMP0091, which would leave them on another MSVC
+    # runtime than the libraries and cmocka.
+    set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
     foreach(_suite IN ITEMS core iot/adu iot/common iot/hub iot/provisioning)
         add_subdirectory("${AZ_IOT_AZURE_SDK_FOR_C_DIR}/sdk/tests/${_suite}"
             "${CMAKE_CURRENT_BINARY_DIR}/azure-sdk-for-c/${_suite}")
     endforeach()
+    unset(CMAKE_POLICY_DEFAULT_CMP0091)
     # Its private headers, which sdk/tests/core finds from CMAKE_SOURCE_DIR (c/ here).
     target_include_directories(az_core_test PRIVATE "${AZ_IOT_AZURE_SDK_FOR_C_DIR}/sdk/src/azure/core")
     # Upstream builds with the compiler's default dialect; its JSON tests use strdup().
