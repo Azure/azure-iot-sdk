@@ -1,7 +1,18 @@
 # Azure IoT SDK
 
-[![ci-c](https://github.com/Azure/azure-iot-sdk/actions/workflows/ci-c.yml/badge.svg?branch=main)](https://github.com/Azure/azure-iot-sdk/actions/workflows/ci-c.yml)
-[![ci-dotnet](https://github.com/Azure/azure-iot-sdk/actions/workflows/ci-dotnet.yml/badge.svg?branch=main)](https://github.com/Azure/azure-iot-sdk/actions/workflows/ci-dotnet.yml)
+**.NET pipelines**
+
+| Pipeline | Status |
+| --- | --- |
+| ci-dotnet-build | [![ci-dotnet-build](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2F.NET%2Fci-dotnet-build?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=561&branchName=main) |
+| ci-dotnet-e2e-csr | [![ci-dotnet-e2e-csr](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2F.NET%2Fci-dotnet-e2e-csr?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=566&branchName=main) |
+| ci-dotnet | [![ci-dotnet](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2F.NET%2Fci-dotnet?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=565&branchName=main) |
+
+**C pipelines**
+
+| Pipeline | Status |
+| --- | --- |
+| ci-c-e2e | [![ci-c-e2e](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_apis/build/status%2FAEG%20IoT%20SDKs%2Fci-c-e2e?branchName=main)](https://dev.azure.com/azure-iot-sdks/azure-iot-sdk/_build/latest?definitionId=569&branchName=main) |
 
 Device SDKs for Azure IoT Hub Device Provisioning Service (DPS), Azure IoT Hub and Software Update, all in one repository.
 
