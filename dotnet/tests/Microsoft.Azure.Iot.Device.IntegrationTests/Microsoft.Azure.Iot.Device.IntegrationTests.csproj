@@ -9,11 +9,14 @@
 
   <ItemGroup>
     <!---Use the older IoT hub service client packages for operations like sending direct method, sending c2d telemetry, etc.-->
+    <PackageReference Include="Azure.Identity" Version="1.21.0" />
     <PackageReference Include="Azure.Storage.Blobs" Version="12.30.1" />
     <PackageReference Include="CaptureProxy" Version="1.2.4" />
     <PackageReference Include="Microsoft.Azure.Devices" Version="1.41.1" />
     <PackageReference Include="Microsoft.Azure.Devices.Provisioning.Service" Version="1.18.5" />
     <PackageReference Include="Microsoft.Azure.Devices.Shared" Version="1.30.5" />
+    <!-- The TPM tests drive the TPM simulator through the TPM authentication sample's Microsoft.TSS-based provider. -->
+    <PackageReference Include="Microsoft.TSS" Version="2.1.1" />
     
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.9.0" />
     
@@ -31,6 +34,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Microsoft.Azure.Iot.Device\Microsoft.Azure.Iot.Device.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\samples\Unified\TpmAuthenticationSample\TssTpmProvider.cs" Link="Unified\TssTpmProvider.cs" />
   </ItemGroup>
 
 </Project>

@@ -36,6 +36,21 @@ jobs:
                 workflow: ci-dotnet-e2e-csr
               ${{ else }}:
                 workflow: ci-dotnet
+              pipelineFiles:
+                - ${{ if eq(parameters.suite, 'csr') }}:
+                    - ci-dotnet-e2e-csr.yml
+                - ${{ else }}:
+                    - ci-dotnet.yml
+                - templates/jobs-e2e.yml
+                - templates/jobs-e2e-gate.yml
+                - templates/jobs-e2e-teardown.yml
+                - templates/steps-dotnet.yml
+                - templates/steps-e2e-framework.yml
+                - templates/variables-e2e-resource-group.yml
+                - scripts/import-test-config.ps1
+                - scripts/protect-test-config.ps1
+                - scripts/provision.ps1
+                - scripts/run-e2e.ps1
 
   - job: setup
     displayName: Provision test resources
@@ -54,10 +69,7 @@ jobs:
         persistCredentials: false
       - template: steps-e2e-framework.yml
         parameters:
-          ${{ if eq(parameters.suite, 'csr') }}:
-            revision: 9109e1ce6d9d19bbc750f4715b85db1f5167190e
-          ${{ else }}:
-            revision: b96d2aa2eb2b36e1e4dfbdb04aa56cf3dccecf8a
+          revision: e68158f72174c66491b7966479116638b186874d
       - task: AzureCLI@2
         name: configure
         displayName: Provision and encrypt test configuration
@@ -67,6 +79,7 @@ jobs:
           scriptLocation: scriptPath
           scriptPath: .azure-pipelines/scripts/provision.ps1
           visibleAzLogin: false
+          keepAzSessionActive: true
         env:
           E2E_SUITE: ${{ parameters.suite }}
           E2E_LOCATION: ${{ parameters.azureLocation }}
@@ -118,12 +131,38 @@ jobs:
           buildType: current
           artifactName: e2e-test-config
           targetPath: $(Agent.TempDirectory)/test-config
-      - task: PowerShell@2
+      # The TPM tests run against the TSS.MSR TPM simulator that the azure-iot-sdk-csharp repo
+      # publishes. It only runs on Windows; elsewhere those tests skip themselves.
+      - ${{ if ne(parameters.suite, 'longhaul') }}:
+          - pwsh: |
+              $ErrorActionPreference = 'Stop'
+              $simulatorPath = Join-Path $env:AGENT_TEMPDIRECTORY 'tpmsim'
+              New-Item -ItemType Directory -Force -Path $simulatorPath | Out-Null
+              $files = @(
+                @{ Name = 'Simulator.exe'; Commit = 'ef909004bcc029c66b53e3abd94d8cb253dff4e0'; Sha256 = '34552FC49063BD7578C695370DD056BE442F9E06029E7C94BEA34B2EFCDAF755' },
+                @{ Name = 'Tpm.dll'; Commit = 'f336c463c46032a69250ee91aff4e9d328a9e83e'; Sha256 = 'BCF66E0954FC25B03BEFC464F22695841E287B64633134683D0146857833EFA4' }
+              )
+              foreach ($file in $files) {
+                $destination = Join-Path $simulatorPath $file.Name
+                Invoke-WebRequest -Uri "https://raw.githubusercontent.com/Azure/azure-iot-sdk-csharp/$($file.Commit)/security/tpm/samples/SecurityProviderTpmSimulator/TpmSimulator/$($file.Name)" -OutFile $destination
+                $actual = (Get-FileHash -Algorithm SHA256 -Path $destination).Hash
+                if ($actual -ne $file.Sha256) { throw "$($file.Name) has SHA256 $actual, expected $($file.Sha256)." }
+              }
+              Write-Host "##vso[task.setvariable variable=TPM_SIMULATOR_PATH]$simulatorPath"
+            displayName: Download TPM simulator
+            condition: and(succeeded(), eq(variables['Agent.OS'], 'Windows_NT'))
+      # The hub accepts no shared access keys: the tests' Azure.Identity AzureCliCredential gets
+      # Microsoft Entra tokens from this task's sign-in, renewing them as they expire. keepAzSessionActive
+      # renews the sign-in itself, whose federated assertion expires long before a 320-minute longhaul ends.
+      - task: AzureCLI@2
         displayName: Run tests
         inputs:
-          pwsh: true
-          targetType: filePath
-          filePath: .azure-pipelines/scripts/run-e2e.ps1
+          azureSubscription: ${{ parameters.azureServiceConnection }}
+          scriptType: pscore
+          scriptLocation: scriptPath
+          scriptPath: .azure-pipelines/scripts/run-e2e.ps1
+          visibleAzLogin: false
+          keepAzSessionActive: true
         env:
           CONFIG_KEY: $(configKey)
           E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/test-config
