@@ -152,6 +152,23 @@ jobs:
           includeCommon: true
           sourceRoot: c
           workflow: ci-c-e2e
+          pipelineFiles:
+            - ci-c-e2e.yml
+            - templates/jobs-c-e2e.yml
+            - templates/jobs-e2e-gate.yml
+            - templates/jobs-e2e-teardown.yml
+            - templates/steps-c-e2e-access.yml
+            - templates/steps-c-e2e-test.yml
+            - templates/steps-c-samples-test.yml
+            - templates/steps-c-toolchain.yml
+            - templates/steps-e2e-framework.yml
+            - templates/variables-e2e-resource-group.yml
+            - scripts/get-c-e2e-access.ps1
+            - scripts/import-test-config.ps1
+            - scripts/protect-test-config.ps1
+            - scripts/provision.ps1
+            - scripts/run-c-e2e.ps1
+            - scripts/run-c-samples.ps1
 
   - ${{ each suite in parameters.suites }}:
     - ${{ if or(not(parameters.sharedEnvironment), eq(suite.alwaysProvisioned, true)) }}:
