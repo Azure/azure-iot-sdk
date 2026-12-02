@@ -17,15 +17,19 @@ try {
     # A test that runs longer than the hang timeout aborts the run instead of the job timeout.
     # The console lists every finished test, and the blame sequence file and mini dumps land in
     # the published raw test results, so the hung test and its thread stacks can be identified.
-    $hangDiagnosticArguments = @('--logger', 'console;verbosity=normal',
-        '--blame-hang-timeout', '5m', '--blame-hang-dump-type', 'mini')
+    # The timer also runs before the first test, while IntegrationTestAssemblyFixture gets the
+    # service token and, when enabled, warms up DPS.
+    $hangDiagnosticArguments = @('--logger', 'console;verbosity=normal', '--blame-hang-dump-type', 'mini')
 
     switch ($env:E2E_SUITE) {
         'standard' {
             $projects['unit'] = './dotnet/tests/Microsoft.Azure.Iot.Device.UnitTests/Microsoft.Azure.Iot.Device.UnitTests.csproj'
-            $testArguments += @('--filter', 'Category!=CertificateManagement&Category!=Longhaul&Category!=FileUpload')
-            $testArguments += $hangDiagnosticArguments
-            $testArguments += @('--collect', 'XPlat Code Coverage', '--', 'xunit.parallelizeAssembly=true')
+            # Wait for DPS to assign devices promptly before the tests start; see IntegrationTestAssemblyFixture.
+            $env:E2E_WARM_UP_DPS = 'true'
+            $testArguments += @('--filter', 'Category!=CertificateManagement&Category!=Longhaul')
+            # Up to a minute for the token, five for the warm-up and its last round must fit before the first test.
+            $testArguments += $hangDiagnosticArguments + @('--blame-hang-timeout', '10m')
+            $testArguments += @('--collect', 'XPlat Code Coverage', '--', 'xunit.parallelizeAssembly=true', 'xUnit.DiagnosticMessages=true')
         }
         'csr' {
             $index = $env:DEVICE_INDEX
@@ -64,18 +68,20 @@ try {
                 }
                 [IO.File]::WriteAllText($env:AZ_IOT_TRUSTED_CA, $bundle.ToString())
             }
-            $testArguments += @('--filter', 'Category=CertificateManagement&Category!=FileUpload')
-            $testArguments += $hangDiagnosticArguments
+            $testArguments += @('--filter', 'Category=CertificateManagement')
+            $testArguments += $hangDiagnosticArguments + @('--blame-hang-timeout', '5m')
             $testArguments += @('--collect', 'XPlat Code Coverage', '--', 'xunit.parallelizeAssembly=true')
         }
         'longhaul' {
-            foreach ($name in @('IOTHUB_CONNECTION_STRING', 'IOT_DPS_CONNECTION_STRING', 'IOT_DPS_ID_SCOPE')) {
+            foreach ($name in @('IOTHUB_HOSTNAME', 'IOT_DPS_CONNECTION_STRING', 'IOT_DPS_ID_SCOPE')) {
                 if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Missing $name in test configuration." }
             }
+            # The longhaul device is provisioned once; a stalled assignment fails the whole run.
+            $env:E2E_WARM_UP_DPS = 'true'
             $env:LONGHAUL_OUTPUT_DIRECTORY = Join-Path $env:BUILD_SOURCESDIRECTORY 'longhaul-results'
             New-Item -ItemType Directory -Force $env:LONGHAUL_OUTPUT_DIRECTORY | Out-Null
             $testArguments += @('--filter', 'Category=Longhaul&LonghaulScenario=UnifiedMQTTv3Hub')
-            $testArguments += @('--logger', 'console;verbosity=normal', '--', 'xunit.diagnosticMessages=true')
+            $testArguments += @('--logger', 'console;verbosity=normal', '--', 'xUnit.DiagnosticMessages=true')
         }
         default { throw 'Unknown test suite.' }
     }
