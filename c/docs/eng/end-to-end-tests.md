@@ -292,6 +292,12 @@ Both groups assign their devices to the shared environment's hub, so the CSR sam
 `E2E-SHARED-IOTHUB-HOSTNAME`, `-EVENTHUB-KEYLESS-CS` and `-EVENTHUB-PARTITION-COUNT` and its role
 assignments.
 
+The .NET CSR pipeline (`ci-dotnet-e2e-csr`) runs its pull requests on this environment too: each
+test job writes its configuration with `get-c-e2e-access.ps1` (`E2E_DOTNET`, registration ID
+`ci-ado-csr-<build>-<attempt>-<0 or 1>`) plus the hub's variables. Its tests provision through the
+two groups and delete their devices; its TPM test skips, as in provisioned runs, without the
+`ADR_CERT_MGMT_*` names of a certificate policy.
+
 See [`.azure-pipelines/README.md`](../../../.azure-pipelines/README.md) for the scripts it shares
 with the .NET pipelines and the permissions it needs.
 

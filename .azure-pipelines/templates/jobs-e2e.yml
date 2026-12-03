@@ -21,8 +21,9 @@ parameters:
   - name: maxMemoryGrowthMb
     type: number
     default: 64
-  # The standard suite only: skip setup and teardown, and run on the shared, long-lived mqttv3
-  # environment whose E2E-SHARED-* secrets Key Vault sharedKeyVault holds (scripts/get-c-e2e-access.ps1).
+  # The standard and csr suites: skip setup and teardown, and run on the shared, long-lived mqttv3
+  # environment (csr: its CSR environment) whose E2E-SHARED-* (E2E-CSR-SHARED-*) secrets Key Vault
+  # sharedKeyVault holds (scripts/get-c-e2e-access.ps1).
   - name: sharedEnvironment
     type: boolean
     default: false
@@ -144,14 +145,21 @@ jobs:
         displayName: Build tests
         workingDirectory: dotnet
       - ${{ if parameters.sharedEnvironment }}:
-          # Writes the shared hub's host name, DPS ID scope and DPS connection string (and a device
-          # certificate these tests do not use) to set_test_env_vars.ps1, which run-e2e.ps1 imports.
+          # Writes the shared hub's host name, DPS ID scope and DPS connection string (standard: and a
+          # device certificate these tests do not use; csr: and the job's bootstrap identity
+          # IOT_DPS_GROUP_X509_*_<deviceIndex>) to set_test_env_vars.ps1, which run-e2e.ps1 imports.
           - template: steps-c-e2e-access.yml
             parameters:
               azureServiceConnection: ${{ parameters.azureServiceConnection }}
               sharedKeyVault: ${{ parameters.sharedKeyVault }}
-              deviceIndexOs: $(deviceIndex)
-              deviceIndexGroup: '0'
+              ${{ if eq(parameters.suite, 'csr') }}:
+                csr: true
+                dotnet: true
+                deviceIndexOs: '0'
+                deviceIndexGroup: $(deviceIndex)
+              ${{ else }}:
+                deviceIndexOs: $(deviceIndex)
+                deviceIndexGroup: '0'
       - ${{ else }}:
           - task: DownloadPipelineArtifact@2
             displayName: Download encrypted test configuration

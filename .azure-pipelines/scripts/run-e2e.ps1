@@ -33,6 +33,12 @@ try {
         }
         'csr' {
             $index = $env:DEVICE_INDEX
+            # The shared environment writes only this job's bootstrap identity, suffixed with its index.
+            foreach ($name in @('IOT_DPS_GROUP_X509_REGISTRATION_ID', 'IOT_DPS_GROUP_X509_CERTIFICATE', 'IOT_DPS_GROUP_X509_KEY')) {
+                if (-not [Environment]::GetEnvironmentVariable($name)) {
+                    [Environment]::SetEnvironmentVariable($name, [Environment]::GetEnvironmentVariable("${name}_$index"))
+                }
+            }
             $registration = [Environment]::GetEnvironmentVariable("IOT_DPS_INDIVIDUAL_REGISTRATION_ID_$index")
             $certificate = [Environment]::GetEnvironmentVariable("IOT_DPS_INDIVIDUAL_X509_CERTIFICATE_$index")
             $privateKey = [Environment]::GetEnvironmentVariable("IOT_DPS_INDIVIDUAL_X509_KEY_$index")
@@ -45,28 +51,31 @@ try {
                     'IOT_DPS_GROUP_X509_KEY', 'IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY')) {
                 if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Missing $name in test configuration." }
             }
-            $certificateDirectory = Join-Path $env:AGENT_TEMPDIRECTORY ([Guid]::NewGuid().ToString('N'))
-            New-Item -ItemType Directory $certificateDirectory | Out-Null
-            $env:AZ_IOT_DPS_REGISTRATION_ID = $registration
-            $env:AZ_IOT_CLIENT_CERT = Join-Path $certificateDirectory 'device-cert.pem'
-            $env:AZ_IOT_CLIENT_KEY = Join-Path $certificateDirectory 'device-key.pem'
-            $env:AZ_IOT_TRUSTED_CA = Join-Path $certificateDirectory 'trusted-ca.pem'
-            [IO.File]::WriteAllBytes($env:AZ_IOT_CLIENT_CERT, [Convert]::FromBase64String($certificate))
-            [IO.File]::WriteAllBytes($env:AZ_IOT_CLIENT_KEY, [Convert]::FromBase64String($privateKey))
-            if ($IsLinux) {
-                Copy-Item '/etc/ssl/certs/ca-certificates.crt' $env:AZ_IOT_TRUSTED_CA
-            }
-            else {
-                $bundle = [Text.StringBuilder]::new()
-                foreach ($location in @('LocalMachine', 'CurrentUser')) {
-                    $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', $location)
-                    try {
-                        $store.Open('ReadOnly')
-                        foreach ($cert in $store.Certificates) { [void]$bundle.AppendLine($cert.ExportCertificatePem()) }
-                    }
-                    finally { $store.Close() }
+            # The provisioned environment's individual enrollment; the shared one has none.
+            if ($registration -and $certificate -and $privateKey) {
+                $certificateDirectory = Join-Path $env:AGENT_TEMPDIRECTORY ([Guid]::NewGuid().ToString('N'))
+                New-Item -ItemType Directory $certificateDirectory | Out-Null
+                $env:AZ_IOT_DPS_REGISTRATION_ID = $registration
+                $env:AZ_IOT_CLIENT_CERT = Join-Path $certificateDirectory 'device-cert.pem'
+                $env:AZ_IOT_CLIENT_KEY = Join-Path $certificateDirectory 'device-key.pem'
+                $env:AZ_IOT_TRUSTED_CA = Join-Path $certificateDirectory 'trusted-ca.pem'
+                [IO.File]::WriteAllBytes($env:AZ_IOT_CLIENT_CERT, [Convert]::FromBase64String($certificate))
+                [IO.File]::WriteAllBytes($env:AZ_IOT_CLIENT_KEY, [Convert]::FromBase64String($privateKey))
+                if ($IsLinux) {
+                    Copy-Item '/etc/ssl/certs/ca-certificates.crt' $env:AZ_IOT_TRUSTED_CA
                 }
-                [IO.File]::WriteAllText($env:AZ_IOT_TRUSTED_CA, $bundle.ToString())
+                else {
+                    $bundle = [Text.StringBuilder]::new()
+                    foreach ($location in @('LocalMachine', 'CurrentUser')) {
+                        $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', $location)
+                        try {
+                            $store.Open('ReadOnly')
+                            foreach ($cert in $store.Certificates) { [void]$bundle.AppendLine($cert.ExportCertificatePem()) }
+                        }
+                        finally { $store.Close() }
+                    }
+                    [IO.File]::WriteAllText($env:AZ_IOT_TRUSTED_CA, $bundle.ToString())
+                }
             }
             $testArguments += @('--filter', 'Category=CertificateManagement')
             $testArguments += $hangDiagnosticArguments + @('--blame-hang-timeout', '5m')
