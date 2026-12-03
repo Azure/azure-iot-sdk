@@ -23,14 +23,19 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
 
             TelemetryClient telemetryClient = new TelemetryClient(testDeviceContext.ConnectionClient);
 
-            DeviceToCloudTelemetry outgoingTelemetryMessage = new()
+            try
             {
-                Payload = new byte[10],
-            };
+                DeviceToCloudTelemetry outgoingTelemetryMessage = new()
+                {
+                    Payload = new byte[10],
+                };
 
-            await telemetryClient.SendTelemetryAsync(outgoingTelemetryMessage, TestContext.Current.CancellationToken);
-
-            await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
+                await telemetryClient.SendTelemetryAsync(outgoingTelemetryMessage, TestContext.Current.CancellationToken);
+            }
+            finally
+            {
+                await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
+            }
         }
 
         [Theory(Timeout = Setup.TestTimeoutMilliseconds)]
@@ -72,16 +77,21 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
 
             using TelemetryClient telemetryClient = new TelemetryClient(testDeviceContext.ConnectionClient);
 
-            DeviceToCloudTelemetry message = new()
+            try
             {
-                MessageId = Guid.NewGuid().ToString(),
-                CorrelationId = Guid.NewGuid().ToString(),
-            };
-            message.UserProperties.Add("!@#$%^&*()", "!@#$%%^&*()");
+                DeviceToCloudTelemetry message = new()
+                {
+                    MessageId = Guid.NewGuid().ToString(),
+                    CorrelationId = Guid.NewGuid().ToString(),
+                };
+                message.UserProperties.Add("!@#$%^&*()", "!@#$%%^&*()");
 
-            await telemetryClient.SendTelemetryAsync(message, TestContext.Current.CancellationToken);
-
-            await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
+                await telemetryClient.SendTelemetryAsync(message, TestContext.Current.CancellationToken);
+            }
+            finally
+            {
+                await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
+            }
         }
 
         [Theory(Timeout = Setup.TestTimeoutMilliseconds)]
@@ -95,38 +105,43 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             ServiceClient serviceClient = Setup.GetMQTTv3IotHubServiceClient();
             using TelemetryClient telemetryClient = new TelemetryClient(connectionClient);
 
-            TaskCompletionSource<CloudToDeviceTelemetry> c2dMessageReceived = new();
-
-            telemetryClient.CloudToDeviceTelemetryReceivedAsync += (args) =>
+            try
             {
-                c2dMessageReceived.TrySetResult(args);
-                return Task.CompletedTask;
-            };
+                TaskCompletionSource<CloudToDeviceTelemetry> c2dMessageReceived = new();
 
-            byte[] expectedPayload = Guid.NewGuid().ToByteArray();
-            string expectedCorrelationId = Guid.NewGuid().ToString();
-            string expectedMessageId = Guid.NewGuid().ToString();
-            string expectedContentType = "SomeFakeContentType";
-            string expectedContentEncoding = "SomeFakeContentEncoding";
-            Message cloudToDeviceMessageToSend = new(expectedPayload)
+                telemetryClient.CloudToDeviceTelemetryReceivedAsync += (args) =>
+                {
+                    c2dMessageReceived.TrySetResult(args);
+                    return Task.CompletedTask;
+                };
+
+                byte[] expectedPayload = Guid.NewGuid().ToByteArray();
+                string expectedCorrelationId = Guid.NewGuid().ToString();
+                string expectedMessageId = Guid.NewGuid().ToString();
+                string expectedContentType = "SomeFakeContentType";
+                string expectedContentEncoding = "SomeFakeContentEncoding";
+                Message cloudToDeviceMessageToSend = new(expectedPayload)
+                {
+                    MessageId = expectedMessageId,
+                    CorrelationId = expectedCorrelationId,
+                    ContentType = expectedContentType,
+                    ContentEncoding = expectedContentEncoding
+                };
+
+                await serviceClient.SendAsync(testDeviceContext.ConnectionContext.DeviceId, cloudToDeviceMessageToSend);
+
+                CloudToDeviceTelemetry receivedC2dMessage = await c2dMessageReceived.Task.WaitAsync(TestContext.Current.CancellationToken);
+
+                Assert.Equal(expectedMessageId, receivedC2dMessage.MessageId);
+                Assert.Equal(expectedCorrelationId, receivedC2dMessage.CorrelationId);
+                Assert.True(Enumerable.SequenceEqual(expectedPayload, receivedC2dMessage.Payload));
+                Assert.Equal(expectedContentType, receivedC2dMessage.ContentType);
+                Assert.Equal(expectedContentEncoding, receivedC2dMessage.ContentEncoding);
+            }
+            finally
             {
-                MessageId = expectedMessageId,
-                CorrelationId = expectedCorrelationId,
-                ContentType = expectedContentType,
-                ContentEncoding = expectedContentEncoding
-            };
-
-            await serviceClient.SendAsync(testDeviceContext.ConnectionContext.DeviceId, cloudToDeviceMessageToSend);
-
-            CloudToDeviceTelemetry receivedC2dMessage = await c2dMessageReceived.Task.WaitAsync(TestContext.Current.CancellationToken);
-
-            Assert.Equal(expectedMessageId, receivedC2dMessage.MessageId);
-            Assert.Equal(expectedCorrelationId, receivedC2dMessage.CorrelationId);
-            Assert.True(Enumerable.SequenceEqual(expectedPayload, receivedC2dMessage.Payload));
-            Assert.Equal(expectedContentType, receivedC2dMessage.ContentType);
-            Assert.Equal(expectedContentEncoding, receivedC2dMessage.ContentEncoding);
-
-            await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
+                await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
+            }
         }
     }
 }

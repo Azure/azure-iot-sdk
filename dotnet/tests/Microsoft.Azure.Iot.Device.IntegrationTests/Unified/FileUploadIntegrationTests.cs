@@ -29,10 +29,15 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
 
             FileUploadClient fileUploadClient = new(testDeviceContext.ConnectionClient);
 
-            await UploadFileAndCompleteAsync(fileUploadClient, TestContext.Current.CancellationToken);
-
-            await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
-            fileUploadClient.Dispose();
+            try
+            {
+                await UploadFileAndCompleteAsync(fileUploadClient, TestContext.Current.CancellationToken);
+            }
+            finally
+            {
+                await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
+                fileUploadClient.Dispose();
+            }
         }
 
         [Theory(Timeout = Setup.TestTimeoutMilliseconds)]
@@ -43,16 +48,21 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             UnifiedDeviceTestContext testDeviceContext = await Setup.CreateConnectedUnifiedConnectionClientWithSymmetricKeyAsync(
                 new ConnectionClientOptions { HttpClientFactory = withProvidedHttpClient ? CreateUserHttpClient : null },
                 cancellationToken: TestContext.Current.CancellationToken);
-
-            // There is no client certificate to present, so IoT Hub can only authenticate these requests with the SAS token
-            Assert.IsType<SymmetricKeyAuthenticationProvider>(testDeviceContext.AuthenticationProvider);
-            Assert.Null(testDeviceContext.ConnectionContext.IssuedClientCertificates);
             FileUploadClient fileUploadClient = new(testDeviceContext.ConnectionClient);
 
-            await UploadFileAndCompleteAsync(fileUploadClient, TestContext.Current.CancellationToken);
+            try
+            {
+                // There is no client certificate to present, so IoT Hub can only authenticate these requests with the SAS token
+                Assert.IsType<SymmetricKeyAuthenticationProvider>(testDeviceContext.AuthenticationProvider);
+                Assert.Null(testDeviceContext.ConnectionContext.IssuedClientCertificates);
 
-            await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
-            fileUploadClient.Dispose();
+                await UploadFileAndCompleteAsync(fileUploadClient, TestContext.Current.CancellationToken);
+            }
+            finally
+            {
+                await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
+                fileUploadClient.Dispose();
+            }
         }
 
         /// <summary>
