@@ -41,10 +41,8 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             await device.ConnectionClient.DisconnectAsync(null, TestContext.Current.CancellationToken);
             Assert.Same(connectionContext, device.ConnectionClient.GetCurrentConnectionContext());
 
-            ProvisioningSettings provisioningSettings = new(GetDpsIdScope(testAgainstClassicHub))
-            {
-                CertificateSigningRequest = new(privateKey, CertificateUtilities.GenerateCsrWithPrivateKey(device.RegistrationId, privateKey)),
-            };
+            ProvisioningSettings provisioningSettings = CreateProvisioningSettings(testAgainstClassicHub);
+            provisioningSettings.CertificateSigningRequest = new(privateKey, CertificateUtilities.GenerateCsrWithPrivateKey(device.RegistrationId, privateKey));
             ConnectionContext reconnectedContext = await device.ConnectionClient.ProvisionAndConnectAsync(
                 provisioningSettings, authentication, cancellationToken: TestContext.Current.CancellationToken);
 
@@ -194,8 +192,10 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             }
             finally
             {
-                // Deletes the hub device, which a shared hub would otherwise keep.
-                await UnifiedDeviceTestContext.CleanupAsync(connectionClient, connectionContext, null, testAgainstClassicHub);
+                // Deletes the hub device, which a shared hub would otherwise keep. The client holds the assignment
+                // even when the first hub connection fails, before connectionContext is set.
+                await UnifiedDeviceTestContext.CleanupAsync(
+                    connectionClient, connectionContext ?? connectionClient.GetCurrentConnectionContext(), null, testAgainstClassicHub);
             }
         }
 
