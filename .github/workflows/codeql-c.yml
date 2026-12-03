@@ -53,7 +53,7 @@ jobs:
               - 'common/**'
               - '!common/**/*.md'
             workflow:
-              - '.github/workflows/codeql-c.yml'
+              - '.github/{workflows/codeql-c.yml,actions/install-apt-packages/**}'
 
   analyze:
     name: analyze (c-cpp)
@@ -75,7 +75,9 @@ jobs:
       - name: Install deps
         # libcurl: HTTPS path of the file upload sample. libssl: Paho TLS, key custody,
         # software updates OpenSSL crypto and the managed certificate provider.
-        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev libcurl4-openssl-dev
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: ninja-build libssl-dev libcurl4-openssl-dev
 
       - name: Build mbedTLS
         # Enables the software updates mbedTLS crypto adapter.

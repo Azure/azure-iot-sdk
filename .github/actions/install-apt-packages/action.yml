@@ -1,0 +1,36 @@
+# Copyright (c) Microsoft. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+# Runs apt-get update and apt-get install with each attempt bounded by a timeout and retried.
+# A stalled Ubuntu mirror connection can hang apt-get well past its own network timeouts, which
+# otherwise holds the job until its timeout-minutes (or the 6 h runner limit).
+name: Install apt packages
+description: apt-get update and install the given packages, with bounded, retried attempts.
+inputs:
+  packages:
+    description: Space- or newline-separated package names.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: apt-get install
+      shell: bash
+      env:
+        APT_PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        read -r -d '' -a packages <<< "$APT_PACKAGES" || true
+        run_apt_get_with_retries() {
+          local attempt
+          for attempt in 1 2 3; do
+            if sudo timeout --kill-after=30 600 apt-get -o Acquire::Retries=3 "$@"; then
+              return 0
+            fi
+            echo "::warning::apt-get $1 failed or timed out (attempt $attempt of 3)"
+            sudo timeout --kill-after=30 300 dpkg --configure -a || true
+            sleep $((attempt * 15))
+          done
+          return 1
+        }
+        run_apt_get_with_retries update
+        run_apt_get_with_retries install -y "${packages[@]}"
