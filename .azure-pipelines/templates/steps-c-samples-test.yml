@@ -13,7 +13,7 @@ parameters:
     type: boolean
   - name: sharedKeyVault
     type: string
-  # The certificate-management samples (samples_csr), always on a provisioned environment.
+  # The certificate-management samples (samples_csr).
   - name: csr
     type: boolean
     default: false
@@ -87,6 +87,7 @@ steps:
       ${{ if parameters.sharedEnvironment }}:
         sharedKeyVault: ${{ parameters.sharedKeyVault }}
         samplesSlot: $(slot)
+        csr: ${{ parameters.csr }}
   - task: PowerShell@2
     displayName: Run the samples
     inputs:

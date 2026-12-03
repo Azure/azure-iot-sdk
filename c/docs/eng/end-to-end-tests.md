@@ -270,7 +270,7 @@ changes nothing under `c/`, `common/` (Markdown aside) or `.azure-pipelines/`, a
 | `setup` | ubuntu | scheduled and manual runs only: provisions one resource group (IoT Hub + DPS + Event Hubs) and publishes the encrypted test configuration |
 | `setup_csr` | ubuntu | scheduled and manual runs only: provisions a certificate-management resource group (IoT Hub + DPS linked to Azure Device Registration) and publishes its encrypted test configuration |
 | `setup_samples` | ubuntu | scheduled and manual runs only: provisions the samples' resource group (IoT Hub + DPS + Event Hubs, file upload) |
-| `setup_samples_csr` | ubuntu | every run: provisions the CSR samples' certificate-management resource group |
+| `setup_samples_csr` | ubuntu | scheduled and manual runs only: provisions the CSR samples' certificate-management resource group |
 | `openssl` | windows, ubuntu | builds OpenSSL 4.1.0 into the pipeline cache once per image |
 | `test` | ubuntu (OpenSSL 3.0 and 4.1.0) + windows (4.1.0), 4 groups each | builds the e2e tests, materializes its device's X.509 material, and runs its group: `core` (every e2e suite but the three below, plus custody on Linux), `transport_paho`, `transport_az_mqtt`, `sas` (both adapters) |
 | `test_csr` | ubuntu (OpenSSL 3.0) + windows (4.1.0) | builds and runs the CSR suites (`e2e_csr`, both adapters) on its own bootstrap device; the Linux job publishes `coverage-trace-e2e-csr` |
@@ -278,9 +278,8 @@ changes nothing under `c/`, `common/` (Markdown aside) or `.azure-pipelines/`, a
 | `coverage_combined` | ubuntu | not on pull requests, nor in the gate: the combined coverage report ([code-coverage.md](code-coverage.md#nightly-combined-coverage)) |
 | `esp32_qemu` | ubuntu, esp32, esp32c3 and esp32s3 (matrix) | the ESP32 IoT Hub sample in QEMU, always on the shared environment ([ESP32 in QEMU](#esp32-in-qemu)) |
 | `samples` | ubuntu + windows, 2 adapters x 2 shards each | the connecting samples (`samples_mqttv3`, [Samples](#samples)) |
-| `samples_csr` | ubuntu + windows, 2 adapters each | the certificate-management samples (`samples_csr`), always on their provisioned environment |
-| `teardown`, `teardown_csr`, `teardown_samples` | ubuntu | scheduled and manual runs only: delete the resource groups, even when a job failed or the run was canceled |
-| `teardown_samples_csr` | ubuntu | every run: deletes the CSR samples' resource group |
+| `samples_csr` | ubuntu + windows, 2 adapters each | the certificate-management samples (`samples_csr`) |
+| `teardown`, `teardown_csr`, `teardown_samples`, `teardown_samples_csr` | ubuntu | scheduled and manual runs only: delete the resource groups, even when a job failed or the run was canceled |
 
 Each `test` job has its own device (index os-index * 4 + group-index) and Event Hubs consumer
 group, so the groups run in parallel without sharing a device, twin or reader quota (Event Hubs
@@ -352,6 +351,10 @@ ID `ci-ado-csr-<build>-<attempt>-<index>`), with these secrets of the same vault
 | `E2E-CSR-SHARED-ID-SCOPE` | DPS ID scope |
 | `E2E-CSR-SHARED-DPS-HOST` | DPS device endpoint |
 | `E2E-CSR-SHARED-SAS-GROUP-KEY` | primary key of the symmetric-key group linked to the same certificate policy |
+
+Both groups assign their devices to the shared environment's hub, so the CSR samples (below) use its
+`E2E-SHARED-IOTHUB-HOSTNAME`, `-EVENTHUB-KEYLESS-CS` and `-EVENTHUB-PARTITION-COUNT` and its role
+assignments.
 
 See [`.azure-pipelines/README.md`](../../../.azure-pipelines/README.md) for the scripts it shares
 with the .NET pipelines and the permissions it needs.
@@ -526,13 +529,16 @@ service connection principal's Microsoft Entra tokens ([`run-c-samples.ps1`](../
   watchers would compete with the e2e tests'.
 - Each job publishes its JUnit and, as an artifact, each sample's `sample-output.log` and the
   proxy log.
-- CSR jobs (`samples_csr`): {ubuntu-24.04, windows-latest} x {paho, az_mqtt}, slot 0..3. Every run,
-  pull requests included, provisions `CSDKE2ESamplesCert-Ado-<project>-<build>` (certificate
+- CSR jobs (`samples_csr`): {ubuntu-24.04, windows-latest} x {paho, az_mqtt}, slot 0..3. A job uses
+  group identity `IOT_DPS_GROUP_X509_*_<slot>` as its bootstrap device and consumer group
+  `samples-<slot>` of the Event Hub its telemetry is routed to, like the other samples jobs (a run
+  thus has two readers on `samples-0`..`samples-3`).
+- Pull requests use the [shared CSR environment](#ci-c-e2e-azure-pipelines): registration ID
+  `ci-ado-csr-samples-<build>-<attempt>-<slot>` (`e2e-shared-device.ps1 -Csr -EntraAuthentication`),
+  the shared hub and Event Hub.
+- Scheduled and manual runs provision `CSDKE2ESamplesCert-Ado-<project>-<build>` (certificate
   management, hub `disableLocalAuth=true`, an X.509 enrollment group with four devices, the SAS
-  group, both linked to the signing CA) and always deletes it: the shared CSR environment gives no
-  hub or Event Hub access. A job uses group identity `IOT_DPS_GROUP_X509_*_<slot>` as its bootstrap
-  device and consumer group `samples-<slot>` of the Event Hub its telemetry is routed to, like the
-  other samples jobs; once Azure Device Registration links the hub, `az iot hub` refuses to update
+  group, both linked to the signing CA) and always delete it; once Azure Device Registration links the hub, `az iot hub` refuses to update
   it, so that routing is written through Azure Resource Manager. Two jobs run at a time: with all four registering with a CSR at once, DPS left
   some registrations unanswered past the samples' 60 s.
 
