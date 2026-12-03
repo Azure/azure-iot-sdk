@@ -34,10 +34,15 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
 
             FileUploadClient fileUploadClient = new(testDeviceContext.ConnectionClient);
 
-            await UploadFileAndCompleteAsync(fileUploadClient, TestContext.Current.CancellationToken);
-
-            await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
-            fileUploadClient.Dispose();
+            try
+            {
+                await UploadFileAndCompleteAsync(fileUploadClient, TestContext.Current.CancellationToken);
+            }
+            finally
+            {
+                await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
+                fileUploadClient.Dispose();
+            }
         }
 
         [Theory(Timeout = Setup.TestTimeoutMilliseconds)]
@@ -48,16 +53,21 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             UnifiedDeviceTestContext testDeviceContext = await Setup.CreateConnectedUnifiedConnectionClientWithSymmetricKeyAsync(
                 options: new ConnectionClientOptions { HttpClientFactory = withProvidedHttpClient ? CreateUserHttpClient : null },
                 cancellationToken: TestContext.Current.CancellationToken);
-
-            // There is no client certificate to present, so IoT Hub can only authenticate these requests with the SAS token
-            Assert.IsType<SymmetricKeyAuthenticationProvider>(testDeviceContext.AuthenticationProvider);
-            Assert.Null(testDeviceContext.ConnectionContext.IssuedClientCertificates);
             FileUploadClient fileUploadClient = new(testDeviceContext.ConnectionClient);
 
-            await UploadFileAndCompleteAsync(fileUploadClient, TestContext.Current.CancellationToken);
+            try
+            {
+                // There is no client certificate to present, so IoT Hub can only authenticate these requests with the SAS token
+                Assert.IsType<SymmetricKeyAuthenticationProvider>(testDeviceContext.AuthenticationProvider);
+                Assert.Null(testDeviceContext.ConnectionContext.IssuedClientCertificates);
 
-            await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
-            fileUploadClient.Dispose();
+                await UploadFileAndCompleteAsync(fileUploadClient, TestContext.Current.CancellationToken);
+            }
+            finally
+            {
+                await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
+                fileUploadClient.Dispose();
+            }
         }
 
         /// <summary>
@@ -117,28 +127,33 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             FileUploadClient fileUploadClient;
             fileUploadClient = new FileUploadClient(testDeviceContext.ConnectionClient);
 
-            FileUploadSasUriRequest sasUriRequest = new()
+            try
             {
-                BlobName = "",
-            };
+                FileUploadSasUriRequest sasUriRequest = new()
+                {
+                    BlobName = "",
+                };
 
-            // Check that that the file upload client understands how to parse a service error
-            var exception = await Assert.ThrowsAsync<IotHubServiceException>(async () => await fileUploadClient.GetFileUploadSasUriAsync(sasUriRequest, TestContext.Current.CancellationToken));
-            Assert.NotNull(exception.ErrorDetails);
-            Assert.Equal(400004, exception.ErrorDetails.ErrorCode);
+                // Check that that the file upload client understands how to parse a service error
+                var exception = await Assert.ThrowsAsync<IotHubServiceException>(async () => await fileUploadClient.GetFileUploadSasUriAsync(sasUriRequest, TestContext.Current.CancellationToken));
+                Assert.NotNull(exception.ErrorDetails);
+                Assert.Equal(400004, exception.ErrorDetails.ErrorCode);
 
-            // Check that that the file upload client understands how to parse a service error
-            FileUploadCompletionNotification badFormatCompletionNotification = new()
+                // Check that that the file upload client understands how to parse a service error
+                FileUploadCompletionNotification badFormatCompletionNotification = new()
+                {
+                    CorrelationId = "ThisCorrelationIdDoesNotExist",
+                    IsSuccess = true,
+                };
+                exception = await Assert.ThrowsAsync<IotHubServiceException>(async () => await fileUploadClient.CompleteFileUploadSasUriAsync(badFormatCompletionNotification, TestContext.Current.CancellationToken));
+                Assert.NotNull(exception.ErrorDetails);
+                Assert.Equal(400000, exception.ErrorDetails.ErrorCode);
+            }
+            finally
             {
-                CorrelationId = "ThisCorrelationIdDoesNotExist",
-                IsSuccess = true,
-            };
-            exception = await Assert.ThrowsAsync<IotHubServiceException>(async () => await fileUploadClient.CompleteFileUploadSasUriAsync(badFormatCompletionNotification, TestContext.Current.CancellationToken));
-            Assert.NotNull(exception.ErrorDetails);
-            Assert.Equal(400000, exception.ErrorDetails.ErrorCode);
-
-            await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
-            fileUploadClient.Dispose();
+                await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
+                fileUploadClient.Dispose();
+            }
         }
     }
 }
