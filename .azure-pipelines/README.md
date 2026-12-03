@@ -19,7 +19,7 @@ each entry point below. All pipelines also support **Run pipeline**.
 | YAML file | Work |
 | --- | --- |
 | `ci-dotnet-build.yml` | Release build and unit tests on Linux and Windows |
-| `ci-dotnet.yml` | Linux/Windows end-to-end tests, including file upload, excluding certificate management and longhaul; also daily at 11:00 UTC |
+| `ci-dotnet.yml` | Linux/Windows end-to-end tests, including file upload, excluding certificate management and longhaul: on pull requests against the shared mqttv3 environment of `ci-c-e2e`, on `main` and daily at 11:00 UTC against its own |
 | `ci-dotnet-e2e-csr.yml` | Certificate-management tests, including file upload with an issued certificate, on Linux/Windows, serialized; also daily at 11:00 UTC |
 | `longhaul-dotnet.yml` | Manual MQTTv3 longhaul with duration, OS, success-rate and memory-growth parameters |
 | `ci-c-e2e.yml` | C end-to-end tests (Linux on OpenSSL 3.0 and 4.1.0, Windows on 4.1.0, four groups each; the certificate-management (CSR) suites on Linux and Windows; the connecting samples and the CSR samples on Linux and Windows; the ESP32 sample in QEMU; merged Linux coverage and, outside pull requests, the coverage combined with the unit tests') against IoT Hubs with local authentication disabled: on pull requests the shared environments, daily at 11:00 UTC on `main` and 14:00 UTC on `releases/public-preview` its own |
@@ -53,7 +53,7 @@ each entry point below. All pipelines also support **Run pipeline**.
    Contributor** on them. So that principal also needs `Microsoft.Authorization/roleAssignments/write` on
    the test resource groups (for example Owner, User Access Administrator, or
    Role Based Access Control Administrator limited to those roles).
-   For `ci-c-e2e` pull requests and its ESP32 jobs, it also needs **Key Vault
+   For `ci-c-e2e` and `ci-dotnet` pull requests and the ESP32 jobs, it also needs **Key Vault
    Secrets User** on the shared environment's vault (`sharedKeyVault`, default
    `kv-aziotclb`), **IoT Hub Data Contributor** on its hub and **Azure Event Hubs
    Data Receiver** on its Event Hub (`c/docs/eng/end-to-end-tests.md`).
@@ -93,7 +93,9 @@ upload. The .NET test configuration names the hub by host name
 (`IOTHUB_HOSTNAME`), with no connection string; the tests run in an `AzureCLI@2`
 step on the service connection, and its sign-in issues and renews the
 Microsoft Entra tokens of their hub service calls (Azure.Identity
-`AzureCliCredential`). No .NET test reads device telemetry. In `ci-c-e2e`, each test job
+`AzureCliCredential`). No .NET test reads device telemetry. On pull requests, `ci-dotnet` skips
+provisioning and takes the shared environment's hub, DPS ID scope and DPS connection string from
+`scripts/get-c-e2e-access.ps1`, like a `ci-c-e2e` job. In `ci-c-e2e`, each test job
 passes the service connection's Microsoft Entra tokens to the tests: for
 `https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`) and for
 `https://eventhubs.azure.net` (`IOTHUB_EVENTHUB_ACCESS_TOKEN`). The built-in Event
