@@ -51,7 +51,7 @@
 #include <pthread.h>
 #endif
 
-/** @brief How long the sample runs. */
+/** @brief How long the sample runs once connected. */
 #define SAMPLE_RUN_MS 60000u
 /** @brief Sensor threads producing readings. */
 #define SAMPLE_SENSORS 2u
@@ -343,8 +343,11 @@ int main(void)
     return sample_pipeline_checks_end(1);
   }
 
-  uint64_t end_ms = sample_now_ms() + SAMPLE_RUN_MS;
-  while (!user_ctx.faulted && sample_now_ms() < end_ms)
+  sample_run_deadline run_deadline;
+  sample_run_deadline_start(&run_deadline, SAMPLE_RUN_MS);
+  while (!user_ctx.faulted
+         && sample_run_deadline_has_time_left(
+             &run_deadline, user_ctx.conn_state == AZ_IOT_CONN_STATE_CONNECTED))
   {
     (void)az_iot_connection_client_do_work(&state.connection_client, 100);
 
