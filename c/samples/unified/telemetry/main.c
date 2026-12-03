@@ -5,8 +5,8 @@
 /* SPDX-License-Identifier: MIT */
 /* unified/telemetry - sample.
  *
- * Send telemetry for ~60 seconds to the mqttv3 hub (MQTT v3.1.1) DPS assigns
- * the device.
+ * Send telemetry for ~60 seconds, once connected, to the mqttv3 hub
+ * (MQTT v3.1.1) DPS assigns the device.
  *
  * Most unified samples have this shape, and this is the one to read first:
  *
@@ -38,7 +38,7 @@
 
 #include "sample_utils.h"
 
-/** @brief How long the sample runs. */
+/** @brief How long the sample runs once connected. */
 #define SAMPLE_RUN_MS 60000u
 /** @brief Time between two messages while connected. */
 #define SAMPLE_SEND_INTERVAL_MS 5000u
@@ -228,9 +228,12 @@ int main(void)
     return sample_pipeline_checks_end(1);
   }
 
-  uint64_t end_ms = sample_now_ms() + SAMPLE_RUN_MS;
+  sample_run_deadline run_deadline;
+  sample_run_deadline_start(&run_deadline, SAMPLE_RUN_MS);
   uint64_t next_send_ms = 0;
-  while (!user_ctx.faulted && sample_now_ms() < end_ms)
+  while (!user_ctx.faulted
+         && sample_run_deadline_has_time_left(
+             &run_deadline, user_ctx.conn_state == AZ_IOT_CONN_STATE_CONNECTED))
   {
     (void)az_iot_connection_client_do_work(&state.connection_client, 100);
 
