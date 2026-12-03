@@ -44,8 +44,6 @@
 
 /** @brief Lifetime of each token this sample issues, in seconds. */
 #define SAMPLE_TOKEN_LIFETIME_S 3600u
-/** @brief Longest wait for provisioning plus the hub connection. */
-#define SAMPLE_CONNECT_TIMEOUT_MS 60000u
 /** @brief Duration of one do_work() tick. */
 #define SAMPLE_TICK_MS 50u
 

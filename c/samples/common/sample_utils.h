@@ -346,4 +346,39 @@ void sample_sleep_ms(long ms);
  */
 void sample_sleep_until_tick_end(uint64_t tick_start_ms, uint32_t tick_ms);
 
+/**
+ * @brief Longest wait for a connection client to reach CONNECTED after open(), DPS registration
+ * included. One DPS registration can take over 60 s when the service retries a request, so this
+ * allows for two such retries.
+ */
+#define SAMPLE_CONNECT_TIMEOUT_MS 180000u
+
+/**
+ * @brief How long a sample runs: up to SAMPLE_CONNECT_TIMEOUT_MS to connect, then a fixed time
+ * from the first connect, so a slow DPS registration does not shorten the run.
+ */
+typedef struct
+{
+  uint64_t end_ms; /**< sample_now_ms() when the current phase ends. */
+  uint32_t run_ms; /**< Length of the run once connected. */
+  bool connected; /**< The first connect happened and the run began. */
+} sample_run_deadline;
+
+/**
+ * @brief Starts waiting to connect. Call right after az_iot_connection_client_open().
+ *
+ * @param[out] deadline Deadline to start.
+ * @param[in]  run_ms   Length of the run once connected.
+ */
+void sample_run_deadline_start(sample_run_deadline* deadline, uint32_t run_ms);
+
+/**
+ * @brief Whether a sample's loop goes on. The first call with @p is_connected true starts the run.
+ *
+ * @param[in,out] deadline     From sample_run_deadline_start().
+ * @param[in]     is_connected Whether the client is CONNECTED now.
+ * @return false once the run is over, or when the client did not connect in time (printed).
+ */
+bool sample_run_deadline_has_time_left(sample_run_deadline* deadline, bool is_connected);
+
 #endif // SAMPLE_UTILS_H

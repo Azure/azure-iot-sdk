@@ -37,8 +37,6 @@
 
 #include "sample_utils.h"
 
-/** @brief Longest wait for provisioning plus the hub connection. */
-#define SAMPLE_CONNECT_TIMEOUT_MS 60000u
 /** @brief Longest wait for telemetry send completion. */
 #define SAMPLE_SEND_TIMEOUT_MS 30000u
 /** @brief Longest wait for a graceful disconnect. */

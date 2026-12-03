@@ -770,10 +770,12 @@ static void register_and_save_assignment(void)
   require_output("[persist] no saved assignment");
 }
 
-/* What each sample does and how long it runs: samples/<group>/<name>/main.c. */
+/* What each sample does and how long it runs: samples/<group>/<name>/main.c. Each waits up to
+ * 180 s to connect (SAMPLE_CONNECT_TIMEOUT_MS, DPS included). */
 static const e2e_sample k_samples[] = {
-  /* Telemetry every 5 s for 60 s: {"temp":23}, multithreaded {"sensor":n,"temp":t}. */
-  { "unified_telemetry", E2E_SAMPLE_IDENTITY_X509, NULL, "\"temp\":", NULL, NULL, NULL, 180, NULL },
+  /* Telemetry every 5 s for 60 s once connected: {"temp":23}, multithreaded {"sensor":n,"temp":t}.
+   */
+  { "unified_telemetry", E2E_SAMPLE_IDENTITY_X509, NULL, "\"temp\":", NULL, NULL, NULL, 300, NULL },
   { "unified_connect_first",
     E2E_SAMPLE_IDENTITY_X509,
     NULL,
@@ -781,7 +783,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     NULL,
     NULL,
-    180,
+    300,
     NULL },
   { "unified_websockets",
     E2E_SAMPLE_IDENTITY_X509,
@@ -790,7 +792,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     NULL,
     NULL,
-    180,
+    300,
     NULL },
   { "unified_proxy",
     E2E_SAMPLE_IDENTITY_X509,
@@ -799,7 +801,7 @@ static const e2e_sample k_samples[] = {
     note_proxy_log_end,
     NULL,
     check_proxy_tunnel,
-    180,
+    300,
     NULL },
   { "unified_multithreaded_telemetry",
     E2E_SAMPLE_IDENTITY_X509,
@@ -808,9 +810,9 @@ static const e2e_sample k_samples[] = {
     NULL,
     NULL,
     NULL,
-    180,
+    300,
     NULL },
-  /* Listen for 60 s; twin_get_patch reports {"sample":"hello"} on each connect. */
+  /* Listen for 60 s once connected; twin_get_patch reports {"sample":"hello"} on each connect. */
   { "unified_twin_get_patch",
     E2E_SAMPLE_IDENTITY_X509,
     NULL,
@@ -818,7 +820,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     NULL,
     check_twin_reported_property,
-    180,
+    300,
     NULL },
   { "unified_direct_method_responder",
     E2E_SAMPLE_IDENTITY_X509,
@@ -827,7 +829,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     invoke_echo,
     NULL,
-    180,
+    300,
     NULL },
   { "unified_direct_method_slow_responder",
     E2E_SAMPLE_IDENTITY_X509,
@@ -836,7 +838,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     invoke_slow_echo,
     NULL,
-    180,
+    300,
     NULL },
   { "unified_c2d_receiver",
     E2E_SAMPLE_IDENTITY_X509,
@@ -845,9 +847,9 @@ static const e2e_sample k_samples[] = {
     NULL,
     send_cloud_to_device_message,
     check_cloud_to_device_message,
-    180,
+    300,
     NULL },
-  /* One shot: connect (60 s at most), then an upload or one telemetry message. */
+  /* One shot: connect, then an upload or one telemetry message. */
   { "unified_file_upload",
     E2E_SAMPLE_IDENTITY_X509,
     NULL,
@@ -855,7 +857,7 @@ static const e2e_sample k_samples[] = {
     watch_file_upload_notifications,
     NULL,
     check_file_upload_notification,
-    240,
+    360,
     NULL },
   { "authentication_dps_sas_key",
     E2E_SAMPLE_IDENTITY_SAS_GROUP_KEY,
@@ -864,7 +866,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     NULL,
     NULL,
-    180,
+    300,
     NULL },
   { "authentication_user_provided_sas_token",
     E2E_SAMPLE_IDENTITY_SAS_DEVICE_KEY,
@@ -873,7 +875,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     NULL,
     NULL,
-    180,
+    300,
     NULL },
   { "authentication_hsm_pkcs11",
     E2E_SAMPLE_IDENTITY_PKCS11,
@@ -882,7 +884,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     NULL,
     NULL,
-    180,
+    300,
     NULL },
   /* Registration over HTTPS (120 s at most), connect (60 s), one message (60 s). */
   { "authentication_dps_tpm",
@@ -904,7 +906,7 @@ static const e2e_sample k_samples[] = {
     300,
     NULL },
   /* CSR (samples_csr): the leg's device is a bootstrap identity of an X.509 enrollment group
-   * linked to a signing CA. Connect 60 s and send 30 s at most; hub_renew renews and reconnects. */
+   * linked to a signing CA. Send 30 s at most; hub_renew renews and reconnects. */
   { "authentication_dps_csr_managed",
     E2E_SAMPLE_IDENTITY_X509,
     NULL,
@@ -912,7 +914,7 @@ static const e2e_sample k_samples[] = {
     remove_certificate_files,
     NULL,
     NULL,
-    180,
+    300,
     "[dps_csr] telemetry sent with operational certificate" },
   { "authentication_custom_certificate_provider",
     E2E_SAMPLE_IDENTITY_X509,
@@ -921,7 +923,7 @@ static const e2e_sample k_samples[] = {
     remove_certificate_files,
     NULL,
     NULL,
-    180,
+    300,
     "[custom_cert] connected with operational identity" },
   { "authentication_dps_persist_assignment",
     E2E_SAMPLE_IDENTITY_X509,
@@ -930,7 +932,7 @@ static const e2e_sample k_samples[] = {
     register_and_save_assignment,
     NULL,
     NULL,
-    180,
+    300,
     "(restored assignment)" },
   { "authentication_hub_renew",
     E2E_SAMPLE_IDENTITY_X509,
@@ -939,7 +941,7 @@ static const e2e_sample k_samples[] = {
     remove_certificate_files,
     NULL,
     NULL,
-    300,
+    480,
     "[hub_renew] reconnected with the renewed operational certificate" },
   { "authentication_dps_sas_key_issued_cert",
     E2E_SAMPLE_IDENTITY_SAS_GROUP_KEY,
@@ -948,7 +950,7 @@ static const e2e_sample k_samples[] = {
     remove_certificate_files,
     NULL,
     NULL,
-    180,
+    300,
     NULL },
 };
 
