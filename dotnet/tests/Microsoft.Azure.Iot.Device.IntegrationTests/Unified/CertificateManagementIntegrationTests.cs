@@ -133,60 +133,68 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             X509AuthenticationProvider x509AuthenticationProvider = new(deviceCertificate, null, privateKey);
 
             ConnectionClient connectionClient = new();
-
-            ProvisioningSettings provisioningSettings = new(DpsIdScope)
-            {
-                CertificateSigningRequest = new(privateKey, csrBase64),
-            };
-
-            ConnectionContext connectionContext = await RetryAroundAuthorizationAsync<ConnectionContext>(
-                async () => await connectionClient.ProvisionAndConnectAsync(provisioningSettings, x509AuthenticationProvider, cancellationToken: TestContext.Current.CancellationToken),
-                TestContext.Current.CancellationToken);
-
-            Assert.NotNull(connectionContext.IssuedClientCertificates);
-            Assert.NotEmpty(connectionContext.IssuedClientCertificates);
-
-            await connectionClient.DisconnectAsync(null, cts.Token);
-            Assert.Same(connectionContext, connectionClient.GetCurrentConnectionContext());
-
-            ConnectionContext reconnectedContext = await connectionClient.ProvisionAndConnectAsync(
-                provisioningSettings, x509AuthenticationProvider, cancellationToken: cts.Token);
-
-            // Re-provisioning would return a new context, even if DPS assigned the same device and hub.
-            Assert.Same(connectionContext, reconnectedContext);
-            Assert.Same(connectionContext, connectionClient.GetCurrentConnectionContext());
-
-            var secondCsrBase64 = CertificateUtilities.GenerateCsrWithPrivateKey(connectionContext.DeviceId, privateKey);
-            var certificateSigningRequest = new IotHubCertificateSigningRequest(connectionContext.DeviceId, secondCsrBase64, null, "*");
-
-            CertificateSigningOperation pendingCsr = await connectionClient.SendCertificateSigningRequestAsync(certificateSigningRequest, cts.Token);
-
+            ConnectionContext? connectionContext = null;
             try
             {
-                await pendingCsr.Accepted.WaitAsync(cts.Token);
+                ProvisioningSettings provisioningSettings = new(DpsIdScope)
+                {
+                    CertificateSigningRequest = new(privateKey, csrBase64),
+                };
+
+                connectionContext = await RetryAroundAuthorizationAsync<ConnectionContext>(
+                    async () => await connectionClient.ProvisionAndConnectAsync(provisioningSettings, x509AuthenticationProvider, cancellationToken: TestContext.Current.CancellationToken),
+                    TestContext.Current.CancellationToken);
+
+                Assert.NotNull(connectionContext.IssuedClientCertificates);
+                Assert.NotEmpty(connectionContext.IssuedClientCertificates);
+
+                await connectionClient.DisconnectAsync(null, cts.Token);
+                Assert.Same(connectionContext, connectionClient.GetCurrentConnectionContext());
+
+                ConnectionContext reconnectedContext = await connectionClient.ProvisionAndConnectAsync(
+                    provisioningSettings, x509AuthenticationProvider, cancellationToken: cts.Token);
+
+                // Re-provisioning would return a new context, even if DPS assigned the same device and hub.
+                Assert.Same(connectionContext, reconnectedContext);
+                Assert.Same(connectionContext, connectionClient.GetCurrentConnectionContext());
+
+                var secondCsrBase64 = CertificateUtilities.GenerateCsrWithPrivateKey(connectionContext.DeviceId, privateKey);
+                var certificateSigningRequest = new IotHubCertificateSigningRequest(connectionContext.DeviceId, secondCsrBase64, null, "*");
+
+                CertificateSigningOperation pendingCsr = await connectionClient.SendCertificateSigningRequestAsync(certificateSigningRequest, cts.Token);
+
+                try
+                {
+                    await pendingCsr.Accepted.WaitAsync(cts.Token);
+                }
+                catch (CertificateSigningRequestFailedException e)
+                {
+                    Assert.Fail(e.Error.Message);
+                }
+
+                CertificateSigningResponse? hubCsrResponse = null;
+                try
+                {
+                    hubCsrResponse = await pendingCsr.Completed.WaitAsync(cts.Token);
+                }
+                catch (CertificateSigningRequestFailedException e)
+                {
+                    Assert.Fail(e.Error.Message);
+                }
+
+                // Upon getting the newly signed certificate, disconnect from IoT Hub and then reconnect with that new certificate
+                await connectionClient.DisconnectAsync(null, cts.Token);
+
+                Assert.NotNull(hubCsrResponse.Certificates);
+                Assert.NotEmpty(hubCsrResponse.Certificates);
+
+                await connectionClient.DisconnectAsync(null, cts.Token);
             }
-            catch (CertificateSigningRequestFailedException e)
+            finally
             {
-                Assert.Fail(e.Error.Message);
+                // Deletes the hub device, which a shared hub would otherwise keep.
+                await UnifiedDeviceTestContext.CleanupAsync(connectionClient, connectionContext, null);
             }
-
-            CertificateSigningResponse? hubCsrResponse = null;
-            try
-            {
-                hubCsrResponse = await pendingCsr.Completed.WaitAsync(cts.Token);
-            }
-            catch (CertificateSigningRequestFailedException e)
-            {
-                Assert.Fail(e.Error.Message);
-            }
-
-            // Upon getting the newly signed certificate, disconnect from IoT Hub and then reconnect with that new certificate
-            await connectionClient.DisconnectAsync(null, cts.Token);
-
-            Assert.NotNull(hubCsrResponse.Certificates);
-            Assert.NotEmpty(hubCsrResponse.Certificates);
-
-            await connectionClient.DisconnectAsync(null, cts.Token);
         }
 
         private static X509Certificate2 CreateX509CertificateFromKeyAndCert(string certificate, string key)
