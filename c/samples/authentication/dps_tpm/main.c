@@ -72,7 +72,8 @@ typedef sample_tpm_sim sample_tpm;
 #define SAMPLE_REGISTER_TIMEOUT_MS 120000u
 /** @brief Wait before resending a DPS request that got no HTTPS response. */
 #define SAMPLE_HTTPS_RESEND_DELAY_MS 2000u
-#define SAMPLE_CONNECT_TIMEOUT_MS 60000u
+/** @brief Longest wait for the hub connection (registration is done), then for the message. */
+#define SAMPLE_HUB_TIMEOUT_MS 60000u
 #define SAMPLE_TICK_MS 50u
 #define SAMPLE_DEFAULT_ENDPOINT "global.azure-devices-provisioning.net"
 /** @brief DPS registrations per run: the first, then one per hub refusal of the identity. */
@@ -643,7 +644,7 @@ static az_iot_result connect_and_send_telemetry(
     az_iot_connection_client_deinit(&client);
     return AZ_IOT_ERR_INTERNAL;
   }
-  uint64_t deadline = sample_now_ms() + SAMPLE_CONNECT_TIMEOUT_MS;
+  uint64_t deadline = sample_now_ms() + SAMPLE_HUB_TIMEOUT_MS;
   while (ctx->hub_state != AZ_IOT_CONN_STATE_CONNECTED && !ctx->failed
          && sample_now_ms() < deadline)
   {
@@ -659,7 +660,7 @@ static az_iot_result connect_and_send_telemetry(
     msg.payload_len = sizeof(payload) - 1;
     if (az_iot_mqttv3_telemetry_client_send(&telemetry, &msg, on_sent, ctx) == AZ_IOT_OK)
     {
-      deadline = sample_now_ms() + SAMPLE_CONNECT_TIMEOUT_MS;
+      deadline = sample_now_ms() + SAMPLE_HUB_TIMEOUT_MS;
       while (!ctx->sent && sample_now_ms() < deadline)
       {
         (void)az_iot_connection_client_do_work(&client, SAMPLE_TICK_MS);

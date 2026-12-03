@@ -197,7 +197,8 @@ int main(void)
     goto cleanup;
   }
 
-  for (int i = 0; i < 1200 && user_ctx.conn_state != AZ_IOT_CONN_STATE_CONNECTED; ++i)
+  uint64_t connect_end_ms = sample_now_ms() + SAMPLE_CONNECT_TIMEOUT_MS;
+  while (user_ctx.conn_state != AZ_IOT_CONN_STATE_CONNECTED && sample_now_ms() < connect_end_ms)
   {
     (void)az_iot_connection_client_do_work(&connection_client, 50);
     if (user_ctx.conn_state == AZ_IOT_CONN_STATE_FAULTED || user_ctx.provisioning_faulted)
@@ -224,9 +225,10 @@ int main(void)
     const char* replace = NULL;
     for (int attempt = 1; attempt <= SAMPLE_RENEW_ATTEMPTS; ++attempt)
     {
-      for (int i = 0; i < 1200 && user_ctx.conn_state != AZ_IOT_CONN_STATE_CONNECTED
-           && user_ctx.conn_state != AZ_IOT_CONN_STATE_FAULTED;
-           ++i)
+      connect_end_ms = sample_now_ms() + SAMPLE_CONNECT_TIMEOUT_MS;
+      while (user_ctx.conn_state != AZ_IOT_CONN_STATE_CONNECTED
+             && user_ctx.conn_state != AZ_IOT_CONN_STATE_FAULTED
+             && sample_now_ms() < connect_end_ms)
       {
         (void)az_iot_connection_client_do_work(&connection_client, 50);
       }
@@ -284,7 +286,8 @@ int main(void)
 
     if (az_iot_connection_client_open(&connection_client) == AZ_IOT_OK)
     {
-      for (int i = 0; i < 1200 && user_ctx.conn_state != AZ_IOT_CONN_STATE_CONNECTED; ++i)
+      connect_end_ms = sample_now_ms() + SAMPLE_CONNECT_TIMEOUT_MS;
+      while (user_ctx.conn_state != AZ_IOT_CONN_STATE_CONNECTED && sample_now_ms() < connect_end_ms)
       {
         (void)az_iot_connection_client_do_work(&connection_client, 50);
         if (user_ctx.conn_state == AZ_IOT_CONN_STATE_FAULTED || user_ctx.provisioning_faulted)
