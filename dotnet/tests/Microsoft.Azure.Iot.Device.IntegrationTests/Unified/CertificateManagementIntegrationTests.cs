@@ -192,8 +192,10 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             }
             finally
             {
-                // Deletes the hub device, which a shared hub would otherwise keep.
-                await UnifiedDeviceTestContext.CleanupAsync(connectionClient, connectionContext, null);
+                // Deletes the hub device, which a shared hub would otherwise keep. The client holds the assignment
+                // even when the first hub connection fails, before connectionContext is set.
+                await UnifiedDeviceTestContext.CleanupAsync(
+                    connectionClient, connectionContext ?? connectionClient.GetCurrentConnectionContext(), null);
             }
         }
 
