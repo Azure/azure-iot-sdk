@@ -72,7 +72,7 @@ jobs:
             # what the build/test legs do, so it has to run them. One pattern:
             # `every` would AND two.
             workflow:
-              - '.github/{workflows/ci-c.yml,actions/install-openssl/**,actions/install-curl-windows/**,actions/install-su-delta-processor/**}'
+              - '.github/{workflows/ci-c.yml,actions/install-openssl/**,actions/install-curl-windows/**,actions/install-su-delta-processor/**,actions/install-apt-packages/**}'
 
   # The Paho-OFF legs build the whole tree on az_mqtt. Every leg checks that
   # nothing depends on an adapter it was configured without
@@ -150,7 +150,9 @@ jobs:
         # are expected to build.
         # libtss2-dev and swtpm: the dps_tpm tpm2-tss backend and its test, which runs
         # against swtpm (see the step after Test).
-        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev libcurl4-openssl-dev libtss2-dev swtpm
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: ninja-build libssl-dev libcurl4-openssl-dev libtss2-dev swtpm
 
       # The real delta processor for the microsoft/delta:1 interop test (Linux x64 only).
       - name: Install the software updates delta processor (Linux)
@@ -268,7 +270,9 @@ jobs:
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Install deps (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build softhsm2 opensc meson pkg-config
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: ninja-build softhsm2 opensc meson pkg-config
       - name: Install OpenSSL ${{ matrix.openssl }}
         uses: ./.github/actions/install-openssl # zizmor: ignore[self-repository]
         with:
@@ -344,7 +348,9 @@ jobs:
       # Pinned: clang-format output differs between major versions, so an
       # unpinned binary would make the gate flap when the runner image moves.
       - name: Install clang-format
-        run: sudo apt-get update && sudo apt-get install -y clang-format-18
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: clang-format-18
       - name: Check formatting
         env:
           CLANG_FORMAT: clang-format-18
@@ -394,7 +400,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install toolchain
-        run: sudo apt-get update && sudo apt-get install -y ninja-build gcc-14
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: ninja-build gcc-14
       - name: Configure (${{ matrix.std }} strict)
         # CMAKE_C_STANDARD sets the standard of first-party targets, which
         # would otherwise override the -std in CMAKE_C_FLAGS; the flag covers
@@ -480,7 +488,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install deps
-        run: sudo apt-get update && sudo apt-get install -y ninja-build valgrind
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: ninja-build valgrind
       - name: Configure
         run: >
           cmake --preset linux-gcc-debug
@@ -566,7 +576,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install deps
-        run: sudo apt-get update && sudo apt-get install -y ninja-build valgrind libssl-dev
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: ninja-build valgrind libssl-dev
       - name: Configure
         # Conformance ON registers the real-stack race tests (Paho conformance,
         # reconnect, teardown) against the broker service. RACE_ANNOTATIONS
@@ -655,7 +667,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install deps
-        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: ninja-build libssl-dev
       - name: Configure
         # UBSan stays recoverable so eng/sanitizers/ubsan.supp can silence
         # third-party findings; halt_on_error below still stops on any other.
@@ -712,7 +726,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install deps
-        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: ninja-build libssl-dev
       - name: Configure
         # _GNU_SOURCE: replacing CMAKE_C_FLAGS otherwise leaves cmocka without
         # sigjmp_buf under -std=c99.
@@ -757,7 +773,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install deps
-        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev valgrind
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: ninja-build libssl-dev valgrind
       - name: Build mbedTLS ${{ matrix.mbedtls }}
         run: bash eng/install-mbedtls.sh ${{ matrix.mbedtls }} "$RUNNER_TEMP/mbedtls"
       - name: Configure
@@ -801,9 +819,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Install deps
-        run: >
-          sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev mosquitto
-          mosquitto-clients softhsm2 opensc meson pkg-config
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: >-
+            ninja-build libssl-dev mosquitto mosquitto-clients softhsm2 opensc meson pkg-config
       - name: Start Mosquitto (TCP 1883, WebSocket 8080)
         run: |
           sudo systemctl stop mosquitto || true
@@ -890,7 +909,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install deps
-        run: sudo apt-get update && sudo apt-get install -y ninja-build mosquitto mosquitto-clients
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: ninja-build mosquitto mosquitto-clients
       - name: Start Mosquitto (TCP 1883, WebSocket 8080)
         run: |
           sudo systemctl stop mosquitto || true
@@ -990,7 +1011,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install deps
-        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: ninja-build libssl-dev
       - name: Configure
         run: >
           cmake -DBUILD_DIR=build/hardening -DMODE=prepare -P eng/check-dependencies.cmake &&
@@ -1254,7 +1277,9 @@ jobs:
 
       - name: Install deps (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev pkg-config
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: ninja-build libssl-dev pkg-config
 
       - name: Set paths
         # Forward slashes on Windows: these values end up in CMake files.
@@ -1466,7 +1491,9 @@ jobs:
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Install deps (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build libssl-dev
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: ninja-build libssl-dev
       - name: Configure
         run: >
           cmake -S tests/subproject -B build/subproject -G Ninja
@@ -1524,10 +1551,11 @@ jobs:
           fetch-depth: 0
 
       - name: Install toolchain
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: ninja-build libssl-dev mosquitto-clients softhsm2 opensc meson pkg-config
+      - name: Install coverage tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build libssl-dev mosquitto-clients \
-                                  softhsm2 opensc meson pkg-config
           python3 -m pip install --upgrade 'gcovr==7.2' 'diff-cover==9.2.0'
 
       # The mbedTLS crypto adapter is shipped; without it the suite count below fails.
