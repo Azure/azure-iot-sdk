@@ -27,7 +27,7 @@ runs:
               return 0
             fi
             echo "::warning::apt-get $1 failed or timed out (attempt $attempt of 3)"
-            sudo dpkg --configure -a || true
+            sudo timeout --kill-after=30 300 dpkg --configure -a || true
             sleep $((attempt * 15))
           done
           return 1
