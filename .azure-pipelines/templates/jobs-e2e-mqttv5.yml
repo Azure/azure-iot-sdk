@@ -6,6 +6,14 @@ parameters:
     type: string
   - name: azureLocation
     type: string
+  # Skip setup and teardown, and test on the shared MQTTv5 environment whose E2E-MQTTV5-SHARED-*
+  # secrets Key Vault sharedKeyVault holds (scripts/run-mqttv5-e2e.ps1).
+  - name: sharedEnvironment
+    type: boolean
+    default: false
+  - name: sharedKeyVault
+    type: string
+    default: ''
 
 jobs:
   - job: changes
@@ -27,6 +35,7 @@ jobs:
               $_ -in @('c/eng/e2e-mqttv5-adr-namespace.ps1',
                 '.azure-pipelines/ci-dotnet-e2e-mqttv5.yml',
                 '.azure-pipelines/templates/jobs-e2e-mqttv5.yml',
+                '.azure-pipelines/templates/jobs-e2e-gate.yml',
                 '.azure-pipelines/scripts/import-test-config.ps1',
                 '.azure-pipelines/scripts/protect-test-config.ps1',
                 '.azure-pipelines/scripts/provision-mqttv5.ps1',
@@ -37,43 +46,49 @@ jobs:
         name: filter
         displayName: Detect relevant changes
 
-  - job: setup
-    displayName: Provision isolated MQTTv5 resources
-    dependsOn: changes
-    condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
-    timeoutInMinutes: 180
-    pool:
-      vmImage: ubuntu-24.04
-    steps:
-      - checkout: self
-        persistCredentials: false
-      - task: AzureCLI@2
-        name: configure
-        displayName: Provision hub, DPS and ADR; encrypt test configuration
-        inputs:
-          azureSubscription: ${{ parameters.azureServiceConnection }}
-          scriptType: pscore
-          scriptLocation: scriptPath
-          scriptPath: .azure-pipelines/scripts/provision-mqttv5.ps1
-          visibleAzLogin: false
-          # Provisioning can outlast the sign-in's federated assertion; the role grant then needs new tokens.
-          keepAzSessionActive: true
-        env:
-          E2E_LOCATION: ${{ parameters.azureLocation }}
-          E2E_RUN_ID: $(System.TeamProjectId)-$(Build.BuildId)
-          E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/mqttv5-test-config
-      - task: PublishPipelineArtifact@1
-        displayName: Publish encrypted test configuration
-        inputs:
-          targetPath: $(Agent.TempDirectory)/mqttv5-test-config/test-config.encrypted
-          artifact: mqttv5-test-config
+  - ${{ if not(parameters.sharedEnvironment) }}:
+    - job: setup
+      displayName: Provision isolated MQTTv5 resources
+      dependsOn: changes
+      condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
+      timeoutInMinutes: 180
+      pool:
+        vmImage: ubuntu-24.04
+      steps:
+        - checkout: self
+          persistCredentials: false
+        - task: AzureCLI@2
+          name: configure
+          displayName: Provision hub, DPS and ADR; encrypt test configuration
+          inputs:
+            azureSubscription: ${{ parameters.azureServiceConnection }}
+            scriptType: pscore
+            scriptLocation: scriptPath
+            scriptPath: .azure-pipelines/scripts/provision-mqttv5.ps1
+            visibleAzLogin: false
+            # Provisioning can outlast the sign-in's federated assertion; the role grant then needs new tokens.
+            keepAzSessionActive: true
+          env:
+            E2E_LOCATION: ${{ parameters.azureLocation }}
+            E2E_RUN_ID: $(System.TeamProjectId)-$(Build.BuildId)
+            E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/mqttv5-test-config
+        - task: PublishPipelineArtifact@1
+          displayName: Publish encrypted test configuration
+          inputs:
+            targetPath: $(Agent.TempDirectory)/mqttv5-test-config/test-config.encrypted
+            artifact: mqttv5-test-config
 
   - job: test
     displayName: Run MQTTv5 integration tests
-    dependsOn: setup
+    ${{ if parameters.sharedEnvironment }}:
+      dependsOn: changes
+      condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
+    ${{ else }}:
+      dependsOn: setup
     timeoutInMinutes: 30
     variables:
-      configKey: $[ dependencies.setup.outputs['configure.configKey'] ]
+      ${{ if not(parameters.sharedEnvironment) }}:
+        configKey: $[ dependencies.setup.outputs['configure.configKey'] ]
       DOTNET_NOLOGO: '1'
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
     strategy:
@@ -95,12 +110,13 @@ jobs:
       - pwsh: dotnet build Project.slnx
         displayName: Build tests
         workingDirectory: dotnet
-      - task: DownloadPipelineArtifact@2
-        displayName: Download encrypted test configuration
-        inputs:
-          buildType: current
-          artifactName: mqttv5-test-config
-          targetPath: $(Agent.TempDirectory)/mqttv5-test-config
+      - ${{ if not(parameters.sharedEnvironment) }}:
+          - task: DownloadPipelineArtifact@2
+            displayName: Download encrypted test configuration
+            inputs:
+              buildType: current
+              artifactName: mqttv5-test-config
+              targetPath: $(Agent.TempDirectory)/mqttv5-test-config
       # AzureCLI@2: the tests' hub service calls use this sign-in's Microsoft Entra tokens (AzureCliCredential).
       - task: AzureCLI@2
         displayName: Run MQTTv5 integration tests
@@ -112,8 +128,11 @@ jobs:
           visibleAzLogin: false
           keepAzSessionActive: true
         env:
-          CONFIG_KEY: $(configKey)
-          E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/mqttv5-test-config
+          ${{ if parameters.sharedEnvironment }}:
+            E2E_SHARED_KEY_VAULT: ${{ parameters.sharedKeyVault }}
+          ${{ else }}:
+            CONFIG_KEY: $(configKey)
+            E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/mqttv5-test-config
       - task: PublishTestResults@2
         displayName: Publish MQTTv5 test results
         condition: always()
@@ -131,64 +150,44 @@ jobs:
           targetPath: $(Common.TestResultsDirectory)/mqttv5
           artifact: test-report-mqttv5-$(Agent.OS)
 
-  - job: teardown
-    displayName: Delete MQTTv5 resources
-    dependsOn: [setup, test]
-    condition: and(always(), ne(dependencies.setup.result, 'Skipped'))
-    timeoutInMinutes: 15
-    cancelTimeoutInMinutes: 15
-    pool:
-      vmImage: ubuntu-24.04
-    steps:
-      - checkout: none
-      - task: AzureCLI@2
-        displayName: Delete per-run resource group
-        condition: always()
-        inputs:
-          azureSubscription: ${{ parameters.azureServiceConnection }}
-          scriptType: pscore
-          scriptLocation: inlineScript
-          visibleAzLogin: false
-          inlineScript: |
-            $ErrorActionPreference = 'Stop'
-            # Independent of setup outputs so partial provisioning can be canceled safely.
-            $rg = "DotnetMqttv5E2E-Ado-$env:E2E_RUN_ID"
-            $exists = az group exists --name $rg --only-show-errors
-            if ($LASTEXITCODE -ne 0) { throw "Could not check resource group $rg." }
-            if ($exists -eq 'true') {
-              az group delete --name $rg --yes --no-wait --only-show-errors
-              if ($LASTEXITCODE -ne 0) { throw "Could not queue deletion of $rg." }
-            }
-        env:
-          E2E_RUN_ID: $(System.TeamProjectId)-$(Build.BuildId)
+  - ${{ if not(parameters.sharedEnvironment) }}:
+    - job: teardown
+      displayName: Delete MQTTv5 resources
+      dependsOn: [setup, test]
+      condition: and(always(), ne(dependencies.setup.result, 'Skipped'))
+      timeoutInMinutes: 15
+      cancelTimeoutInMinutes: 15
+      pool:
+        vmImage: ubuntu-24.04
+      steps:
+        - checkout: none
+        - task: AzureCLI@2
+          displayName: Delete per-run resource group
+          condition: always()
+          inputs:
+            azureSubscription: ${{ parameters.azureServiceConnection }}
+            scriptType: pscore
+            scriptLocation: inlineScript
+            visibleAzLogin: false
+            inlineScript: |
+              $ErrorActionPreference = 'Stop'
+              # Independent of setup outputs so partial provisioning can be canceled safely.
+              $rg = "DotnetMqttv5E2E-Ado-$env:E2E_RUN_ID"
+              $exists = az group exists --name $rg --only-show-errors
+              if ($LASTEXITCODE -ne 0) { throw "Could not check resource group $rg." }
+              if ($exists -eq 'true') {
+                az group delete --name $rg --yes --no-wait --only-show-errors
+                if ($LASTEXITCODE -ne 0) { throw "Could not queue deletion of $rg." }
+              }
+          env:
+            E2E_RUN_ID: $(System.TeamProjectId)-$(Build.BuildId)
 
-  - job: gate
-    displayName: MQTTv5 integration gate
-    dependsOn: [changes, setup, test, teardown]
-    condition: always()
-    pool:
-      vmImage: ubuntu-24.04
-    variables:
-      changesResult: $[ dependencies.changes.result ]
-      relevant: $[ dependencies.changes.outputs['filter.relevant'] ]
-      setupResult: $[ dependencies.setup.result ]
-      testResult: $[ dependencies.test.result ]
-      teardownResult: $[ dependencies.teardown.result ]
-    steps:
-      - checkout: none
-      - pwsh: |
-          if ($env:CHANGES_RESULT -ne 'Succeeded') {
-            throw "Change detection did not succeed ($env:CHANGES_RESULT)."
-          }
-          $expected = if ($env:RELEVANT -eq 'true') { 'Succeeded' } else { 'Skipped' }
-          if ($env:SETUP_RESULT -ne $expected -or $env:TEST_RESULT -ne $expected -or
-              $env:TEARDOWN_RESULT -ne $expected) {
-            throw "Expected setup, tests and teardown to be $expected (setup: $env:SETUP_RESULT, tests: $env:TEST_RESULT, teardown: $env:TEARDOWN_RESULT)."
-          }
-        displayName: Require successful detection, tests and cleanup
-        env:
-          CHANGES_RESULT: $(changesResult)
-          RELEVANT: $(relevant)
-          SETUP_RESULT: $(setupResult)
-          TEST_RESULT: $(testResult)
-          TEARDOWN_RESULT: $(teardownResult)
+  - template: jobs-e2e-gate.yml
+    parameters:
+      displayName: MQTTv5 integration gate
+      ${{ if parameters.sharedEnvironment }}:
+        jobs: [test]
+      ${{ else }}:
+        # Teardown too: a resource group left behind fails the run.
+        jobs: [setup, test, teardown]
+      teardownJobs: []
