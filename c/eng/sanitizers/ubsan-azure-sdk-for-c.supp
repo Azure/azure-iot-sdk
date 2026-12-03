@@ -1,0 +1,14 @@
+# UBSan suppressions for azure-sdk-for-c (c/deps/azure-sdk-for-c, vendored unmodified), used only
+# for its own unit tests (tests/azure-sdk-for-c), which reach these with edge-case input. The other
+# suites run without them (see ci-c.yml, job asan-ubsan-linux). Matched by source file, so no
+# symbolizer is needed.
+# az_base64.c shifts the -1 that marks an invalid character before rejecting the input.
+shift-base:*/deps/azure-sdk-for-c/sdk/src/azure/core/az_base64.c
+# az_span_atoi32/64 negate INT32_MIN/INT64_MIN when parsing the minimum value.
+signed-integer-overflow:*/deps/azure-sdk-for-c/sdk/src/azure/core/az_span.c
+# _az_retry_calc_delay multiplies before clamping to the maximum delay (large attempt and delay).
+signed-integer-overflow:*/deps/azure-sdk-for-c/sdk/inc/azure/core/internal/az_retry_internal.h
+# az_span_create/slice and _az_span_overlap add 0 to the NULL of an empty span; _az_span_trim_side
+# steps the end pointer of an empty span back by one.
+pointer-overflow:*/deps/azure-sdk-for-c/sdk/src/azure/core/az_span.c
+pointer-overflow:*/deps/azure-sdk-for-c/sdk/inc/azure/core/internal/az_precondition_internal.h

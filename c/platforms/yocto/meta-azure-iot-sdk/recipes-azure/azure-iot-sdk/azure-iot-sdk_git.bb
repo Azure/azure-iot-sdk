@@ -19,8 +19,11 @@ LIC_FILES_CHKSUM = " \
 require azure-iot-sdk-src.inc
 
 # CMake fetches these at configure time; Yocto fetches them here instead. Keep
-# the revisions in step with AZ_SDK_C_TAG (c/CMakeLists.txt) and PAHO_C_TAG
-# (c/adapters/paho/CMakeLists.txt).
+# the revisions in step with AZ_SDK_C_TAG (c/CMakeLists.txt at SRCREV_sdk) and
+# PAHO_C_TAG (c/adapters/paho/CMakeLists.txt).
+# Sources that vendor azure-sdk-for-c in c/deps/azure-sdk-for-c ignore its fetch
+# here; it serves a SRCREV_sdk from before that. Remove it, and its
+# FETCHCONTENT_SOURCE_DIR and license entry, once SRCREV_sdk vendors it.
 SRC_URI += " \
     git://github.com/Azure/azure-sdk-for-c.git;protocol=https;nobranch=1;name=azure-sdk-for-c;destsuffix=deps/azure-sdk-for-c \
     git://github.com/eclipse/paho.mqtt.c.git;protocol=https;nobranch=1;name=paho;destsuffix=deps/paho.mqtt.c \

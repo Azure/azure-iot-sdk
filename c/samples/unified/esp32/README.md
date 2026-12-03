@@ -47,7 +47,6 @@ connection profile. If DPS assigns mqttv5, the sample rebuilds them and reconnec
   or later (CI builds with v6.1, and v6.0 as the minimum), with its environment exported
   (`export.sh`, `export.ps1` or `export.bat`).
 - An ESP32, ESP32-S3, ESP32-C3 or ESP32-C6 board with 4 MB flash, or [QEMU](#run-in-qemu).
-- The `azure-sdk-for-c` submodule: `git submodule update --init c/deps/azure-sdk-for-c`.
 - A DPS instance linked to an IoT Hub, with an X.509 enrollment for the device certificate.
 
 From the ESP Component Registry: `espressif/esp_secure_cert_mgr` (device identity, an exact

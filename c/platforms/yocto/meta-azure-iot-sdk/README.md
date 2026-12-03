@@ -41,7 +41,10 @@ A selected component that does not build fails `do_install`.
   the tagged commit then differs from it only in this layer.
 - azure-sdk-for-c and Eclipse Paho MQTT C are fetched by bitbake, not by CMake,
   and passed with `FETCHCONTENT_SOURCE_DIR_*`. Their `SRCREV`s in
-  `azure-iot-sdk_git.bb` must match `AZ_SDK_C_TAG` and `PAHO_C_TAG`.
+  `azure-iot-sdk_git.bb` must match `AZ_SDK_C_TAG` (at `SRCREV_sdk`) and
+  `PAHO_C_TAG`. Sources that vendor azure-sdk-for-c (`c/deps/azure-sdk-for-c`)
+  build that copy and ignore the fetched one, which stays until `SRCREV_sdk`
+  vendors it too.
 - To build another source, e.g. a local checkout, set in `local.conf`:
 
   ```

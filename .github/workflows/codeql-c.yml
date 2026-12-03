@@ -6,8 +6,8 @@
 # Analyzes what the SDK ships: library, adapters and samples, with every optional component whose
 # dependencies the runner can provide. Tests are not built.
 #
-# Fetched dependencies (azure-sdk-for-c, Paho) and mbedTLS are built BEFORE CodeQL starts; only
-# first-party sources are then recompiled under CodeQL. For compiled languages `paths-ignore` does
+# Fetched dependencies (Paho) and mbedTLS are built BEFORE CodeQL starts; only tracked sources,
+# vendored ones (c/deps) included, are then recompiled under CodeQL. For compiled languages `paths-ignore` does
 # not filter results, so this is what keeps third-party code out of the alerts.
 name: codeql-c
 
@@ -102,7 +102,7 @@ jobs:
           queries: security-extended
 
       - name: Build first-party code (analyzed)
-        # Tracked sources only; submodule and fetched dependency files are not tracked here.
+        # Tracked sources only (vendored c/deps included); fetched dependency files are not tracked.
         run: |
           git ls-files -z -- '*.c' '*.h' | xargs -0 touch
           cmake --build build/codeql
