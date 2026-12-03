@@ -27,7 +27,7 @@
  *     and while one invocation is held, the probe answers DEVICE_BUSY -- both
  *     before the arguments are sent.
  *
- * Runs ~60 seconds and, like unified/telemetry, builds for an assumed
+ * Runs ~60 seconds once connected and, like unified/telemetry, builds for an assumed
  * generation before open() and rebuilds when DPS assigns the other one --
  * including after the device is moved while it runs.
  */
@@ -65,7 +65,7 @@
  * service maximum. */
 #define RESPONSE_TIMEOUT_SECONDS 60u
 
-/** @brief How long the sample listens. */
+/** @brief How long the sample listens once connected. */
 #define SAMPLE_RUN_MS 60000u
 
 /* One invocation held while its work runs.
@@ -445,8 +445,11 @@ int main(void)
     return sample_pipeline_checks_end(1);
   }
 
-  uint64_t end_ms = sample_now_ms() + SAMPLE_RUN_MS;
-  while (!user_ctx.faulted && sample_now_ms() < end_ms)
+  sample_run_deadline run_deadline;
+  sample_run_deadline_start(&run_deadline, SAMPLE_RUN_MS);
+  while (!user_ctx.faulted
+         && sample_run_deadline_has_time_left(
+             &run_deadline, user_ctx.conn_state == AZ_IOT_CONN_STATE_CONNECTED))
   {
     pump(&state, 100);
 
