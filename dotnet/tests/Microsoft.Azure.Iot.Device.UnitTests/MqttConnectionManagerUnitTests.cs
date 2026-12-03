@@ -391,6 +391,48 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         }
 
         /// <summary>
+        /// When the underlying client's disconnect callback for a lost connection has not arrived by the next connect
+        /// attempt, the loss must still be reported, exactly once and before that attempt is, since connecting handlers
+        /// replace state that loss handlers read.
+        /// </summary>
+        [Fact]
+        public async Task LateDisconnectCallbackIsReportedOnceBeforeNextConnectAttempt()
+        {
+            using MockConnectionMqttClient mqttClient = new() { RaiseDisconnectCallbackOnClientDisconnect = false };
+            using MqttConnectionManager connectionManager = new(mqttClient, TimeSpan.FromSeconds(30), new RecordingRetryPolicy());
+            List<string> events = new();
+            connectionManager.ConnectingAsync += (connect, _) =>
+            {
+                lock (events) { events.Add("connecting"); }
+                return Task.FromResult(connect);
+            };
+            connectionManager.ConnectedAsync += _ =>
+            {
+                lock (events) { events.Add("connected"); }
+                return Task.CompletedTask;
+            };
+            connectionManager.DisconnectedAsync += _ =>
+            {
+                lock (events) { events.Add("disconnected"); }
+                return Task.CompletedTask;
+            };
+
+            await connectionManager.ConnectAsync(new MqttConnect() { HostName = "some-hub.azure-devices.net" }, TestContext.Current.CancellationToken);
+
+            // The underlying client loses the connection and starts the next attempt before raising the disconnect callback...
+            await mqttClient.DisconnectAsync(new MqttDisconnect(), TestContext.Current.CancellationToken);
+            await mqttClient.ConnectAsync(new MqttConnect() { HostName = "some-hub.azure-devices.net" }, TestContext.Current.CancellationToken);
+
+            // ...which then arrives late.
+            await mqttClient.SimulateSpuriousDisconnectCallbackAsync(MqttDisconnectReason.ImplementationSpecificError);
+
+            lock (events)
+            {
+                Assert.Equal(["connecting", "connected", "disconnected", "connecting", "connected"], events);
+            }
+        }
+
+        /// <summary>
         /// A spurious disconnect callback must not make an operation that failed for another reason look as if its
         /// connection was lost, which would have it sent again rather than reported as a contained error.
         /// </summary>
