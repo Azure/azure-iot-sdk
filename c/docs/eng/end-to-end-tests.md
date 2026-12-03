@@ -334,8 +334,9 @@ The .NET e2e pipeline (`ci-dotnet`, standard suite) runs its pull requests on th
 each test job writes its configuration with `get-c-e2e-access.ps1` (registration ID
 `ci-ado-<build>-<attempt>-<0 or 4>`, unused) and its tests take `IOTHUB_HOSTNAME`,
 `IOT_DPS_ID_SCOPE` and `IOT_DPS_CONNECTION_STRING` (`E2E-SHARED-DPS-CS`). They create individual
-enrollments with random IDs and delete them and their devices; they read no telemetry and no
-file upload notifications.
+enrollments with random IDs and delete them and their devices, even when a test fails; a canceled
+job leaves its current ones in the shared hub and DPS. They read no telemetry and no file upload
+notifications.
 
 **CSR environment.** The CSR suites need DPS enrollment groups linked to a certificate policy of
 Azure Device Registration, which issues the devices' operational certificates. `setup_csr`
