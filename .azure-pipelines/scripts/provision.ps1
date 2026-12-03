@@ -25,10 +25,15 @@ if (-not $resourceGroup) { throw 'E2E_RESOURCE_GROUP is not set.' }
 Import-Module (Join-Path $env:E2E_FRAMEWORK_ROOT 'scripts/AzIotSdkTest/AzIotSdkTest.psd1')
 
 # The framework downloads its pinned azure-iot CLI extension from a GitHub release without retrying,
-# and that download fails transiently. Installing the same release here, with retries, leaves the
-# framework nothing to download.
+# and that download fails transiently. Installing the same release here, with retries, after removing
+# any other installed version as the framework would, leaves the framework nothing to download.
 & (Get-Module AzIotSdkTest) {
     $installed = az extension list --output json --only-show-errors | ConvertFrom-Json | Where-Object name -eq 'azure-iot'
+    if ($installed -and $installed.version -ne $script:AzureIotCliExtensionVersion) {
+        az extension remove --name azure-iot --only-show-errors | Out-Null
+        Stop-OnError -Step 'Remove Azure IoT extension'
+        $installed = $null
+    }
     if (-not $installed) {
         Invoke-WithRetry -Step 'Install Azure IoT extension' -RetryOnPattern 'Request to \S+ failed' -Command {
             az extension add --source $script:AzureIotCliExtensionSource --yes --only-show-errors
@@ -89,11 +94,13 @@ $consumerGroups = @(switch ($env:E2E_SUITE) {
 $testEnvironment = New-AzIotTestEnvironment @arguments
 
 # The connection string names the hub; its key is unusable with local authentication disabled.
-$hubHostName = ($testEnvironment.IotHub.ConnectionString -split ';' | Where-Object { $_ -like 'HostName=*' }) -replace '^HostName=', ''
-if (-not $hubHostName) { throw 'Could not read the IoT Hub host name from the test environment.' }
+if ($testEnvironment.IotHub.ConnectionString -notmatch '(?:^|;)HostName=([^;]+)') {
+    throw 'Could not read the IoT Hub host name from the test environment.'
+}
+$hubHostName = $Matches[1]
 
 if ($consumerGroups.Count -gt 0) {
-    $hubName = "$hubHostName".Split('.')[0]
+    $hubName = $hubHostName.Split('.')[0]
 
     # The built-in Event Hub-compatible endpoint accepts only SAS keys, which a hub without local
     # authentication refuses. Device telemetry is routed instead to an Event Hub with local
