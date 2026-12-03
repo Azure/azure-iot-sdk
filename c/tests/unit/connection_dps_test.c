@@ -950,6 +950,72 @@ static void dps_honors_the_retry_after_delay(void** state)
   assert_int_equal(az_iot_mock_mqtt_client_count_of(m, AZ_IOT_MOCK_CALL_PUBLISH), 1);
 }
 
+/** @brief INFO DPS "register: status=" lines: how many, and the last one. */
+typedef struct registration_status_capture
+{
+  int count; /**< Lines seen. */
+  char last[128]; /**< Last line, truncated. */
+} registration_status_capture;
+
+/** @brief Log sink filling a registration_status_capture. */
+static void capture_registration_status(
+    void* user_ctx,
+    az_iot_log_level level,
+    const char* component,
+    const char* file,
+    int line,
+    const char* msg)
+{
+  registration_status_capture* out = (registration_status_capture*)user_ctx;
+  (void)file;
+  (void)line;
+  if (level == AZ_IOT_LOG_LEVEL_INFO && strcmp(component, AZ_IOT_LOG_COMPONENT_DPS) == 0
+      && strncmp(msg, "register: status=", 17) == 0)
+  {
+    size_t n = strlen(msg);
+    n = n < sizeof(out->last) - 1u ? n : sizeof(out->last) - 1u;
+    memcpy(out->last, msg, n);
+    out->last[n] = '\0';
+    out->count++;
+  }
+}
+
+/* Each pending answer is visible at INFO, with its operation ID and retry-after. */
+static void dps_logs_each_assigning_response(void** state)
+{
+  az_iot_test_conn* fx = (az_iot_test_conn*)*state;
+  az_iot_mock_mqtt_client* m = dps_open_to_registering(fx);
+  registration_status_capture first = { 0 };
+  registration_status_capture second = { 0 };
+  az_iot_log_sink sink = { .sink = capture_registration_status,
+                           .user_ctx = &first,
+                           .min_level = AZ_IOT_LOG_LEVEL_INFO };
+
+  /* Asserts wait until the sink is removed: it points at this frame. */
+  az_iot_log_set_global_sink(&sink);
+  bool injected_first = inject_dps_response(m, DPS_RESPONSE_TOPIC_ACCEPTED_NOW, k_assigning_body);
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  az_iot_mock_mqtt_client_clear_calls(m);
+  sink.user_ctx = &second;
+  az_iot_log_set_global_sink(&sink);
+  /* retry-after 0: this pump queries the operation status; its answer is the second one. */
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  size_t polls = az_iot_mock_mqtt_client_count_of(m, AZ_IOT_MOCK_CALL_PUBLISH);
+  bool injected_second = inject_dps_response(m, DPS_RESPONSE_TOPIC_ACCEPTED, k_assigning_body);
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  az_iot_log_set_global_sink(NULL);
+
+  assert_true(injected_first);
+  assert_int_equal(first.count, 1);
+  assert_string_equal(
+      first.last, "register: status=assigning operationId=op-1; querying again in 0 s");
+  assert_int_equal(polls, 1);
+  assert_true(injected_second);
+  assert_int_equal(second.count, 1);
+  assert_string_equal(
+      second.last, "register: status=assigning operationId=op-1; querying again in 1 s");
+}
+
 /* ------------------------------------------------------------------------- */
 /* response timeout                                                          */
 /* ------------------------------------------------------------------------- */
@@ -6816,6 +6882,7 @@ int main(void)
     cmocka_unit_test_setup_teardown(
         dps_polls_operation_status_after_an_assigning_response, setup, teardown),
     cmocka_unit_test_setup_teardown(dps_honors_the_retry_after_delay, setup, teardown),
+    cmocka_unit_test_setup_teardown(dps_logs_each_assigning_response, setup, teardown),
     /* response timeout */
     cmocka_unit_test_setup_teardown(
         dps_response_timeout_defaults_and_resolves_zero, setup, teardown),
