@@ -59,7 +59,7 @@ jobs:
               - 'c/tests/install/**'
               - 'c/platforms/yocto/**'
               - 'LICENSE'
-              - '.github/workflows/ci-c-yocto.yml'
+              - '.github/{workflows/ci-c-yocto.yml,actions/install-apt-packages/**}'
 
   bitbake:
     name: yocto / scarthgap / qemux86-64
@@ -100,13 +100,16 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
 
+      - name: Install host packages
+        uses: ./.github/actions/install-apt-packages # zizmor: ignore[self-repository]
+        with:
+          packages: >-
+            gawk wget git diffstat unzip texinfo gcc build-essential
+            chrpath socat cpio python3 python3-pip python3-pexpect
+            xz-utils debianutils iputils-ping python3-git python3-jinja2
+            python3-subunit python3-websockets zstd lz4 file locales libacl1
       - name: Install host tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gawk wget git diffstat unzip texinfo gcc build-essential \
-                                  chrpath socat cpio python3 python3-pip python3-pexpect \
-                                  xz-utils debianutils iputils-ping python3-git python3-jinja2 \
-                                  python3-subunit python3-websockets zstd lz4 file locales libacl1
           sudo locale-gen en_US.UTF-8
           # bitbake runs tasks in user namespaces, which AppArmor restricts on Ubuntu 24.04.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
