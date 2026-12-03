@@ -5,8 +5,8 @@
 /* SPDX-License-Identifier: MIT */
 /* unified/direct_method_responder - sample.
  *
- * Answer direct methods for ~60 seconds, from inside the handler, on whichever
- * hub DPS assigns (MQTTv3). Same shape as unified/telemetry.
+ * Answer direct methods for ~60 seconds once connected, from inside the
+ * handler, on whichever hub DPS assigns (MQTTv3). Same shape as unified/telemetry.
  *
  * MQTTv3 has no method registry and no probe. One handler receives EVERY
  * invocation, with its arguments already on the wire, so routing by name and
@@ -43,7 +43,7 @@
  * 300 s service maximum. */
 #define RESPONSE_TIMEOUT_SECONDS 60u
 
-/** @brief How long the sample listens. */
+/** @brief How long the sample listens once connected. */
 #define SAMPLE_RUN_MS 60000u
 
 typedef struct
@@ -270,8 +270,11 @@ int main(void)
     return sample_pipeline_checks_end(1);
   }
 
-  uint64_t end_ms = sample_now_ms() + SAMPLE_RUN_MS;
-  while (!user_ctx.faulted && sample_now_ms() < end_ms)
+  sample_run_deadline run_deadline;
+  sample_run_deadline_start(&run_deadline, SAMPLE_RUN_MS);
+  while (!user_ctx.faulted
+         && sample_run_deadline_has_time_left(
+             &run_deadline, user_ctx.conn_state == AZ_IOT_CONN_STATE_CONNECTED))
   {
     pump(&state, 100);
   }
