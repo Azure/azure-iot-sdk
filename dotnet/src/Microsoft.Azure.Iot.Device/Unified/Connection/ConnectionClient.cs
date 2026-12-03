@@ -8,6 +8,7 @@ using Microsoft.Azure.Iot.Device.Models.CertificateManagement;
 using Microsoft.Azure.Iot.Device.Mqtt;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -47,6 +48,10 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             IotHubConnectionType.Mqttv3 => _classicConnection.Nonce,
             _ => null,
         };
+
+        IWebProxy? IConnectionClient.Proxy => Proxy;
+
+        HttpClient IConnectionClient.CreateHttpClient(Authentication.AuthenticationCredentials credentials) => CreateHttpClient(credentials);
 
         event Action? IConnectionClient.ConnectionLost
         {
