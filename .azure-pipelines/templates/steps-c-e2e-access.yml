@@ -1,8 +1,8 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-# Sets the secret variables hubAccessToken and eventHubsAccessToken for a C e2e job (not with csr)
-# and, with sharedKeyVault, writes its shared-environment test configuration to
+# Sets the secret variables hubAccessToken and eventHubsAccessToken for a C e2e job (not with csr
+# but for the CSR samples) and, with sharedKeyVault, writes its shared-environment test configuration to
 # $(Agent.TempDirectory)/test-config (scripts/get-c-e2e-access.ps1). The job's later steps run
 # without the Azure CLI login, which this task removes.
 
@@ -13,7 +13,8 @@ parameters:
   - name: sharedKeyVault
     type: string
     default: ''
-  # For the CSR suites, which need no tokens: requires sharedKeyVault.
+  # For the CSR suites, which need no tokens, or with samplesSlot the CSR samples: requires
+  # sharedKeyVault.
   - name: csr
     type: boolean
     default: false
@@ -31,7 +32,7 @@ parameters:
 
 steps:
   - task: AzureCLI@2
-    ${{ if parameters.csr }}:
+    ${{ if and(parameters.csr, not(parameters.samplesSlot)) }}:
       displayName: Get a shared-environment CSR bootstrap device
     ${{ elseif parameters.sharedKeyVault }}:
       displayName: Get access tokens and a shared-environment device
