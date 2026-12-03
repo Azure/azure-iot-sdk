@@ -1,4 +1,5 @@
-# UBSan suppressions for third-party code only (see ci-c.yml, job asan-ubsan-linux).
+# UBSan suppressions for third-party code only (see ci-c.yml, job asan-ubsan-linux). The
+# azure-sdk-for-c rules are in ubsan-azure-sdk-for-c.supp, used for its own unit tests only.
 # Paho writeData() calls memcpy(dst, NULL, 0) for an empty Will payload. Matched by function name,
 # so UBSAN_OPTIONS must give a symbolizer.
 nonnull-attribute:writeData

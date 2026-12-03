@@ -435,8 +435,6 @@ jobs:
       - checkout: self
         fetchDepth: '1'
         persistCredentials: false
-        # The ESP-IDF component builds azure-sdk-for-c from c/deps.
-        submodules: true
       - template: steps-c-e2e-access.yml
         parameters:
           azureServiceConnection: ${{ parameters.azureServiceConnection }}

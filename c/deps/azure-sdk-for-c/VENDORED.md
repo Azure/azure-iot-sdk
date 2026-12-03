@@ -1,0 +1,25 @@
+# azure-sdk-for-c (vendored)
+
+Azure SDK for Embedded C: az_core (spans, JSON, logging), az_iot hub and provisioning, and their
+platform layers. Its repository, [Azure/azure-sdk-for-c](https://github.com/Azure/azure-sdk-for-c),
+is archived.
+
+- Source: azure-sdk-for-c commit `19d99b758986eed912112786cc17ae6523bb24a5` (main, after 1.5.0;
+  `AZ_SDK_VERSION_STRING` `1.6.0-beta.1`). Files are unmodified, except the root `CMakeLists.txt`.
+- Imported: `LICENSE`, `NOTICE.txt`, `sdk/inc/`, `sdk/src/` (core, iot, platform), the unit tests
+  `sdk/tests/core/` and `sdk/tests/iot/`, and the CMake files they need: `cmake-modules/`
+  (`AddCMockaTest`, `CheckAndIncludeCodeCov`, `CodeCoverage`, `CreateCodeCoverageTargets`,
+  `create_map_file`) and `eng/cmake/global_compile_options.cmake`.
+- Root `CMakeLists.txt`: upstream's without the vcpkg integration (`AzureVcpkg`), the samples and
+  the `TRANSPORT_PAHO` option, which only selected samples. Other options, targets (`az_core`,
+  `az_iot_common`, `az_iot_hub`, `az_iot_provisioning`, `az_iot_adu`, the platform libraries) and
+  aliases (`az::core`, `az::iot::*`) are upstream's, so `add_subdirectory()` of this folder works
+  as it did with the upstream repository.
+- Not imported: samples, docs, `eng/` (CI, scripts, `eng/common`) other than the file above, vcpkg
+  files, the other `cmake-modules`, and the repository files (README, CHANGELOG, CI).
+
+In [Azure/azure-iot-sdk](https://github.com/Azure/azure-iot-sdk) this folder is
+`c/deps/azure-sdk-for-c`. It is built by `c/CMakeLists.txt` unless
+`AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C` is on, and by the ESP-IDF component
+`c/platforms/esp32/components/azure-sdk-for-c`. The upstream unit tests are built and run with the
+SDK's (`AZ_IOT_BUILD_TESTS`, see `c/tests/CMakeLists.txt`).

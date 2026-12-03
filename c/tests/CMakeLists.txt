@@ -1,8 +1,8 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-# cmocka unit-test framework. Same framework azure-sdk-for-c uses. Fetched via
-# FetchContent for the same reason as azure-sdk-for-c (no vcpkg dependency).
+# cmocka unit-test framework, the one azure-sdk-for-c uses. Fetched via FetchContent
+# (no vcpkg dependency).
 include(FetchContent)
 
 # cmocka's signed release tarball from cmocka.org, pinned by hash; keep it in
@@ -1265,6 +1265,91 @@ endif()
 
 # Fuzz targets: libFuzzer executables with AZ_IOT_BUILD_FUZZERS, corpus replays otherwise.
 add_subdirectory(fuzz)
+
+# The vendored azure-sdk-for-c's own unit tests (deps/azure-sdk-for-c/sdk/tests), from its
+# unmodified CMake files. Its root CMakeLists.txt builds them with UNIT_TESTING, which also puts
+# its strict warning flags on the libraries the SDK ships, so here they get the variables that
+# option sets instead.
+if(NOT AZ_IOT_USE_INSTALLED_AZURE_SDK_FOR_C)
+    list(APPEND CMAKE_MODULE_PATH "${AZ_IOT_AZURE_SDK_FOR_C_DIR}/cmake-modules")
+    set(CMOCKA_LIB cmocka)
+    # Not cmocka's cached DEFAULT_C_COMPILE_FLAGS: upstream builds its tests without them.
+    set(DEFAULT_C_COMPILE_FLAGS "")
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU")
+        set(NO_CLOBBERED_WARNING "-Wno-clobbered")
+    endif()
+    foreach(_pal IN ITEMS az_win32 az_posix az_noplatform)
+        if(TARGET ${_pal})
+            set(PAL ${_pal})
+        endif()
+    endforeach()
+    # Their cmake_minimum_required predates CMP0091, which would leave them on another MSVC
+    # runtime than the libraries and cmocka.
+    set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+    foreach(_suite IN ITEMS core iot/adu iot/common iot/hub iot/provisioning)
+        add_subdirectory("${AZ_IOT_AZURE_SDK_FOR_C_DIR}/sdk/tests/${_suite}"
+            "${CMAKE_CURRENT_BINARY_DIR}/azure-sdk-for-c/${_suite}")
+    endforeach()
+    unset(CMAKE_POLICY_DEFAULT_CMP0091)
+    # Its private headers, which sdk/tests/core finds from CMAKE_SOURCE_DIR (c/ here).
+    target_include_directories(az_core_test PRIVATE "${AZ_IOT_AZURE_SDK_FOR_C_DIR}/sdk/src/azure/core")
+    # Upstream builds with the compiler's default dialect; its JSON tests use strdup().
+    set_target_properties(az_core_test PROPERTIES C_EXTENSIONS ON)
+    set(_tests az_core_test az_iot_adu_test az_iot_common_test az_iot_hub_test az_iot_provisioning_test)
+    # The libraries' feature switches (PRECONDITIONS, LOGGING) are directory definitions there.
+    get_directory_property(_definitions DIRECTORY "${AZ_IOT_AZURE_SDK_FOR_C_DIR}" COMPILE_DEFINITIONS)
+    foreach(_test IN LISTS _tests)
+        if(_definitions)
+            target_compile_definitions(${_test} PRIVATE ${_definitions})
+        endif()
+        # Upstream registers its tests by bare executable name, which CTest looks up in the
+        # test's own directory, not in CMAKE_RUNTIME_OUTPUT_DIRECTORY (Windows shared builds).
+        get_target_property(_test_binary_dir ${_test} BINARY_DIR)
+        set_target_properties(${_test} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${_test_binary_dir}")
+        # Upstream's create_map_file passes ld64's -map to Clang; GNU ld rejects it.
+        if(NOT APPLE)
+            get_target_property(_link_options ${_test} LINK_OPTIONS)
+            list(FILTER _link_options EXCLUDE REGEX "^-Wl,-map,")
+            set_target_properties(${_test} PROPERTIES LINK_OPTIONS "${_link_options}")
+        endif()
+    endforeach()
+    # A shared cmocka must sit next to them on Windows. az_iot_add_cmocka_test's POST_BUILD copy
+    # only works in the directory that creates the target, so a custom target copies it here.
+    if(WIN32 AND TARGET cmocka)
+        get_target_property(_cmocka_type cmocka TYPE)
+        if(_cmocka_type STREQUAL "SHARED_LIBRARY")
+            # Not $<TARGET_FILE_DIR:test>: that would make this target depend on the tests.
+            get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+            set(_config_subdirectory "")
+            if(_multi_config)
+                set(_config_subdirectory "/$<CONFIG>")
+            endif()
+            set(_copy_commands "")
+            foreach(_test IN LISTS _tests)
+                get_target_property(_test_binary_dir ${_test} BINARY_DIR)
+                list(APPEND _copy_commands
+                    COMMAND ${CMAKE_COMMAND} -E make_directory "${_test_binary_dir}${_config_subdirectory}"
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:cmocka> "${_test_binary_dir}${_config_subdirectory}")
+            endforeach()
+            add_custom_target(az_copy_cmocka_dll_to_azure_sdk_for_c_tests ${_copy_commands} VERBATIM)
+            add_dependencies(az_copy_cmocka_dll_to_azure_sdk_for_c_tests cmocka)
+            foreach(_test IN LISTS _tests)
+                add_dependencies(${_test} az_copy_cmocka_dll_to_azure_sdk_for_c_tests)
+            endforeach()
+            unset(_copy_commands)
+            unset(_config_subdirectory)
+            unset(_multi_config)
+        endif()
+        unset(_cmocka_type)
+    endif()
+    unset(_tests)
+    unset(_test)
+    unset(_test_binary_dir)
+    unset(_link_options)
+    unset(_definitions)
+    unset(_pal)
+    unset(_suite)
+endif()
 
 # ---------------------------------------------------------------------------
 # End-to-end (e2e) test suite.
