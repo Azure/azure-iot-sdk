@@ -8,8 +8,7 @@
 # teardown deletes it; setup_csr and teardown_csr do the same for a certificate-management
 # environment (DPS linked to Azure Device Registration), and the samples' setup and teardown jobs
 # for theirs. With sharedEnvironment, they run on the shared, long-lived environments instead, whose
-# secrets sharedKeyVault holds, with no setup or teardown; but the CSR samples, which the shared CSR
-# environment cannot serve, always provision theirs. The ESP32 jobs always run on the shared
+# secrets sharedKeyVault holds, with no setup or teardown. The ESP32 jobs always run on the shared
 # environment. Every job but the CSR e2e ones passes the principal's Microsoft Entra tokens to the
 # tests for the hub service calls and to read telemetry; devices keep their X.509 and SAS
 # credentials with DPS. The CSR e2e suites make no hub service calls.
@@ -66,8 +65,7 @@ parameters:
         tests: '^az_iot_tests_e2e_sas(_az_mqtt)?$'
         testsExclude: custody
   # The provisioned environments: E2E_SUITE of scripts/provision.ps1, the jobs that provision and
-  # delete it and those that test on it, and its configuration artifact. Not with sharedEnvironment,
-  # but those alwaysProvisioned.
+  # delete it and those that test on it, and its configuration artifact. Not with sharedEnvironment.
   - name: suites
     type: object
     default:
@@ -77,7 +75,6 @@ parameters:
         testJob: test
         configArtifact: e2e-test-config
         timeoutInMinutes: 30
-        alwaysProvisioned: false
       # Certificate management (ADR) provisioning is the slower.
       - suite: c-e2e-csr
         setupJob: setup_csr
@@ -85,23 +82,18 @@ parameters:
         testJob: test_csr
         configArtifact: e2e-csr-test-config
         timeoutInMinutes: 60
-        alwaysProvisioned: false
       - suite: c-samples
         setupJob: setup_samples
         teardownJob: teardown_samples
         testJob: samples
         configArtifact: samples-test-config
         timeoutInMinutes: 30
-        alwaysProvisioned: false
-      # The shared CSR environment holds no hub or Event Hub access, which the CSR samples' checks
-      # need.
       - suite: c-samples-csr
         setupJob: setup_samples_csr
         teardownJob: teardown_samples_csr
         testJob: samples_csr
         configArtifact: samples-csr-test-config
         timeoutInMinutes: 60
-        alwaysProvisioned: true
   # The CSR jobs, each on its own bootstrap device of the certificate-management environment: device
   # index groupIndex (0..1). Their OpenSSL builds are the openssl job's.
   - name: csrPlatforms
@@ -171,8 +163,8 @@ jobs:
             - scripts/run-c-e2e.ps1
             - scripts/run-c-samples.ps1
 
-  - ${{ each suite in parameters.suites }}:
-    - ${{ if or(not(parameters.sharedEnvironment), eq(suite.alwaysProvisioned, true)) }}:
+  - ${{ if not(parameters.sharedEnvironment) }}:
+    - ${{ each suite in parameters.suites }}:
       - job: ${{ suite.setupJob }}
         displayName: Provision test resources (${{ suite.suite }})
         dependsOn: changes
@@ -334,13 +326,17 @@ jobs:
           sharedEnvironment: ${{ parameters.sharedEnvironment }}
           sharedKeyVault: ${{ parameters.sharedKeyVault }}
 
-  # The certificate-management samples (label samples_csr), always on a provisioned environment.
+  # The certificate-management samples (label samples_csr). On the shared environment, each issues
+  # its bootstrap device from the shared CSR X.509 group's CA; the group assigns it to the shared hub.
   - job: samples_csr
     displayName: Run C CSR samples
-    dependsOn: [changes, setup_samples_csr]
+    ${{ if parameters.sharedEnvironment }}:
+      dependsOn: [changes]
+    ${{ else }}:
+      dependsOn: [changes, setup_samples_csr]
+      variables:
+        configKey: $[ dependencies.setup_samples_csr.outputs['configure.configKey'] ]
     condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
-    variables:
-      configKey: $[ dependencies.setup_samples_csr.outputs['configure.configKey'] ]
     # Build ~10 min (Windows, libcurl not cached: ~20), the CSR samples ~10 min.
     timeoutInMinutes: 50
     strategy:
@@ -361,7 +357,7 @@ jobs:
       - template: steps-c-samples-test.yml
         parameters:
           azureServiceConnection: ${{ parameters.azureServiceConnection }}
-          sharedEnvironment: false
+          sharedEnvironment: ${{ parameters.sharedEnvironment }}
           sharedKeyVault: ${{ parameters.sharedKeyVault }}
           csr: true
 
@@ -575,8 +571,8 @@ jobs:
         displayName: Stop the broker
         condition: always()
 
-  - ${{ each suite in parameters.suites }}:
-    - ${{ if or(not(parameters.sharedEnvironment), eq(suite.alwaysProvisioned, true)) }}:
+  - ${{ if not(parameters.sharedEnvironment) }}:
+    - ${{ each suite in parameters.suites }}:
       - template: jobs-e2e-teardown.yml
         parameters:
           azureServiceConnection: ${{ parameters.azureServiceConnection }}
@@ -590,8 +586,8 @@ jobs:
     - template: jobs-e2e-gate.yml
       parameters:
         displayName: C e2e gate
-        teardownJobs: [teardown_samples_csr]
-        jobs: [setup_samples_csr, openssl, test, test_csr, coverage, esp32_qemu, samples, samples_csr]
+        teardownJobs: []
+        jobs: [openssl, test, test_csr, coverage, esp32_qemu, samples, samples_csr]
   - ${{ else }}:
     - template: jobs-e2e-gate.yml
       parameters:
