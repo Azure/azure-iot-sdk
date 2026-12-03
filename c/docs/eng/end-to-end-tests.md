@@ -479,8 +479,9 @@ Each test:
 1. gives the sample only the variables it reads (its README): the leg's X.509 device, or a
    registration ID of its own (`<leg registration ID>-<suffix>`), and a work directory. The
    service connection strings are removed from its environment;
-2. starts it, lets it run to its own end (unified samples 60 s; the one-shot samples their own
-   timeouts), and stops it only past the test's own limit;
+2. starts it, lets it run to its own end (each sample waits up to 180 s to connect, DPS
+   included; the unified samples then run 60 s, the one-shot samples their own timeouts), and stops
+   it only past the test's own limit;
 3. requires `sample-pipeline: end rc=0` and exit code 0, then the check below.
 
 | Sample | Check |

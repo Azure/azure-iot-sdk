@@ -693,6 +693,32 @@ static void sleep_until_tick_end_returns_at_once_after_the_tick(void** state)
   assert_true(sample_now_ms() - start < 50u);
 }
 
+/* The run starts at the first connect; a later disconnect neither ends nor restarts it. */
+static void run_deadline_runs_from_the_first_connect(void** state)
+{
+  (void)state;
+  sample_run_deadline deadline;
+  sample_run_deadline_start(&deadline, 100u);
+  sample_sleep_ms(150);
+  assert_true(sample_run_deadline_has_time_left(&deadline, false));
+  assert_true(sample_run_deadline_has_time_left(&deadline, true));
+  sample_sleep_ms(50);
+  assert_true(sample_run_deadline_has_time_left(&deadline, false));
+  assert_true(sample_run_deadline_has_time_left(&deadline, true));
+  sample_sleep_ms(80);
+  assert_false(sample_run_deadline_has_time_left(&deadline, true));
+}
+
+static void run_deadline_ends_when_not_connected_in_time(void** state)
+{
+  (void)state;
+  sample_run_deadline deadline;
+  sample_run_deadline_start(&deadline, 100u);
+  assert_true(deadline.end_ms - sample_now_ms() > SAMPLE_CONNECT_TIMEOUT_MS - 1000u);
+  deadline.end_ms = sample_now_ms(); /* The connect timeout is over. */
+  assert_false(sample_run_deadline_has_time_left(&deadline, false));
+}
+
 /* Manifest file ids that would leave the download directory are refused. */
 static void is_plain_file_name_refuses_names_that_leave_the_directory(void** state)
 {
@@ -772,6 +798,8 @@ int main(int argc, char** argv)
         pipeline_request_stop_prints_reason_and_requests_stop, setup, teardown),
     cmocka_unit_test(sleep_until_tick_end_waits_out_the_rest_of_the_tick),
     cmocka_unit_test(sleep_until_tick_end_returns_at_once_after_the_tick),
+    cmocka_unit_test(run_deadline_runs_from_the_first_connect),
+    cmocka_unit_test(run_deadline_ends_when_not_connected_in_time),
   };
   return cmocka_run_group_tests(tests, NULL, NULL);
 }
