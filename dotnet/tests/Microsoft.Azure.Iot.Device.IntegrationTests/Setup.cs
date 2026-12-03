@@ -114,7 +114,21 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
 
         public static ProvisioningServiceClient GetDpsHubServiceClient() => ProvisioningServiceClient.CreateFromConnectionString(DpsConnectionString);
 
-        public const int TestTimeoutMilliseconds = 60 * 1000;
+        /// <summary>
+        /// Time Device Provisioning Service may take to assign a device. The test instances intermittently answer
+        /// "assigning" for one to three minutes before they assign.
+        /// </summary>
+        public const int DeviceProvisioningAssignmentTimeoutMilliseconds = 180 * 1000;
+
+        /// <summary>
+        /// Time a test may take for its own work, besides one device assignment.
+        /// </summary>
+        public const int TestOperationsTimeoutMilliseconds = 60 * 1000;
+
+        /// <summary>
+        /// Test timeout: one device assignment plus the test's own work, so a slow assignment does not fail the test.
+        /// </summary>
+        public const int TestTimeoutMilliseconds = DeviceProvisioningAssignmentTimeoutMilliseconds + TestOperationsTimeoutMilliseconds;
 
         public static async Task<UnifiedDeviceTestContext> CreateConnectedUnifiedConnectionClientAsync(bool testAgainstClassicHub, ConnectionClientOptions? options = null, TimeSpan? certificateValidity = null, CancellationToken cancellationToken = default)
         {
