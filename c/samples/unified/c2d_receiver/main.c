@@ -5,8 +5,9 @@
 /* SPDX-License-Identifier: MIT */
 /* unified/c2d_receiver - sample.
  *
- * Receive cloud-to-device messages for ~60 seconds. C2D is an MQTTv3 IoT Hub
- * feature: the client subscribes to devices/<id>/messages/devicebound/#, and
+ * Receive cloud-to-device messages for ~60 seconds once connected. C2D is an
+ * MQTTv3 IoT Hub feature: the client subscribes to
+ * devices/<id>/messages/devicebound/#, and
  * the properties ride in the topic, so the client percent-decodes them before
  * the handler sees anything.
  *
@@ -35,7 +36,7 @@
 
 #include "sample_utils.h"
 
-/** @brief How long the sample listens. */
+/** @brief How long the sample listens once connected. */
 #define SAMPLE_RUN_MS 60000u
 
 typedef struct
@@ -244,8 +245,11 @@ int main(void)
     return sample_pipeline_checks_end(1);
   }
 
-  uint64_t end_ms = sample_now_ms() + SAMPLE_RUN_MS;
-  while (!user_ctx.faulted && !user_ctx.unsupported_hub && sample_now_ms() < end_ms)
+  sample_run_deadline run_deadline;
+  sample_run_deadline_start(&run_deadline, SAMPLE_RUN_MS);
+  while (!user_ctx.faulted && !user_ctx.unsupported_hub
+         && sample_run_deadline_has_time_left(
+             &run_deadline, user_ctx.conn_state == AZ_IOT_CONN_STATE_CONNECTED))
   {
     pump(&state, 100);
   }

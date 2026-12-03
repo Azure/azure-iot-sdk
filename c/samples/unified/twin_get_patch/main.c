@@ -6,7 +6,7 @@
 /* unified/twin_get_patch - sample.
  *
  * Issue a twin GET and a reported-properties PATCH on every connect, for ~60
- * seconds, on whichever hub DPS assigns: MQTTv3 or MQTTv5,
+ * seconds once connected, on whichever hub DPS assigns: MQTTv3 or MQTTv5,
  * including after the device is moved to a hub of the other generation. The
  * MQTTv5-only route is mqttv5/twin_get_patch. Same shape as unified/telemetry:
  * build for an assumed generation before open(), rebuild when DPS assigns the
@@ -41,7 +41,7 @@
 
 #include "sample_utils.h"
 
-/** @brief How long the sample runs. */
+/** @brief How long the sample runs once connected. */
 #define SAMPLE_RUN_MS 60000u
 
 typedef struct
@@ -414,12 +414,15 @@ int main(void)
     return sample_pipeline_checks_end(1);
   }
 
-  uint64_t end_ms = sample_now_ms() + SAMPLE_RUN_MS;
+  sample_run_deadline run_deadline;
+  sample_run_deadline_start(&run_deadline, SAMPLE_RUN_MS);
   int rounds = 0; /* connects already served */
   int round_active = 0;
   int rounds_ok = 0;
   int rounds_failed = 0;
-  while (!user_ctx.faulted && sample_now_ms() < end_ms)
+  while (!user_ctx.faulted
+         && sample_run_deadline_has_time_left(
+             &run_deadline, user_ctx.conn_state == AZ_IOT_CONN_STATE_CONNECTED))
   {
     pump(&state, 100);
 

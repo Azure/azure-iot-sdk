@@ -664,3 +664,29 @@ void sample_sleep_until_tick_end(uint64_t tick_start_ms, uint32_t tick_ms)
     sample_sleep_ms((long)(tick_ms - spent_ms));
   }
 }
+
+void sample_run_deadline_start(sample_run_deadline* deadline, uint32_t run_ms)
+{
+  deadline->end_ms = sample_now_ms() + SAMPLE_CONNECT_TIMEOUT_MS;
+  deadline->run_ms = run_ms;
+  deadline->connected = false;
+}
+
+bool sample_run_deadline_has_time_left(sample_run_deadline* deadline, bool is_connected)
+{
+  uint64_t now_ms = sample_now_ms();
+  if (!deadline->connected && is_connected)
+  {
+    deadline->connected = true;
+    deadline->end_ms = now_ms + deadline->run_ms;
+  }
+  if (now_ms < deadline->end_ms)
+  {
+    return true;
+  }
+  if (!deadline->connected)
+  {
+    printf("Not connected within %u s.\n", SAMPLE_CONNECT_TIMEOUT_MS / 1000u);
+  }
+  return false;
+}
