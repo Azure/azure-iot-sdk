@@ -110,6 +110,8 @@ extern "C"
     uint32_t max_hub_connect_attempts_before_reprovision;
     /** @brief Seconds to wait for CONNECTED; 0 keeps the default. */
     int connect_timeout_s;
+    /** @brief Seconds allowed for DPS provisioning; 0 keeps #E2E_DPS_PROVISIONING_TIMEOUT_S. */
+    int dps_timeout_s;
     /* Copied to the connection options' twin_push (mqttv5 only). */
     bool twin_push_reported;
     /** @brief Called after each pump while waiting for CONNECTED; optional. */
