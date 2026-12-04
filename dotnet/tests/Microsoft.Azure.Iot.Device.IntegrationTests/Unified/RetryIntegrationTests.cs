@@ -16,6 +16,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
     public class RetryIntegrationTests
     {
         [Fact(Timeout = Setup.TestTimeoutMilliseconds)]
+        [Trait("Category", "ReprovisioningAfterHubDeviceDeletion")]
         public async Task TestReprovisioningAfterDeviceDeleted()
         {
             // In this test, the test device should successfully provision to an IoT Hub and successfully connect to that IoT Hub.
@@ -67,6 +68,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
         }
 
         [Fact(Timeout = 2 * Setup.TestTimeoutMilliseconds)]
+        [Trait("Category", "ReprovisioningAfterHubDeviceDeletion")]
         public async Task TestReprovisioningAfterDeviceDeletedUsingCachedAssignment()
         {
             // In this test, the test device provisions to an IoT hub and connects, and the connection context that
@@ -130,6 +132,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
         }
 
         [Fact(Timeout = 2 * Setup.TestTimeoutMilliseconds)]
+        [Trait("Category", "ReprovisioningAfterHubDeviceDeletion")]
         public async Task TestReprovisioningAfterDeviceDeletedAndEnrollmentTemporarilyDeleted()
         {
             // In this test, the test device should successfully provision to an IoT Hub and successfully connect to that IoT Hub.

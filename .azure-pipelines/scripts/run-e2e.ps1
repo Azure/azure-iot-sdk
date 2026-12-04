@@ -26,7 +26,11 @@ try {
             $projects['unit'] = './dotnet/tests/Microsoft.Azure.Iot.Device.UnitTests/Microsoft.Azure.Iot.Device.UnitTests.csproj'
             # Wait for DPS to assign devices promptly before the tests start; see IntegrationTestAssemblyFixture.
             $env:E2E_WARM_UP_DPS = 'true'
-            $testArguments += @('--filter', 'Category!=CertificateManagement&Category!=Longhaul')
+            $filter = 'Category!=CertificateManagement&Category!=Longhaul'
+            # The shared hub is linked to Azure Device Registry, where DPS fails (409000) to register a
+            # device again after its hub identity is deleted. Provisioned (unlinked) environments run them.
+            if ($env:E2E_SHARED_ENVIRONMENT -eq 'true') { $filter += '&Category!=ReprovisioningAfterHubDeviceDeletion' }
+            $testArguments += @('--filter', $filter)
             # Up to a minute for the token, five for the warm-up and its last round must fit before the first test.
             $testArguments += $hangDiagnosticArguments + @('--blame-hang-timeout', '10m')
             $testArguments += @('--collect', 'XPlat Code Coverage', '--', 'xunit.parallelizeAssembly=true', 'xUnit.DiagnosticMessages=true')
