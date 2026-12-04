@@ -412,7 +412,8 @@ overlapping runs stay within Event Hubs' five readers per partition. No SAS: mqt
 X.509 only. The .NET MQTTv5 pipeline (`ci-dotnet-e2e-mqttv5`) runs its pull requests on this hub and
 DPS too, with `-IOTHUB-HOSTNAME`, `-ID-SCOPE`, `-DPS-HOST` and `-DPS-CS` (a DPS service connection
 string with `EnrollmentWrite`): its tests create individual enrollments with random IDs and delete
-them and their devices, and read no telemetry. Triggers: pull requests to
+them and their devices, even when a test fails; a canceled job leaves its current ones in the shared
+hub and DPS. They read no telemetry. Triggers: pull requests to
 `releases/public-preview` (the jobs skip when no C or pipeline input changed; the gate job always
 reports); daily at 14:30 UTC on `releases/public-preview`; manual.
 

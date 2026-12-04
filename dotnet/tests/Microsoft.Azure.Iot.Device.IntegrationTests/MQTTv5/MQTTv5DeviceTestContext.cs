@@ -25,9 +25,14 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
         // Keep the original certificate-bearing enrollment; DPS GET responses contain certificate metadata only.
         public IndividualEnrollment? IndividualEnrollment { get; set; }
 
-        public async ValueTask DisposeAsync()
+        public ValueTask DisposeAsync()
         {
             GC.SuppressFinalize(this);
+            return CleanupAsync(ConnectionClient, DeviceId, IndividualEnrollment);
+        }
+
+        internal static async ValueTask CleanupAsync(ConnectionClient connectionClient, string deviceId, IndividualEnrollment? individualEnrollment)
+        {
             try
             {
                 // Disconnect before deleting the device identity. Deleting it while the connection is still open makes
@@ -36,11 +41,11 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
                 // connection is closed first to make sure there is nothing left for the hub to fault.
                 try
                 {
-                    await ConnectionClient.DisconnectAsync();
+                    await connectionClient.DisconnectAsync();
                 }
                 finally
                 {
-                    ConnectionClient.Dispose();
+                    connectionClient.Dispose();
                 }
             }
             finally
@@ -48,20 +53,21 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
                 try
                 {
                     using var registryManager = Setup.GetMQTTv5IotHubRegistryManager();
-                    await registryManager.RemoveDeviceAsync(DeviceId);
+                    await registryManager.RemoveDeviceAsync(deviceId);
                 }
                 catch (DeviceNotFoundException)
                 {
-                    // Recovery tests may fail while the device identity is deliberately absent.
+                    // Recovery tests may fail while the device identity is deliberately absent, and a device that never
+                    // provisioned has none.
                 }
                 finally
                 {
-                    if (IndividualEnrollment != null)
+                    if (individualEnrollment != null)
                     {
                         using var provisioningServiceClient = Setup.GetDpsHubServiceClient(testAgainstClassicHub: false);
                         try
                         {
-                            await provisioningServiceClient.DeleteIndividualEnrollmentAsync(IndividualEnrollment.RegistrationId);
+                            await provisioningServiceClient.DeleteIndividualEnrollmentAsync(individualEnrollment.RegistrationId);
                         }
                         catch (ProvisioningServiceClientHttpException exception) when (exception.StatusCode == HttpStatusCode.NotFound)
                         {
