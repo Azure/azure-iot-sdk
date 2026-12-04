@@ -37,11 +37,11 @@ try {
         }
         'csr' {
             $index = $env:DEVICE_INDEX
-            # The shared environment writes only this job's bootstrap identity, suffixed with its index.
+            # Each job uses its own bootstrap identity, suffixed with its index. Provisioned configurations
+            # also alias identity 0 unsuffixed; the jobs must not share it, as each deletes its hub device.
             foreach ($name in @('IOT_DPS_GROUP_X509_REGISTRATION_ID', 'IOT_DPS_GROUP_X509_CERTIFICATE', 'IOT_DPS_GROUP_X509_KEY')) {
-                if (-not [Environment]::GetEnvironmentVariable($name)) {
-                    [Environment]::SetEnvironmentVariable($name, [Environment]::GetEnvironmentVariable("${name}_$index"))
-                }
+                $indexedValue = [Environment]::GetEnvironmentVariable("${name}_$index")
+                if ($indexedValue) { [Environment]::SetEnvironmentVariable($name, $indexedValue) }
             }
             $registration = [Environment]::GetEnvironmentVariable("IOT_DPS_INDIVIDUAL_REGISTRATION_ID_$index")
             $certificate = [Environment]::GetEnvironmentVariable("IOT_DPS_INDIVIDUAL_X509_CERTIFICATE_$index")
