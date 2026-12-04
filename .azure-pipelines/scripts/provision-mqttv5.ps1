@@ -97,6 +97,8 @@ if ($exists) { throw "Resource group $resourceGroup already exists; queue a new 
         identity = @{ type = 'SystemAssigned' }
         properties = @{
             connectionProfile = 'MqttV5'
+            # No shared access keys: the tests call the hub with Microsoft Entra tokens.
+            disableLocalAuth = $true
             routing = @{ routes = @(@{
                         name = 'device-messages-to-events'; source = 'DeviceMessages'; condition = 'true'
                         endpointNames = @('events'); isEnabled = $true
@@ -123,6 +125,10 @@ if ($group.Count -ne 1 -or
     (Compare-Object @($group[0].topicTemplates) @('e2e/{deviceId}/#', 'e2e/shared/#'))) {
     throw 'Hub does not report the required custom-topic templates after ADR linking.'
 }
+if ($hub.properties.disableLocalAuth -ne $true) {
+    throw "Hub $hubName does not report local authentication disabled after ADR linking."
+}
+Write-Host "Hub $hubName has local authentication disabled."
 $dpsKeys = Invoke-Arm post "$arm$scope/providers/Microsoft.Devices/provisioningServices/$dpsName/listkeys?api-version=$dpsApi" -Sensitive
 $dpsKey = ($dpsKeys.value | Where-Object keyName -EQ 'provisioningserviceowner').primaryKey
 if (-not $dpsKey -or -not $hub.properties.serviceHostName -or
