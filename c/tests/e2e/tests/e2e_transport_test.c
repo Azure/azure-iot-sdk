@@ -270,9 +270,14 @@ static void an_unreachable_proxy_does_not_fall_back_to_a_direct_connection(void*
   set_env("AZ_IOT_PROXY_USERNAME", NULL);
   set_env("AZ_IOT_PROXY_PASSWORD", NULL);
 
+  /* The client retries DPS through the proxy until the DPS budget runs out; 180 s
+   * keeps this test's run time independent of the default budget. */
+  e2e_device_connect_options opts;
+  memset(&opts, 0, sizeof(opts));
+  opts.dps_timeout_s = 180;
   e2e_device dev;
   memset(&dev, 0, sizeof(dev));
-  int rc = e2e_device_connect(&dev);
+  int rc = e2e_device_connect_with(&dev, &opts);
   e2e_device_disconnect(&dev);
 
   set_env("AZ_IOT_PROXY_HOST", host_copy[0] != '\0' ? host_copy : NULL);

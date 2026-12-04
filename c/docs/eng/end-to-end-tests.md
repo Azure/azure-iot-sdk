@@ -737,10 +737,11 @@ Schannel), on every pull request and main run of its workflow.
   blocking. Each failed attempt is logged with its phase, bytes sent and
   received, and the transport's error.
 - **DPS provisioning has its own time budget.** DPS assignment intermittently
-  takes from tens of seconds to over 90 s. Connect waits charge time to DPS
-  while the client's DPS scope is active, with a budget of 180 s
-  (`tests/e2e_connect_clock.h`), and to the hub otherwise, with the suite's
-  connect timeout. Each connect logs both times.
+  takes from tens of seconds to over 180 s. Connect waits charge time to DPS
+  while the client's DPS scope is active, with a budget of 300 s
+  (`tests/e2e_connect_clock.h`; `e2e_device_connect_options.dps_timeout_s`
+  overrides it), and to the hub otherwise, with the suite's connect timeout.
+  Each connect logs both times.
 
 ---
 
