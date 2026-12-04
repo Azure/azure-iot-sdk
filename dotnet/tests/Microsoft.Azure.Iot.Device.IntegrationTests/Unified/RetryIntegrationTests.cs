@@ -18,6 +18,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
         [Theory(Timeout = Setup.TestTimeoutMilliseconds)]
         [InlineData(true)]
         [InlineData(false, Traits = new[] { Setup.HubTrait, Setup.MQTTv5HubTraitValue })]
+        [Trait("Category", "ReprovisioningAfterHubDeviceDeletion")]
         public async Task TestReprovisioningAfterDeviceDeleted(bool testAgainstClassicHub)
         {
             if (!testAgainstClassicHub)
@@ -78,6 +79,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
         [Theory(Timeout = 2 * Setup.TestTimeoutMilliseconds)]
         [InlineData(true)]
         [InlineData(false, Traits = new[] { Setup.HubTrait, Setup.MQTTv5HubTraitValue })]
+        [Trait("Category", "ReprovisioningAfterHubDeviceDeletion")]
         public async Task TestReprovisioningAfterDeviceDeletedUsingCachedAssignment(bool testAgainstClassicHub)
         {
             if (!testAgainstClassicHub)
@@ -150,6 +152,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
         [Theory(Timeout = 2 * Setup.TestTimeoutMilliseconds)]
         [InlineData(true)]
         [InlineData(false, Traits = new[] { Setup.HubTrait, Setup.MQTTv5HubTraitValue })]
+        [Trait("Category", "ReprovisioningAfterHubDeviceDeletion")]
         public async Task TestReprovisioningAfterDeviceDeletedAndEnrollmentTemporarilyDeleted(bool testAgainstClassicHub)
         {
             if (!testAgainstClassicHub)

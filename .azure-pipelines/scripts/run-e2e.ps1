@@ -26,13 +26,23 @@ try {
             $projects['unit'] = './dotnet/tests/Microsoft.Azure.Iot.Device.UnitTests/Microsoft.Azure.Iot.Device.UnitTests.csproj'
             # Wait for DPS to assign devices promptly before the tests start; see IntegrationTestAssemblyFixture.
             $env:E2E_WARM_UP_DPS = 'true'
-            $testArguments += @('--filter', 'Category!=CertificateManagement&Category!=Longhaul&Hub!=MQTTv5')
+            $filter = 'Category!=CertificateManagement&Category!=Longhaul&Hub!=MQTTv5'
+            # The shared hub is linked to Azure Device Registry, where DPS fails (409000) to register a
+            # device again after its hub identity is deleted. Provisioned (unlinked) environments run them.
+            if ($env:E2E_SHARED_ENVIRONMENT -eq 'true') { $filter += '&Category!=ReprovisioningAfterHubDeviceDeletion' }
+            $testArguments += @('--filter', $filter)
             # Up to a minute for the token, five for the warm-up and its last round must fit before the first test.
             $testArguments += $hangDiagnosticArguments + @('--blame-hang-timeout', '10m')
             $testArguments += @('--collect', 'XPlat Code Coverage', '--', 'xunit.parallelizeAssembly=true', 'xUnit.DiagnosticMessages=true')
         }
         'csr' {
             $index = $env:DEVICE_INDEX
+            # Each job uses its own bootstrap identity, suffixed with its index. Provisioned configurations
+            # also alias identity 0 unsuffixed; the jobs must not share it, as each deletes its hub device.
+            foreach ($name in @('IOT_DPS_GROUP_X509_REGISTRATION_ID', 'IOT_DPS_GROUP_X509_CERTIFICATE', 'IOT_DPS_GROUP_X509_KEY')) {
+                $indexedValue = [Environment]::GetEnvironmentVariable("${name}_$index")
+                if ($indexedValue) { [Environment]::SetEnvironmentVariable($name, $indexedValue) }
+            }
             $registration = [Environment]::GetEnvironmentVariable("IOT_DPS_INDIVIDUAL_REGISTRATION_ID_$index")
             $certificate = [Environment]::GetEnvironmentVariable("IOT_DPS_INDIVIDUAL_X509_CERTIFICATE_$index")
             $privateKey = [Environment]::GetEnvironmentVariable("IOT_DPS_INDIVIDUAL_X509_KEY_$index")
@@ -45,28 +55,31 @@ try {
                     'IOT_DPS_GROUP_X509_KEY', 'IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY')) {
                 if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Missing $name in test configuration." }
             }
-            $certificateDirectory = Join-Path $env:AGENT_TEMPDIRECTORY ([Guid]::NewGuid().ToString('N'))
-            New-Item -ItemType Directory $certificateDirectory | Out-Null
-            $env:AZ_IOT_DPS_REGISTRATION_ID = $registration
-            $env:AZ_IOT_CLIENT_CERT = Join-Path $certificateDirectory 'device-cert.pem'
-            $env:AZ_IOT_CLIENT_KEY = Join-Path $certificateDirectory 'device-key.pem'
-            $env:AZ_IOT_TRUSTED_CA = Join-Path $certificateDirectory 'trusted-ca.pem'
-            [IO.File]::WriteAllBytes($env:AZ_IOT_CLIENT_CERT, [Convert]::FromBase64String($certificate))
-            [IO.File]::WriteAllBytes($env:AZ_IOT_CLIENT_KEY, [Convert]::FromBase64String($privateKey))
-            if ($IsLinux) {
-                Copy-Item '/etc/ssl/certs/ca-certificates.crt' $env:AZ_IOT_TRUSTED_CA
-            }
-            else {
-                $bundle = [Text.StringBuilder]::new()
-                foreach ($location in @('LocalMachine', 'CurrentUser')) {
-                    $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', $location)
-                    try {
-                        $store.Open('ReadOnly')
-                        foreach ($cert in $store.Certificates) { [void]$bundle.AppendLine($cert.ExportCertificatePem()) }
-                    }
-                    finally { $store.Close() }
+            # The provisioned environment's individual enrollment; the shared one has none.
+            if ($registration -and $certificate -and $privateKey) {
+                $certificateDirectory = Join-Path $env:AGENT_TEMPDIRECTORY ([Guid]::NewGuid().ToString('N'))
+                New-Item -ItemType Directory $certificateDirectory | Out-Null
+                $env:AZ_IOT_DPS_REGISTRATION_ID = $registration
+                $env:AZ_IOT_CLIENT_CERT = Join-Path $certificateDirectory 'device-cert.pem'
+                $env:AZ_IOT_CLIENT_KEY = Join-Path $certificateDirectory 'device-key.pem'
+                $env:AZ_IOT_TRUSTED_CA = Join-Path $certificateDirectory 'trusted-ca.pem'
+                [IO.File]::WriteAllBytes($env:AZ_IOT_CLIENT_CERT, [Convert]::FromBase64String($certificate))
+                [IO.File]::WriteAllBytes($env:AZ_IOT_CLIENT_KEY, [Convert]::FromBase64String($privateKey))
+                if ($IsLinux) {
+                    Copy-Item '/etc/ssl/certs/ca-certificates.crt' $env:AZ_IOT_TRUSTED_CA
                 }
-                [IO.File]::WriteAllText($env:AZ_IOT_TRUSTED_CA, $bundle.ToString())
+                else {
+                    $bundle = [Text.StringBuilder]::new()
+                    foreach ($location in @('LocalMachine', 'CurrentUser')) {
+                        $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', $location)
+                        try {
+                            $store.Open('ReadOnly')
+                            foreach ($cert in $store.Certificates) { [void]$bundle.AppendLine($cert.ExportCertificatePem()) }
+                        }
+                        finally { $store.Close() }
+                    }
+                    [IO.File]::WriteAllText($env:AZ_IOT_TRUSTED_CA, $bundle.ToString())
+                }
             }
             $testArguments += @('--filter', 'Category=CertificateManagement&Hub!=MQTTv5')
             $testArguments += $hangDiagnosticArguments + @('--blame-hang-timeout', '5m')

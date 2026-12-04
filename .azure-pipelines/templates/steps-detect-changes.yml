@@ -17,7 +17,8 @@ parameters:
   - name: sourceRoot
     type: string
     default: dotnet
-  # The pipeline's entry point, templates and scripts, relative to .azure-pipelines/.
+  # The pipeline's entry point, templates and scripts, relative to .azure-pipelines/ (a script
+  # elsewhere as ../<path>).
   - name: pipelineFiles
     type: object
 
@@ -27,8 +28,9 @@ steps:
     persistCredentials: false
   - pwsh: |
       $ErrorActionPreference = 'Stop'
+      # Relative to the repository root; an entry may leave .azure-pipelines/ (../c/eng/...).
       $pipelineFiles = @("$env:PIPELINE_FILES".Split(',') + 'templates/steps-detect-changes.yml' |
-        ForEach-Object { ".azure-pipelines/$_" })
+        ForEach-Object { [IO.Path]::GetRelativePath($PWD.Path, [IO.Path]::GetFullPath(".azure-pipelines/$_", $PWD.Path)).Replace('\', '/') })
       $missing = @($pipelineFiles | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
       if ($missing.Count -gt 0) { throw "pipelineFiles lists missing files: $($missing -join ', ')." }
       $relevant = $true

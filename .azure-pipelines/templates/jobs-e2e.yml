@@ -21,6 +21,15 @@ parameters:
   - name: maxMemoryGrowthMb
     type: number
     default: 64
+  # The standard and csr suites: skip setup and teardown, and run on the shared, long-lived mqttv3
+  # environment (csr: its CSR environment) whose E2E-SHARED-* (E2E-CSR-SHARED-*) secrets Key Vault
+  # sharedKeyVault holds (scripts/get-c-e2e-access.ps1).
+  - name: sharedEnvironment
+    type: boolean
+    default: false
+  - name: sharedKeyVault
+    type: string
+    default: ''
 
 jobs:
   - ${{ if ne(parameters.suite, 'longhaul') }}:
@@ -44,62 +53,72 @@ jobs:
                 - templates/jobs-e2e.yml
                 - templates/jobs-e2e-gate.yml
                 - templates/jobs-e2e-teardown.yml
+                - templates/steps-c-e2e-access.yml
                 - templates/steps-dotnet.yml
                 - templates/steps-e2e-framework.yml
                 - templates/variables-e2e-resource-group.yml
+                - scripts/get-c-e2e-access.ps1
                 - scripts/import-test-config.ps1
                 - scripts/protect-test-config.ps1
                 - scripts/provision.ps1
                 - scripts/run-e2e.ps1
+                - ../c/eng/e2e-shared-device.ps1
 
-  - job: setup
-    displayName: Provision test resources
-    ${{ if ne(parameters.suite, 'longhaul') }}:
-      dependsOn: changes
-      condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
-    timeoutInMinutes: 30
-    pool:
-      vmImage: ubuntu-24.04
-    variables:
-      - template: variables-e2e-resource-group.yml
-        parameters:
-          suite: ${{ parameters.suite }}
-    steps:
-      - checkout: self
-        persistCredentials: false
-      - template: steps-e2e-framework.yml
-        parameters:
-          revision: e68158f72174c66491b7966479116638b186874d
-      - task: AzureCLI@2
-        name: configure
-        displayName: Provision and encrypt test configuration
-        inputs:
-          azureSubscription: ${{ parameters.azureServiceConnection }}
-          scriptType: pscore
-          scriptLocation: scriptPath
-          scriptPath: .azure-pipelines/scripts/provision.ps1
-          visibleAzLogin: false
-          keepAzSessionActive: true
-        env:
-          E2E_SUITE: ${{ parameters.suite }}
-          E2E_LOCATION: ${{ parameters.azureLocation }}
-          E2E_RESOURCE_GROUP: $(e2eResourceGroup)
-          E2E_FRAMEWORK_ROOT: $(Agent.TempDirectory)/iot-sdks-e2e-fx
-          E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/test-config
-          LONGHAUL_DURATION_MINUTES: ${{ parameters.durationMinutes }}
-          LONGHAUL_MIN_SUCCESS_PERCENT: ${{ parameters.minSuccessPercent }}
-          LONGHAUL_MAX_MANAGED_MEMORY_GROWTH_MB: ${{ parameters.maxMemoryGrowthMb }}
-      - task: PublishPipelineArtifact@1
-        displayName: Publish encrypted test configuration
-        inputs:
-          targetPath: $(Agent.TempDirectory)/test-config/test-config.encrypted
-          artifact: e2e-test-config
+  - ${{ if not(parameters.sharedEnvironment) }}:
+      - job: setup
+        displayName: Provision test resources
+        ${{ if ne(parameters.suite, 'longhaul') }}:
+          dependsOn: changes
+          condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
+        timeoutInMinutes: 30
+        pool:
+          vmImage: ubuntu-24.04
+        variables:
+          - template: variables-e2e-resource-group.yml
+            parameters:
+              suite: ${{ parameters.suite }}
+        steps:
+          - checkout: self
+            persistCredentials: false
+          - template: steps-e2e-framework.yml
+            parameters:
+              revision: e68158f72174c66491b7966479116638b186874d
+          - task: AzureCLI@2
+            name: configure
+            displayName: Provision and encrypt test configuration
+            inputs:
+              azureSubscription: ${{ parameters.azureServiceConnection }}
+              scriptType: pscore
+              scriptLocation: scriptPath
+              scriptPath: .azure-pipelines/scripts/provision.ps1
+              visibleAzLogin: false
+              keepAzSessionActive: true
+            env:
+              E2E_SUITE: ${{ parameters.suite }}
+              E2E_LOCATION: ${{ parameters.azureLocation }}
+              E2E_RESOURCE_GROUP: $(e2eResourceGroup)
+              E2E_FRAMEWORK_ROOT: $(Agent.TempDirectory)/iot-sdks-e2e-fx
+              E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/test-config
+              LONGHAUL_DURATION_MINUTES: ${{ parameters.durationMinutes }}
+              LONGHAUL_MIN_SUCCESS_PERCENT: ${{ parameters.minSuccessPercent }}
+              LONGHAUL_MAX_MANAGED_MEMORY_GROWTH_MB: ${{ parameters.maxMemoryGrowthMb }}
+          - task: PublishPipelineArtifact@1
+            displayName: Publish encrypted test configuration
+            inputs:
+              targetPath: $(Agent.TempDirectory)/test-config/test-config.encrypted
+              artifact: e2e-test-config
 
   - job: test
     displayName: Run ${{ parameters.suite }} tests
-    dependsOn: setup
+    ${{ if parameters.sharedEnvironment }}:
+      dependsOn: changes
+      condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
+    # Not else: this mapping has one already.
+    ${{ if not(parameters.sharedEnvironment) }}:
+      dependsOn: setup
     variables:
-      configKey: $[ dependencies.setup.outputs['configure.configKey'] ]
+      ${{ if not(parameters.sharedEnvironment) }}:
+        configKey: $[ dependencies.setup.outputs['configure.configKey'] ]
       DOTNET_NOLOGO: '1'
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
     ${{ if eq(parameters.suite, 'longhaul') }}:
@@ -125,12 +144,29 @@ jobs:
       - pwsh: dotnet build Project.slnx
         displayName: Build tests
         workingDirectory: dotnet
-      - task: DownloadPipelineArtifact@2
-        displayName: Download encrypted test configuration
-        inputs:
-          buildType: current
-          artifactName: e2e-test-config
-          targetPath: $(Agent.TempDirectory)/test-config
+      - ${{ if parameters.sharedEnvironment }}:
+          # Writes the shared hub's host name, DPS ID scope and DPS connection string (standard: and a
+          # device certificate these tests do not use; csr: and the job's bootstrap identity
+          # IOT_DPS_GROUP_X509_*_<deviceIndex>) to set_test_env_vars.ps1, which run-e2e.ps1 imports.
+          - template: steps-c-e2e-access.yml
+            parameters:
+              azureServiceConnection: ${{ parameters.azureServiceConnection }}
+              sharedKeyVault: ${{ parameters.sharedKeyVault }}
+              ${{ if eq(parameters.suite, 'csr') }}:
+                csr: true
+                dotnet: true
+                deviceIndexOs: '0'
+                deviceIndexGroup: $(deviceIndex)
+              ${{ else }}:
+                deviceIndexOs: $(deviceIndex)
+                deviceIndexGroup: '0'
+      - ${{ else }}:
+          - task: DownloadPipelineArtifact@2
+            displayName: Download encrypted test configuration
+            inputs:
+              buildType: current
+              artifactName: e2e-test-config
+              targetPath: $(Agent.TempDirectory)/test-config
       # The TPM tests run against the TSS.MSR TPM simulator that the azure-iot-sdk-csharp repo
       # publishes. It only runs on Windows; elsewhere those tests skip themselves.
       - ${{ if ne(parameters.suite, 'longhaul') }}:
@@ -164,7 +200,10 @@ jobs:
           visibleAzLogin: false
           keepAzSessionActive: true
         env:
-          CONFIG_KEY: $(configKey)
+          ${{ if not(parameters.sharedEnvironment) }}:
+            CONFIG_KEY: $(configKey)
+          ${{ if parameters.sharedEnvironment }}:
+            E2E_SHARED_ENVIRONMENT: 'true'
           E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/test-config
           E2E_SUITE: ${{ parameters.suite }}
           ${{ if ne(parameters.suite, 'longhaul') }}:
@@ -221,14 +260,20 @@ jobs:
           targetPath: $(Common.TestResultsDirectory)
           artifact: test-report-$(Agent.OS)
 
-  - template: jobs-e2e-teardown.yml
-    parameters:
-      azureServiceConnection: ${{ parameters.azureServiceConnection }}
-      suite: ${{ parameters.suite }}
-      dependsOn: [setup, test]
-
-  - ${{ if ne(parameters.suite, 'longhaul') }}:
+  - ${{ if parameters.sharedEnvironment }}:
       - template: jobs-e2e-gate.yml
         parameters:
           displayName: ${{ parameters.suite }} gate
-          jobs: [setup, test]
+          jobs: [test]
+          teardownJobs: []
+  - ${{ else }}:
+      - template: jobs-e2e-teardown.yml
+        parameters:
+          azureServiceConnection: ${{ parameters.azureServiceConnection }}
+          suite: ${{ parameters.suite }}
+          dependsOn: [setup, test]
+      - ${{ if ne(parameters.suite, 'longhaul') }}:
+          - template: jobs-e2e-gate.yml
+            parameters:
+              displayName: ${{ parameters.suite }} gate
+              jobs: [setup, test]
