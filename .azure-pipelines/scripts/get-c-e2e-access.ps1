@@ -12,12 +12,14 @@
 # E2E_CONFIG_DIRECTORY/set_test_env_vars.ps1, with a new device at index
 # E2E_DEVICE_INDEX_OS * 4 + E2E_DEVICE_INDEX_GROUP or, for a samples job, at index E2E_SAMPLES_SLOT
 # with consumer group samples-<slot>. The CSR samples take both: a CSR bootstrap device, and the
-# hub and Event Hub secrets of E2E-SHARED-*, the hub the shared CSR groups assign to. The
-# configuration holds keys: import-test-config.ps1 reads and deletes it.
+# hub and Event Hub secrets of E2E-SHARED-*, the hub the shared CSR groups assign to. With E2E_CSR,
+# E2E_DOTNET (the .NET CSR suite) takes that hub too. The configuration holds keys:
+# import-test-config.ps1 reads and deletes it.
 
 $ErrorActionPreference = 'Stop'
 $csr = $env:E2E_CSR -eq 'true'
 $samples = [bool]$env:E2E_SAMPLES_SLOT
+$dotnet = $env:E2E_DOTNET -eq 'true'
 
 if (-not $csr -or $samples) {
     foreach ($resource in @{ hubAccessToken = 'https://iothubs.azure.net'; eventHubsAccessToken = 'https://eventhubs.azure.net' }.GetEnumerator()) {
@@ -38,7 +40,7 @@ foreach ($name in $required) {
 $hubNames = @('IOTHUB_HOSTNAME', 'EVENTHUB_KEYLESS_CS', 'EVENTHUB_PARTITION_COUNT') | ForEach-Object { "E2E_SHARED_$_" }
 $names = if ($csr) {
     @('GROUP_CA', 'ID_SCOPE', 'DPS_HOST', 'SAS_GROUP_KEY') | ForEach-Object { "E2E_CSR_SHARED_$_" }
-    if ($samples) { $hubNames }
+    if ($samples -or $dotnet) { $hubNames }
 } else {
     $hubNames + (@('GROUP_CA', 'ID_SCOPE', 'SAS_GROUP_KEY', 'DPS_CS') | ForEach-Object { "E2E_SHARED_$_" })
 }
@@ -64,7 +66,7 @@ if ($samples) {
 }
 $index = [int]$env:E2E_DEVICE_INDEX_OS * 4 + [int]$env:E2E_DEVICE_INDEX_GROUP
 if ($csr) {
-    & (Join-Path $PSScriptRoot '../../c/eng/e2e-shared-device.ps1') -Csr `
+    & (Join-Path $PSScriptRoot '../../c/eng/e2e-shared-device.ps1') -Csr -EntraAuthentication:$dotnet `
         -RegistrationId "ci-ado-csr-$($env:E2E_RUN_ID)-$index" -DeviceIndex $index -OutFile $outFile
     return
 }

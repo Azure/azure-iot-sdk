@@ -115,7 +115,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             // provisioning and reconnects to whichever hub it is assigned.
             using ConnectionClient reconnectingClient = new(options, cachedConnectionContext);
             await reconnectingClient.ProvisionAndConnectAsync(
-                new ProvisioningSettings(Setup.DpsIdScope),
+                Setup.CreateProvisioningSettings(),
                 device.AuthenticationProvider,
                 cancellationToken: cancellationToken);
 

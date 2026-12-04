@@ -28,7 +28,24 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
 
         public static string DpsIdScope => GetRequiredEnvironmentVariable("IOT_DPS_ID_SCOPE");
 
+        // Optional; a DPS instance may not be reachable through the public global endpoint.
+        public static string? DpsGlobalEndpoint => Environment.GetEnvironmentVariable("IOT_DPS_GLOBAL_ENDPOINT");
+
         public const string TestCertificatesPassword = "some fake password";
+
+        /// <summary>
+        /// Creates provisioning settings for the DPS instance, using IOT_DPS_GLOBAL_ENDPOINT when set.
+        /// </summary>
+        public static ProvisioningSettings CreateProvisioningSettings()
+        {
+            ProvisioningSettings provisioningSettings = new(DpsIdScope);
+            if (!string.IsNullOrWhiteSpace(DpsGlobalEndpoint))
+            {
+                provisioningSettings.GlobalEndpointAddress = DpsGlobalEndpoint;
+            }
+
+            return provisioningSettings;
+        }
 
         private static string GetRequiredEnvironmentVariable(string name)
         {
@@ -162,7 +179,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
             X509AuthenticationProvider x509AuthenticationProvider = new(pfx, null);
 
             ConnectionClient connectionClient = new(options);
-            ProvisioningSettings provisioningSettings = new(DpsIdScope);
+            ProvisioningSettings provisioningSettings = CreateProvisioningSettings();
 
             try
             {
@@ -221,10 +238,8 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
             var (csrBase64, privateKey) = CertificateUtilities.GenerateCsrAndPrivateKey(registrationId, CertificateUtilities.CsrAlgorithm.RSA);
 
             ConnectionClient connectionClient = new(options);
-            ProvisioningSettings provisioningSettings = new(DpsIdScope)
-            {
-                CertificateSigningRequest = new(privateKey, csrBase64)
-            };
+            ProvisioningSettings provisioningSettings = CreateProvisioningSettings();
+            provisioningSettings.CertificateSigningRequest = new(privateKey, csrBase64);
 
             ConnectionContext connectionContext = await RetryAroundAuthorizationAsync<ConnectionContext>(
                 async () => await connectionClient.ProvisionAndConnectAsync(provisioningSettings, x509AuthenticationProvider, cancellationToken: cancellationToken),
@@ -292,12 +307,10 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
                 : new(registrationId, DpsIdScope, symmetricKey, null, issuedCertificatePrivateKey);
 
             ConnectionClient connectionClient = new(options);
-            ProvisioningSettings provisioningSettings = new(DpsIdScope)
-            {
-                CertificateSigningRequest = issuedCertificatePrivateKey == null
-                    ? null
-                    : new(issuedCertificatePrivateKey, CertificateUtilities.GenerateCsrWithPrivateKey(registrationId, issuedCertificatePrivateKey)),
-            };
+            ProvisioningSettings provisioningSettings = CreateProvisioningSettings();
+            provisioningSettings.CertificateSigningRequest = issuedCertificatePrivateKey == null
+                ? null
+                : new(issuedCertificatePrivateKey, CertificateUtilities.GenerateCsrWithPrivateKey(registrationId, issuedCertificatePrivateKey));
 
             try
             {

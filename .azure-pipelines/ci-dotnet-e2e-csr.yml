@@ -8,7 +8,8 @@ trigger:
     include: [dotnet/**, common/**, .azure-pipelines/**, .github/workflows/ci-dotnet-e2e-csr.yml]
     exclude: [dotnet/**/*.md, common/**/*.md]
 # No PR path filter: this pipeline is a required check, so it reports on every
-# PR and skips the tests itself when nothing relevant changed.
+# PR and skips the tests itself when nothing relevant changed. PR runs test on the shared,
+# long-lived CSR environment; main, scheduled and manual runs provision their own (parameter environment).
 pr:
   autoCancel: true
   branches:
@@ -24,9 +25,19 @@ parameters:
   - name: azureServiceConnection
     type: string
     default: aziotclb service connection
+  # Region of the environments this pipeline provisions; the shared environment's is fixed.
   - name: azureLocation
     type: string
     default: centraluseuap
+  # auto: the shared environment for pull requests, a provisioned one otherwise.
+  - name: environment
+    type: string
+    default: auto
+    values: [auto, shared, provisioned]
+  # Holds the shared environment's E2E-SHARED-* and E2E-CSR-SHARED-* secrets.
+  - name: sharedKeyVault
+    type: string
+    default: kv-aziotclb
 
 jobs:
   - template: templates/jobs-e2e.yml
@@ -34,3 +45,5 @@ jobs:
       azureServiceConnection: ${{ parameters.azureServiceConnection }}
       azureLocation: ${{ parameters.azureLocation }}
       suite: csr
+      sharedEnvironment: ${{ or(eq(parameters.environment, 'shared'), and(eq(parameters.environment, 'auto'), eq(variables['Build.Reason'], 'PullRequest'))) }}
+      sharedKeyVault: ${{ parameters.sharedKeyVault }}

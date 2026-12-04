@@ -18,6 +18,10 @@ parameters:
   - name: csr
     type: boolean
     default: false
+  # With csr, the .NET CSR suite (scripts/get-c-e2e-access.ps1 E2E_DOTNET).
+  - name: dotnet
+    type: boolean
+    default: false
   # The device index is deviceIndexOs * 4 + deviceIndexGroup.
   - name: deviceIndexOs
     type: string
@@ -47,6 +51,8 @@ steps:
     env:
       ${{ if parameters.csr }}:
         E2E_CSR: 'true'
+        ${{ if parameters.dotnet }}:
+          E2E_DOTNET: 'true'
       ${{ if parameters.sharedKeyVault }}:
         E2E_SHARED_KEY_VAULT: ${{ parameters.sharedKeyVault }}
         ${{ if parameters.samplesSlot }}:

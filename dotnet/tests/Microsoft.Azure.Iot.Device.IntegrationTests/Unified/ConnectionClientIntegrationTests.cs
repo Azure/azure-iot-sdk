@@ -139,7 +139,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             {
                 ConnectionContext connectionContext = await Setup.RetryAroundAuthorizationAsync(
                     async () => await connectionClient.ProvisionAndConnectAsync(
-                        new ProvisioningSettings(Setup.DpsIdScope),
+                        Setup.CreateProvisioningSettings(),
                         authentication,
                         cancellationToken: TestContext.Current.CancellationToken),
                     TestContext.Current.CancellationToken);
