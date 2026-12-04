@@ -237,6 +237,10 @@ int e2e_device_connect_with(e2e_device* dev, const e2e_device_connect_options* o
                                                                     : E2E_DEVICE_CONNECT_TIMEOUT_S;
   e2e_connect_clock clock;
   e2e_connect_clock_start(&clock);
+  if (opts != NULL && opts->dps_timeout_s > 0)
+  {
+    clock.dps_budget_s = opts->dps_timeout_s;
+  }
   while (dev->conn_state != AZ_IOT_CONN_STATE_CONNECTED
          && e2e_connect_clock_running(&clock, &dev->conn, timeout_s))
   {
