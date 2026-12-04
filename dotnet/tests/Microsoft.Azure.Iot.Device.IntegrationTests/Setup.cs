@@ -41,7 +41,9 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
 
         public static string MQTTv5DpsIdScope => GetRequiredEnvironmentVariable("IOT_DPS_ID_SCOPE_MQTTV5");
 
-        // Optional; the MQTTv5 DPS instance may not be reachable through the public global endpoint.
+        // Optional; a DPS instance may not be reachable through the public global endpoint.
+        public static string? DpsGlobalEndpoint => Environment.GetEnvironmentVariable("IOT_DPS_GLOBAL_ENDPOINT");
+
         public static string? MQTTv5DpsGlobalEndpoint => Environment.GetEnvironmentVariable("IOT_DPS_GLOBAL_ENDPOINT_MQTTV5");
 
         public const string TestCertificatesPassword = "some fake password";
@@ -140,9 +142,10 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
         public static ProvisioningSettings CreateProvisioningSettings(bool testAgainstClassicHub)
         {
             ProvisioningSettings provisioningSettings = new(GetDpsIdScope(testAgainstClassicHub));
-            if (!testAgainstClassicHub && !string.IsNullOrWhiteSpace(MQTTv5DpsGlobalEndpoint))
+            string? globalEndpoint = testAgainstClassicHub ? DpsGlobalEndpoint : MQTTv5DpsGlobalEndpoint;
+            if (!string.IsNullOrWhiteSpace(globalEndpoint))
             {
-                provisioningSettings.GlobalEndpointAddress = MQTTv5DpsGlobalEndpoint;
+                provisioningSettings.GlobalEndpointAddress = globalEndpoint;
             }
 
             return provisioningSettings;
