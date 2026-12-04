@@ -3,7 +3,23 @@
 
 #Requires -Version 7.0
 $ErrorActionPreference = 'Stop'
-& (Join-Path $PSScriptRoot 'import-test-config.ps1')
+if ($env:E2E_SHARED_KEY_VAULT) {
+    # The shared MQTTv5 environment of ci-c-e2e-mqttv5; this AzureCLI@2 task's sign-in reads it.
+    foreach ($entry in @{ IOTHUB_HOSTNAME_MQTTV5 = 'IOTHUB-HOSTNAME'; IOT_DPS_CONNECTION_STRING_MQTTV5 = 'DPS-CS'
+            IOT_DPS_ID_SCOPE_MQTTV5 = 'ID-SCOPE'; IOT_DPS_GLOBAL_ENDPOINT_MQTTV5 = 'DPS-HOST' }.GetEnumerator()) {
+        $secret = "E2E-MQTTV5-SHARED-$($entry.Value)"
+        $value = az keyvault secret show --vault-name $env:E2E_SHARED_KEY_VAULT --name $secret --query value -o tsv --only-show-errors
+        if ($LASTEXITCODE -ne 0 -or -not $value) { throw "Could not read $secret from $($env:E2E_SHARED_KEY_VAULT)." }
+        if ($entry.Value -eq 'DPS-CS') {
+            Write-Host "##vso[task.setsecret]$value"
+            if ($value -match 'SharedAccessKey=([^;]+)') { Write-Host "##vso[task.setsecret]$($Matches[1])" }
+        }
+        [Environment]::SetEnvironmentVariable($entry.Key, $value)
+    }
+}
+else {
+    & (Join-Path $PSScriptRoot 'import-test-config.ps1')
+}
 foreach ($name in @('IOTHUB_HOSTNAME_MQTTV5', 'IOT_DPS_CONNECTION_STRING_MQTTV5',
     'IOT_DPS_ID_SCOPE_MQTTV5', 'IOT_DPS_GLOBAL_ENDPOINT_MQTTV5')) {
     if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
