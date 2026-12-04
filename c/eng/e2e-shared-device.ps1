@@ -44,6 +44,8 @@ identity instead, from:
   E2E_CSR_SHARED_DPS_HOST    DPS device endpoint (optional)
   E2E_CSR_SHARED_SAS_GROUP_KEY  primary key of the DPS symmetric-key enrollment group, linked to
                              the certificate policy
+With -EntraAuthentication too (the CSR samples), it adds the hub and Event Hub variables of
+-EntraAuthentication, read as E2E_SHARED_*: the shared CSR groups assign their devices to that hub.
 
 -DeviceOnly (Azure Pipelines ci-c-e2e-adu) writes only the device's DPS identity (ID scope, DPS
 host, registration ID, certificate and key), for suites that call no service API: it reads only
@@ -63,28 +65,28 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-if ($Csr -and $EntraAuthentication) { throw '-Csr and -EntraAuthentication cannot be combined.' }
 if ($DeviceOnly -and ($Csr -or $EntraAuthentication)) { throw '-DeviceOnly cannot be combined with -Csr or -EntraAuthentication.' }
 
 $Vars = if ($Csr) { 'E2E_CSR_SHARED' } else { $Prefix }
+$HubVars = if ($Csr) { 'E2E_SHARED' } else { $Prefix }
 function Get-Shared([string]$Name) { [Environment]::GetEnvironmentVariable("${Vars}_$Name") }
+function Get-SharedHub([string]$Name) { [Environment]::GetEnvironmentVariable("${HubVars}_$Name") }
 $Mqttv5 = -not $Csr -and $Prefix -eq 'E2E_MQTTV5_SHARED'
 if ($Mqttv5 -and -not ($EntraAuthentication -or $DeviceOnly)) {
     throw '-Prefix E2E_MQTTV5_SHARED needs -EntraAuthentication or -DeviceOnly: the mqttv5 hub has local authentication disabled.'
 }
 $Required = if ($Csr) { @('GROUP_CA', 'ID_SCOPE', 'SAS_GROUP_KEY') }
             elseif ($DeviceOnly) { @('GROUP_CA', 'ID_SCOPE') }
-            elseif ($EntraAuthentication) {
-                @('GROUP_CA', 'IOTHUB_HOSTNAME', 'EVENTHUB_KEYLESS_CS', 'ID_SCOPE') + @(if (-not $Mqttv5) { 'SAS_GROUP_KEY', 'DPS_CS' })
-            }
+            elseif ($EntraAuthentication) { @('GROUP_CA', 'ID_SCOPE') + @(if (-not $Mqttv5) { 'SAS_GROUP_KEY', 'DPS_CS' }) }
             else { @('GROUP_CA', 'IOTHUB_CS', 'EVENTHUB_CS', 'ID_SCOPE', 'SAS_GROUP_KEY', 'DPS_CS', 'IOTHUB_REGISTRY_CS') }
-$Missing = $Required | ForEach-Object { "${Vars}_$_" } |
-    Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) }
+$Required = @($Required | ForEach-Object { "${Vars}_$_" })
+if ($EntraAuthentication) { $Required += @('IOTHUB_HOSTNAME', 'EVENTHUB_KEYLESS_CS') | ForEach-Object { "${HubVars}_$_" } }
+$Missing = $Required | Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) }
 if ($Missing) { throw "Shared e2e environment not configured; missing: $($Missing -join ', ')." }
 
 if ($EntraAuthentication) {
-    if ((Get-Shared 'EVENTHUB_KEYLESS_CS') -match 'SharedAccessKey') {
-        throw "${Vars}_EVENTHUB_KEYLESS_CS holds a key."
+    if ((Get-SharedHub 'EVENTHUB_KEYLESS_CS') -match 'SharedAccessKey') {
+        throw "${HubVars}_EVENTHUB_KEYLESS_CS holds a key."
     }
 } elseif (-not $Csr -and -not $DeviceOnly) {
     foreach ($Name in "${Vars}_IOTHUB_CS", "${Vars}_EVENTHUB_CS") {
@@ -136,6 +138,18 @@ function Format-Assignment([string]$Name, [string]$Value) { "`$env:$Name = '$($V
 # Chain: leaf + the bundle's CA certificates. DPS matches the group by the issuing CA.
 $Chain = $Leaf.ExportCertificatePem() + "`n" + (($CaChain | ForEach-Object { $_.ExportCertificatePem() }) -join "`n") + "`n"
 $KeyB64 = ConvertTo-B64 $Rsa.ExportRSAPrivateKeyPem()
+$HubLines = if ($EntraAuthentication) {
+    @(
+        Format-Assignment 'IOTHUB_HOSTNAME' (Get-SharedHub 'IOTHUB_HOSTNAME')
+        Format-Assignment 'IOTHUB_EVENTHUB_CONNECTION_STRING' (Get-SharedHub 'EVENTHUB_KEYLESS_CS')
+        if (Get-SharedHub 'EVENTHUB_PARTITION_COUNT') {
+            Format-Assignment 'IOTHUB_EVENTHUB_PARTITION_COUNT' (Get-SharedHub 'EVENTHUB_PARTITION_COUNT')
+        }
+        # The shared environment's role assignments already apply.
+        Format-Assignment 'E2E_EVENTHUB_READABLE_AFTER' '0'
+        Format-Assignment 'IOTHUB_EVENTHUB_CONSUMER_GROUP' $ConsumerGroup
+    )
+} else { @() }
 $Lines = if ($Csr) {
     @(
         Format-Assignment 'IOT_DPS_ID_SCOPE' $env:E2E_CSR_SHARED_ID_SCOPE
@@ -144,17 +158,9 @@ $Lines = if ($Csr) {
         Format-Assignment "IOT_DPS_GROUP_X509_KEY_$DeviceIndex" $KeyB64
         if ($env:E2E_CSR_SHARED_DPS_HOST) { Format-Assignment 'IOT_DPS_GLOBAL_ENDPOINT' $env:E2E_CSR_SHARED_DPS_HOST }
         Format-Assignment 'IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY' $env:E2E_CSR_SHARED_SAS_GROUP_KEY
-    )
+    ) + $HubLines
 } elseif ($EntraAuthentication) {
-    @(
-        Format-Assignment 'IOTHUB_HOSTNAME' (Get-Shared 'IOTHUB_HOSTNAME')
-        Format-Assignment 'IOTHUB_EVENTHUB_CONNECTION_STRING' (Get-Shared 'EVENTHUB_KEYLESS_CS')
-        if (Get-Shared 'EVENTHUB_PARTITION_COUNT') {
-            Format-Assignment 'IOTHUB_EVENTHUB_PARTITION_COUNT' (Get-Shared 'EVENTHUB_PARTITION_COUNT')
-        }
-        # The shared environment's role assignments already apply.
-        Format-Assignment 'E2E_EVENTHUB_READABLE_AFTER' '0'
-        Format-Assignment 'IOTHUB_EVENTHUB_CONSUMER_GROUP' $ConsumerGroup
+    $HubLines + @(
         Format-Assignment 'IOT_DPS_ID_SCOPE' (Get-Shared 'ID_SCOPE')
         if ($Mqttv5 -and (Get-Shared 'DPS_HOST')) { Format-Assignment 'IOT_DPS_GLOBAL_ENDPOINT' (Get-Shared 'DPS_HOST') }
         Format-Assignment "IOT_DPS_INDIVIDUAL_REGISTRATION_ID_$DeviceIndex" $RegistrationId
@@ -190,7 +196,7 @@ $Lines = if ($Csr) {
 $OutDir = Split-Path -Parent $OutFile
 if ($OutDir) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
 Set-Content -Path $OutFile -Value $Lines -Encoding utf8NoBOM
-if ($Csr) {
+if ($Csr -and -not $EntraAuthentication) {
     Write-Host "Wrote $OutFile for CSR bootstrap device '$RegistrationId' (device index $DeviceIndex)."
 } elseif ($DeviceOnly) {
     Write-Host "Wrote $OutFile for '$RegistrationId' (device index $DeviceIndex)."
