@@ -4,6 +4,9 @@
 # Requires a trusted ARM service connection with resource creation/deletion and
 # role-assignment write permissions, and a subscription enabled for MQTTv5.
 # For Azure Repos, configure PR build validation through branch policies.
+# PR runs test on the shared, long-lived MQTTv5 environment of ci-c-e2e-mqttv5 (its
+# E2E-MQTTV5-SHARED-* secrets in sharedKeyVault); scheduled and manual runs provision their own
+# (parameter environment).
 trigger: none
 pr:
   autoCancel: true
@@ -20,12 +23,23 @@ parameters:
   - name: azureServiceConnection
     type: string
     default: aziotclb service connection
+  # Region of the environments this pipeline provisions; the shared environment's is fixed.
   - name: azureLocation
     type: string
     default: centraluseuap
+  # auto: the shared environment for pull requests, a provisioned one otherwise.
+  - name: environment
+    type: string
+    default: auto
+    values: [auto, shared, provisioned]
+  - name: sharedKeyVault
+    type: string
+    default: kv-aziotclb
 
 jobs:
   - template: templates/jobs-e2e-mqttv5.yml
     parameters:
       azureServiceConnection: ${{ parameters.azureServiceConnection }}
       azureLocation: ${{ parameters.azureLocation }}
+      sharedEnvironment: ${{ or(eq(parameters.environment, 'shared'), and(eq(parameters.environment, 'auto'), eq(variables['Build.Reason'], 'PullRequest'))) }}
+      sharedKeyVault: ${{ parameters.sharedKeyVault }}

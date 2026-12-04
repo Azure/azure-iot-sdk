@@ -30,8 +30,10 @@ each entry point below. All pipelines also support **Run pipeline**.
 
 On `releases/public-preview`, these pipelines cover only the classic (MQTTv3) IoT
 hub: the e2e and CSR filters exclude tests with trait `Hub=MQTTv5`. MQTTv5 IoT hub
-tests run in `ci-dotnet-e2e-mqttv5.yml` (pull requests, and daily at 11:45 UTC on
-`releases/public-preview`, against MQTTv5 resources provisioned per run), and the
+tests run in `ci-dotnet-e2e-mqttv5.yml` (pull requests against the shared MQTTv5 environment of
+`ci-c-e2e-mqttv5`, whose `E2E-MQTTV5-SHARED-IOTHUB-HOSTNAME`, `-DPS-CS`, `-ID-SCOPE` and `-DPS-HOST`
+secrets `scripts/run-mqttv5-e2e.ps1` reads; daily at 11:45 UTC on `releases/public-preview` and
+manual runs against MQTTv5 resources provisioned per run; parameter `environment`), and the
 MQTTv5 longhaul in the GitHub Actions workflow `longhaul-dotnet.yml`. The MQTTv5
 certificate-management cases run in no pipeline:
 the shared MQTTv5 environment has no symmetric-key enrollment group for them.
@@ -63,7 +65,8 @@ the shared MQTTv5 environment has no symmetric-key enrollment group for them.
    authentication disabled too, and grant that principal **IoT Hub Data
    Contributor** on them; `ci-dotnet-e2e-mqttv5` grants it that role on its
    MQTTv5 hub too, whose service API its tests call with Microsoft Entra tokens
-   (`IOTHUB_HOSTNAME_MQTTV5`). So that principal also needs `Microsoft.Authorization/roleAssignments/write` on
+   (`IOTHUB_HOSTNAME_MQTTV5`); on pull requests it needs the role `ci-c-e2e-mqttv5` needs on the
+   shared MQTTv5 hub and **Key Vault Secrets User** on `sharedKeyVault`. So that principal also needs `Microsoft.Authorization/roleAssignments/write` on
    the test resource groups (for example Owner, User Access Administrator, or
    Role Based Access Control Administrator limited to those roles).
    For `ci-c-e2e`, `ci-dotnet` and `ci-dotnet-e2e-csr` pull requests and the ESP32 jobs, it also needs **Key Vault

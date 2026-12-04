@@ -256,18 +256,35 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
             Device.MQTTv5.Connection.ConnectionClient connectionClient = new(options);
             ProvisioningSettings provisioningSettings = CreateProvisioningSettings(testAgainstClassicHub: false);
 
-            ConnectionContext connectionContext = await RetryAroundAuthorizationAsync<ConnectionContext>(
-                async () => await connectionClient.ProvisionAndConnectAsync(provisioningSettings, x509AuthenticationProvider, cancellationToken: cancellationToken),
-                cancellationToken);
-
-            return new MQTTv5DeviceTestContext()
+            try
             {
-                ConnectionClient = connectionClient,
-                DeviceId = connectionContext!.DeviceId,
-                ConnectionProfile = connectionContext!.ConnectionProfile,
-                AuthenticationProvider = x509AuthenticationProvider,
-                IndividualEnrollment = individualEnrollment,
-            };
+                ConnectionContext connectionContext = await RetryAroundAuthorizationAsync<ConnectionContext>(
+                    async () => await connectionClient.ProvisionAndConnectAsync(provisioningSettings, x509AuthenticationProvider, cancellationToken: cancellationToken),
+                    cancellationToken);
+
+                return new MQTTv5DeviceTestContext()
+                {
+                    ConnectionClient = connectionClient,
+                    DeviceId = connectionContext!.DeviceId,
+                    ConnectionProfile = connectionContext!.ConnectionProfile,
+                    AuthenticationProvider = x509AuthenticationProvider,
+                    IndividualEnrollment = individualEnrollment,
+                };
+            }
+            catch
+            {
+                // DPS may have assigned the device before connecting to the hub failed.
+                try
+                {
+                    await MQTTv5DeviceTestContext.CleanupAsync(
+                        connectionClient, connectionClient.GetCurrentConnectionContext()?.DeviceId ?? deviceId, individualEnrollment);
+                }
+                catch
+                {
+                    // Keep the original failure.
+                }
+                throw;
+            }
         }
 
         public static async Task<UnifiedDeviceTestContext> CreateConnectedUnifiedConnectionClientAsync(bool testAgainstClassicHub, ConnectionClientOptions? options = null, TimeSpan? certificateValidity = null, CancellationToken cancellationToken = default)
