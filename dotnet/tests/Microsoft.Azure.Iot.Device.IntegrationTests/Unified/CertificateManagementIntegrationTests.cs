@@ -38,10 +38,8 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             await device.ConnectionClient.DisconnectAsync(null, TestContext.Current.CancellationToken);
             Assert.Same(connectionContext, device.ConnectionClient.GetCurrentConnectionContext());
 
-            ProvisioningSettings provisioningSettings = new(DpsIdScope)
-            {
-                CertificateSigningRequest = new(privateKey, CertificateUtilities.GenerateCsrWithPrivateKey(device.RegistrationId, privateKey)),
-            };
+            ProvisioningSettings provisioningSettings = CreateProvisioningSettings();
+            provisioningSettings.CertificateSigningRequest = new(privateKey, CertificateUtilities.GenerateCsrWithPrivateKey(device.RegistrationId, privateKey));
             ConnectionContext reconnectedContext = await device.ConnectionClient.ProvisionAndConnectAsync(
                 provisioningSettings, authentication, cancellationToken: TestContext.Current.CancellationToken);
 
@@ -136,10 +134,8 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             ConnectionContext? connectionContext = null;
             try
             {
-                ProvisioningSettings provisioningSettings = new(DpsIdScope)
-                {
-                    CertificateSigningRequest = new(privateKey, csrBase64),
-                };
+                ProvisioningSettings provisioningSettings = CreateProvisioningSettings();
+                provisioningSettings.CertificateSigningRequest = new(privateKey, csrBase64);
 
                 connectionContext = await RetryAroundAuthorizationAsync<ConnectionContext>(
                     async () => await connectionClient.ProvisionAndConnectAsync(provisioningSettings, x509AuthenticationProvider, cancellationToken: TestContext.Current.CancellationToken),
