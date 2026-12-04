@@ -27,77 +27,82 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
                 cancellationToken: TestContext.Current.CancellationToken);
             using DirectMethodClient directMethodClient = new DirectMethodClient(testDeviceContext.ConnectionClient);
 
-            ServiceClient serviceClient = testAgainstClassicHub
-                ? Setup.GetMQTTv3IotHubServiceClient()
-                : Setup.GetMQTTv5IotHubServiceClient();
-            var directMethodInvocation = new CloudToDeviceMethod(expectedDirectMethodName, TimeSpan.FromSeconds(expectedResponseTimeout), TimeSpan.FromSeconds(expectedConnectTimeout));
-            SimpleDirectMethodPayload expectedRequestPayload = new()
+            try
             {
-                SomeInt = 5,
-                SomeString = Guid.NewGuid().ToString(),
-            };
-
-            SimpleDirectMethodPayload expectedResponsePayload = new()
-            {
-                SomeInt = 6,
-                SomeString = Guid.NewGuid().ToString(),
-            };
-
-            directMethodInvocation.SetPayloadJson(expectedRequestPayload.ToJson());
-
-            int actualDirectMethodRequestsReceivedCount = 0;
-
-            TaskCompletionSource<DirectMethodRequestReceivedEventArgs> DirectMethodReceivedTcs = new();
-            directMethodClient.DirectMethodInvokedAsync += (args) =>
-            {
-                if (args.MethodName.Equals(expectedDirectMethodName, StringComparison.Ordinal))
+                ServiceClient serviceClient = testAgainstClassicHub
+                    ? Setup.GetMQTTv3IotHubServiceClient()
+                    : Setup.GetMQTTv5IotHubServiceClient();
+                var directMethodInvocation = new CloudToDeviceMethod(expectedDirectMethodName, TimeSpan.FromSeconds(expectedResponseTimeout), TimeSpan.FromSeconds(expectedConnectTimeout));
+                SimpleDirectMethodPayload expectedRequestPayload = new()
                 {
-                    if (args.Payload == null)
-                    {
-                        return Task.FromResult(new DirectMethodResponse() { Status = 400 }); // Unexpected request payload shape
-                    }
+                    SomeInt = 5,
+                    SomeString = Guid.NewGuid().ToString(),
+                };
 
-                    var requestPayload = SimpleDirectMethodPayload.FromJsonBytes(args.Payload);
+                SimpleDirectMethodPayload expectedResponsePayload = new()
+                {
+                    SomeInt = 6,
+                    SomeString = Guid.NewGuid().ToString(),
+                };
 
-                    if (requestPayload.SomeString != null && requestPayload.SomeString.Equals(expectedRequestPayload.SomeString, StringComparison.Ordinal) && requestPayload.SomeInt == expectedRequestPayload.SomeInt)
+                directMethodInvocation.SetPayloadJson(expectedRequestPayload.ToJson());
+
+                int actualDirectMethodRequestsReceivedCount = 0;
+
+                TaskCompletionSource<DirectMethodRequestReceivedEventArgs> DirectMethodReceivedTcs = new();
+                directMethodClient.DirectMethodInvokedAsync += (args) =>
+                {
+                    if (args.MethodName.Equals(expectedDirectMethodName, StringComparison.Ordinal))
                     {
-                        actualDirectMethodRequestsReceivedCount++;
-                        DirectMethodResponse response = new()
+                        if (args.Payload == null)
                         {
-                            Status = 200,
-                            Payload = expectedResponsePayload.ToJsonByteArray(), // Echo back the request payload
-                        };
+                            return Task.FromResult(new DirectMethodResponse() { Status = 400 }); // Unexpected request payload shape
+                        }
 
-                        DirectMethodReceivedTcs.TrySetResult(args);
+                        var requestPayload = SimpleDirectMethodPayload.FromJsonBytes(args.Payload);
 
-                        return Task.FromResult(response);
+                        if (requestPayload.SomeString != null && requestPayload.SomeString.Equals(expectedRequestPayload.SomeString, StringComparison.Ordinal) && requestPayload.SomeInt == expectedRequestPayload.SomeInt)
+                        {
+                            actualDirectMethodRequestsReceivedCount++;
+                            DirectMethodResponse response = new()
+                            {
+                                Status = 200,
+                                Payload = expectedResponsePayload.ToJsonByteArray(), // Echo back the request payload
+                            };
+
+                            DirectMethodReceivedTcs.TrySetResult(args);
+
+                            return Task.FromResult(response);
+                        }
+                        else
+                        {
+                            return Task.FromResult(new DirectMethodResponse() { Status = 400 }); // Unexpected request payload shape
+                        }
                     }
                     else
                     {
-                        return Task.FromResult(new DirectMethodResponse() { Status = 400 }); // Unexpected request payload shape
+                        return Task.FromResult(new DirectMethodResponse() { Status = 404 }); // unexpected direct method name
                     }
-                }
-                else
-                {
-                    return Task.FromResult(new DirectMethodResponse() { Status = 404 }); // unexpected direct method name
-                }
-            };
+                };
 
-            var directMethodResponse = await serviceClient.InvokeDeviceMethodAsync(testDeviceContext.ConnectionContext.DeviceId, directMethodInvocation, TestContext.Current.CancellationToken);
+                var directMethodResponse = await serviceClient.InvokeDeviceMethodAsync(testDeviceContext.ConnectionContext.DeviceId, directMethodInvocation, TestContext.Current.CancellationToken);
 
-            var receivedDirectMethod = await DirectMethodReceivedTcs.Task.WaitAsync(TestContext.Current.CancellationToken);
+                var receivedDirectMethod = await DirectMethodReceivedTcs.Task.WaitAsync(TestContext.Current.CancellationToken);
 
-            // The direct method request received by the device is validated in the callback itself, so no assertions needed here other than that the TCS completed.
+                // The direct method request received by the device is validated in the callback itself, so no assertions needed here other than that the TCS completed.
 
-            // Validate the direct method response that was received by the service client
-            Assert.Equal(200, directMethodResponse.Status);
-            Assert.NotNull(directMethodResponse.GetPayloadAsJson());
-            SimpleDirectMethodPayload responsePayload = SimpleDirectMethodPayload.FromJson(directMethodResponse.GetPayloadAsJson());
-            Assert.Equal(expectedResponsePayload.SomeInt, responsePayload.SomeInt);
-            Assert.Equal(expectedResponsePayload.SomeString, responsePayload.SomeString);
-            Assert.Equal(1, actualDirectMethodRequestsReceivedCount);
-
-            await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
+                // Validate the direct method response that was received by the service client
+                Assert.Equal(200, directMethodResponse.Status);
+                Assert.NotNull(directMethodResponse.GetPayloadAsJson());
+                SimpleDirectMethodPayload responsePayload = SimpleDirectMethodPayload.FromJson(directMethodResponse.GetPayloadAsJson());
+                Assert.Equal(expectedResponsePayload.SomeInt, responsePayload.SomeInt);
+                Assert.Equal(expectedResponsePayload.SomeString, responsePayload.SomeString);
+                Assert.Equal(1, actualDirectMethodRequestsReceivedCount);
+            }
+            finally
+            {
+                await testDeviceContext.DisposeAsync(); // Dispose this before any feature clients so that the test device identity can be cleaned up and the MQTT client disconnected gracefully
+            }
         }
     }
 }
