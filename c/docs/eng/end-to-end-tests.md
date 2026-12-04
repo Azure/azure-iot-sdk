@@ -266,6 +266,16 @@ endpoint, and needs file upload with notifications. The TPM suite deletes its en
 device; other devices the runs register stay in the shared hub. Pull requests from forks get no
 service connection and fail.
 
+The .NET e2e pipeline (`ci-dotnet`, standard suite) runs its pull requests on the same hub and DPS:
+each test job writes its configuration with `get-c-e2e-access.ps1` (registration ID
+`ci-ado-<build>-<attempt>-<0 or 4>`, unused) and its tests take `IOTHUB_HOSTNAME`,
+`IOT_DPS_ID_SCOPE` and `IOT_DPS_CONNECTION_STRING` (`E2E-SHARED-DPS-CS`). They create individual
+enrollments with random IDs and delete them and their devices, even when a test fails; a canceled
+job leaves its current ones in the shared hub and DPS. They read no telemetry and no file upload
+notifications. The shared hub is linked to Azure Device Registry, where DPS fails (409000) to register
+a device again after its hub identity is deleted, so pull request runs skip the tests in category
+`ReprovisioningAfterHubDeviceDeletion`; runs on their own environment include them.
+
 **CSR environment.** The CSR suites need DPS enrollment groups linked to a certificate policy of
 Azure Device Registration, which issues the devices' operational certificates. `setup_csr`
 provisions one (`provision.ps1` suite `c-e2e-csr`, hub `disableLocalAuth=true`) with one bootstrap

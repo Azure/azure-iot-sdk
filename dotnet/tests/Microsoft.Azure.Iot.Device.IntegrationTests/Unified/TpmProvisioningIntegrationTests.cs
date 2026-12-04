@@ -113,6 +113,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
         }
 
         [Fact(Timeout = Setup.TestTimeoutMilliseconds)]
+        [Trait("Category", "ReprovisioningAfterHubDeviceDeletion")]
         public async Task ReprovisionsOverHttpAfterTheDeviceIsDeletedFromItsHub()
         {
             // The device provisions and connects, then its identity is deleted from the hub, which drops its connection
