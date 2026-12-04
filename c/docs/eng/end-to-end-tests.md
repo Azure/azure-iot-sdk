@@ -409,7 +409,11 @@ system-assigned identity (`telemetry`, in a namespace with local authentication 
 Event Hubs Data Receiver). Jobs that read events use consumer groups `e2e-0`..`e2e-10` on that
 Event Hub, group (build id + slot) mod 11: a group has at most two readers in a run, so two
 overlapping runs stay within Event Hubs' five readers per partition. No SAS: mqttv5 hubs accept
-X.509 only. Triggers: pull requests to
+X.509 only. The .NET MQTTv5 pipeline (`ci-dotnet-e2e-mqttv5`) runs its pull requests on this hub and
+DPS too, with `-IOTHUB-HOSTNAME`, `-ID-SCOPE`, `-DPS-HOST` and `-DPS-CS` (a DPS service connection
+string with `EnrollmentWrite`): its tests create individual enrollments with random IDs and delete
+them and their devices, even when a test fails; a canceled job leaves its current ones in the shared
+hub and DPS. They read no telemetry. Triggers: pull requests to
 `releases/public-preview` (the jobs skip when no C or pipeline input changed; the gate job always
 reports); daily at 14:30 UTC on `releases/public-preview`; manual.
 
