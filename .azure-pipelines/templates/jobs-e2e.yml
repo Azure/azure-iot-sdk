@@ -194,6 +194,8 @@ jobs:
         env:
           ${{ if not(parameters.sharedEnvironment) }}:
             CONFIG_KEY: $(configKey)
+          ${{ if parameters.sharedEnvironment }}:
+            E2E_SHARED_ENVIRONMENT: 'true'
           E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/test-config
           E2E_SUITE: ${{ parameters.suite }}
           ${{ if ne(parameters.suite, 'longhaul') }}:
