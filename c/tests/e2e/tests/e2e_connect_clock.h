@@ -7,7 +7,7 @@
  * @brief Separate time budgets for DPS provisioning and the hub connect.
  *
  * DPS assignment on the shared e2e instances intermittently takes from tens of
- * seconds to over 90 s. Charged to the hub's connect budget, that ran it out
+ * seconds to over 180 s. Charged to the hub's connect budget, that ran it out
  * before the hub connect started.
  */
 #ifndef E2E_CONNECT_CLOCK_H
@@ -19,8 +19,8 @@
 
 #include "azure/iot/az_iot.h"
 
-/** @brief Seconds a connect may spend provisioning through DPS. */
-#define E2E_DPS_PROVISIONING_TIMEOUT_S 180
+/** @brief Default seconds a connect may spend provisioning through DPS. */
+#define E2E_DPS_PROVISIONING_TIMEOUT_S 300
 
 /** @brief Time a connect spent provisioning through DPS and on the hub. */
 typedef struct e2e_connect_clock
@@ -28,6 +28,8 @@ typedef struct e2e_connect_clock
   time_t last;
   long dps_s;
   long hub_s;
+  /** @brief Seconds allowed for DPS; #E2E_DPS_PROVISIONING_TIMEOUT_S unless set after start. */
+  long dps_budget_s;
 } e2e_connect_clock;
 
 /** @brief Starts @p clock with nothing charged; call right after open(). */
@@ -36,13 +38,14 @@ static inline void e2e_connect_clock_start(e2e_connect_clock* clock)
   clock->last = time(NULL);
   clock->dps_s = 0;
   clock->hub_s = 0;
+  clock->dps_budget_s = E2E_DPS_PROVISIONING_TIMEOUT_S;
 }
 
 /**
  * @brief Charges the time since the last call to DPS while @p client is provisioning,
  * otherwise to the hub.
  *
- * @return true while neither #E2E_DPS_PROVISIONING_TIMEOUT_S nor @p hub_budget_s is spent.
+ * @return true while neither the DPS budget nor @p hub_budget_s is spent.
  */
 static inline bool e2e_connect_clock_running(
     e2e_connect_clock* clock,
@@ -61,7 +64,7 @@ static inline bool e2e_connect_clock_running(
   {
     clock->hub_s += elapsed;
   }
-  return clock->dps_s < E2E_DPS_PROVISIONING_TIMEOUT_S && clock->hub_s < hub_budget_s;
+  return clock->dps_s < clock->dps_budget_s && clock->hub_s < hub_budget_s;
 }
 
 /** @brief Logs the time @p who spent provisioning through DPS and on the hub. */
@@ -69,10 +72,10 @@ static inline void e2e_connect_clock_log(const e2e_connect_clock* clock, const c
 {
   (void)fprintf(
       stderr,
-      "[e2e] %s connect: %lds provisioning through DPS (budget %ds), %lds on the hub\n",
+      "[e2e] %s connect: %lds provisioning through DPS (budget %lds), %lds on the hub\n",
       who,
       clock->dps_s,
-      E2E_DPS_PROVISIONING_TIMEOUT_S,
+      clock->dps_budget_s,
       clock->hub_s);
 }
 
