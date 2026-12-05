@@ -14,6 +14,24 @@ parameters:
   - name: sharedKeyVault
     type: string
     default: ''
+  # longhaul: run the MQTTv5 longhaul scenarios (scripts/run-e2e.ps1) instead of the integration tests,
+  # on resources provisioned per run (sharedEnvironment false), with these parameters (see longhaul-dotnet.yml).
+  - name: suite
+    type: string
+    default: standard
+    values: [standard, longhaul]
+  - name: os
+    type: string
+    default: ubuntu-24.04
+  - name: durationMinutes
+    type: number
+    default: 320
+  - name: minSuccessPercent
+    type: number
+    default: 99
+  - name: maxMemoryGrowthMb
+    type: number
+    default: 64
 
 jobs:
   - job: changes
@@ -78,77 +96,147 @@ jobs:
             targetPath: $(Agent.TempDirectory)/mqttv5-test-config/test-config.encrypted
             artifact: mqttv5-test-config
 
-  - job: test
-    displayName: Run MQTTv5 integration tests
-    ${{ if parameters.sharedEnvironment }}:
-      dependsOn: changes
-      condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
-    ${{ else }}:
+  - ${{ if eq(parameters.suite, 'standard') }}:
+    - job: test
+      displayName: Run MQTTv5 integration tests
+      ${{ if parameters.sharedEnvironment }}:
+        dependsOn: changes
+        condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
+      ${{ else }}:
+        dependsOn: setup
+      timeoutInMinutes: 30
+      variables:
+        ${{ if not(parameters.sharedEnvironment) }}:
+          configKey: $[ dependencies.setup.outputs['configure.configKey'] ]
+        DOTNET_NOLOGO: '1'
+        DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      strategy:
+        matrix:
+          Linux:
+            vmImage: ubuntu-24.04
+          Windows:
+            vmImage: windows-latest
+      pool:
+        vmImage: $(vmImage)
+      steps:
+        - checkout: self
+          persistCredentials: false
+        - task: UseDotNet@2
+          displayName: Install .NET SDK
+          inputs:
+            packageType: sdk
+            version: 10.0.x
+        - pwsh: dotnet build Project.slnx
+          displayName: Build tests
+          workingDirectory: dotnet
+        - ${{ if not(parameters.sharedEnvironment) }}:
+            - task: DownloadPipelineArtifact@2
+              displayName: Download encrypted test configuration
+              inputs:
+                buildType: current
+                artifactName: mqttv5-test-config
+                targetPath: $(Agent.TempDirectory)/mqttv5-test-config
+        # AzureCLI@2: the tests' hub service calls use this sign-in's Microsoft Entra tokens (AzureCliCredential).
+        - task: AzureCLI@2
+          displayName: Run MQTTv5 integration tests
+          inputs:
+            azureSubscription: ${{ parameters.azureServiceConnection }}
+            scriptType: pscore
+            scriptLocation: scriptPath
+            scriptPath: .azure-pipelines/scripts/run-mqttv5-e2e.ps1
+            visibleAzLogin: false
+            keepAzSessionActive: true
+          env:
+            ${{ if parameters.sharedEnvironment }}:
+              E2E_SHARED_KEY_VAULT: ${{ parameters.sharedKeyVault }}
+            ${{ else }}:
+              CONFIG_KEY: $(configKey)
+              E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/mqttv5-test-config
+        - task: PublishTestResults@2
+          displayName: Publish MQTTv5 test results
+          condition: always()
+          inputs:
+            testResultsFormat: VSTest
+            testResultsFiles: '$(Common.TestResultsDirectory)/mqttv5/*.trx'
+            testRunTitle: .NET MQTTv5 integration tests ($(Agent.OS))
+            mergeTestResults: true
+            failTaskOnFailedTests: true
+            failTaskOnMissingResultsFile: true
+        - task: PublishPipelineArtifact@1
+          displayName: Publish raw test results
+          condition: always()
+          inputs:
+            targetPath: $(Common.TestResultsDirectory)/mqttv5
+            artifact: test-report-mqttv5-$(Agent.OS)
+
+  - ${{ else }}:
+    # One job per MQTTv5 longhaul scenario (LonghaulScenarioTests.cs), in parallel on this run's hub.
+    - job: test
+      displayName: Run MQTTv5 longhaul
       dependsOn: setup
-    timeoutInMinutes: 30
-    variables:
-      ${{ if not(parameters.sharedEnvironment) }}:
+      # The scenario (durationMinutes, at most 320) plus build, device provisioning and reporting.
+      timeoutInMinutes: 360
+      variables:
         configKey: $[ dependencies.setup.outputs['configure.configKey'] ]
-      DOTNET_NOLOGO: '1'
-      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
-    strategy:
-      matrix:
-        Linux:
-          vmImage: ubuntu-24.04
-        Windows:
-          vmImage: windows-latest
-    pool:
-      vmImage: $(vmImage)
-    steps:
-      - checkout: self
-        persistCredentials: false
-      - task: UseDotNet@2
-        displayName: Install .NET SDK
-        inputs:
-          packageType: sdk
-          version: 10.0.x
-      - pwsh: dotnet build Project.slnx
-        displayName: Build tests
-        workingDirectory: dotnet
-      - ${{ if not(parameters.sharedEnvironment) }}:
-          - task: DownloadPipelineArtifact@2
-            displayName: Download encrypted test configuration
-            inputs:
-              buildType: current
-              artifactName: mqttv5-test-config
-              targetPath: $(Agent.TempDirectory)/mqttv5-test-config
-      # AzureCLI@2: the tests' hub service calls use this sign-in's Microsoft Entra tokens (AzureCliCredential).
-      - task: AzureCLI@2
-        displayName: Run MQTTv5 integration tests
-        inputs:
-          azureSubscription: ${{ parameters.azureServiceConnection }}
-          scriptType: pscore
-          scriptLocation: scriptPath
-          scriptPath: .azure-pipelines/scripts/run-mqttv5-e2e.ps1
-          visibleAzLogin: false
-          keepAzSessionActive: true
-        env:
-          ${{ if parameters.sharedEnvironment }}:
-            E2E_SHARED_KEY_VAULT: ${{ parameters.sharedKeyVault }}
-          ${{ else }}:
+        DOTNET_NOLOGO: '1'
+        DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      strategy:
+        matrix:
+          UnifiedMQTTv5Hub:
+            scenario: UnifiedMQTTv5Hub
+          MQTTv5ApiMQTTv5Hub:
+            scenario: MQTTv5ApiMQTTv5Hub
+      pool:
+        vmImage: ${{ parameters.os }}
+      steps:
+        - template: steps-dotnet.yml
+        - pwsh: dotnet build Project.slnx
+          displayName: Build tests
+          workingDirectory: dotnet
+        - task: DownloadPipelineArtifact@2
+          displayName: Download encrypted test configuration
+          inputs:
+            buildType: current
+            artifactName: mqttv5-test-config
+            targetPath: $(Agent.TempDirectory)/mqttv5-test-config
+        # The tests' hub service calls use this sign-in's Microsoft Entra tokens (AzureCliCredential);
+        # keepAzSessionActive renews the sign-in, whose federated assertion expires long before the scenario ends.
+        - task: AzureCLI@2
+          displayName: Run longhaul
+          inputs:
+            azureSubscription: ${{ parameters.azureServiceConnection }}
+            scriptType: pscore
+            scriptLocation: scriptPath
+            scriptPath: .azure-pipelines/scripts/run-e2e.ps1
+            visibleAzLogin: false
+            keepAzSessionActive: true
+          env:
             CONFIG_KEY: $(configKey)
             E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/mqttv5-test-config
-      - task: PublishTestResults@2
-        displayName: Publish MQTTv5 test results
-        condition: always()
-        inputs:
-          testResultsFormat: VSTest
-          testResultsFiles: '$(Common.TestResultsDirectory)/mqttv5/*.trx'
-          testRunTitle: .NET MQTTv5 integration tests ($(Agent.OS))
-          mergeTestResults: true
-          failTaskOnFailedTests: true
-          failTaskOnMissingResultsFile: true
-      - task: PublishPipelineArtifact@1
-        displayName: Publish raw test results
-        condition: always()
-        inputs:
-          targetPath: $(Common.TestResultsDirectory)/mqttv5
-          artifact: test-report-mqttv5-$(Agent.OS)
+            E2E_SUITE: longhaul
+            LONGHAUL_SCENARIO: $(scenario)
+            LONGHAUL_DURATION_MINUTES: ${{ parameters.durationMinutes }}
+            LONGHAUL_MIN_SUCCESS_PERCENT: ${{ parameters.minSuccessPercent }}
+            LONGHAUL_MAX_MANAGED_MEMORY_GROWTH_MB: ${{ parameters.maxMemoryGrowthMb }}
+        - task: PublishTestResults@2
+          displayName: Publish longhaul test results
+          condition: always()
+          inputs:
+            testResultsFormat: VSTest
+            testResultsFiles: '$(Common.TestResultsDirectory)/integration/**/*.trx'
+            testRunTitle: .NET $(scenario) longhaul ($(Agent.OS))
+            mergeTestResults: true
+            failTaskOnFailedTests: true
+            failTaskOnMissingResultsFile: true
+        - template: steps-e2e-longhaul-results.yml
+          parameters:
+            scenario: $(scenario)
+        - task: PublishPipelineArtifact@1
+          displayName: Publish raw test results
+          condition: always()
+          inputs:
+            targetPath: $(Common.TestResultsDirectory)
+            artifact: test-report-$(scenario)-$(Agent.OS)
 
   - ${{ if not(parameters.sharedEnvironment) }}:
     - job: teardown

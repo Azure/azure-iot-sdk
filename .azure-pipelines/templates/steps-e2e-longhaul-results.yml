@@ -1,0 +1,25 @@
+# Copyright (c) Microsoft. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+# Attaches a longhaul scenario's Markdown analysis (scripts/run-e2e.ps1, longhaul-results) to the run
+# summary and publishes its files, the client trace included, as artifact longhaul-<scenario>.
+
+parameters:
+  - name: scenario
+    type: string
+
+steps:
+  - pwsh: |
+      $reports = @(Get-ChildItem "$env:BUILD_SOURCESDIRECTORY/longhaul-results" -Filter *.md -ErrorAction SilentlyContinue)
+      if ($reports.Count -eq 0) { Write-Warning 'Longhaul ended without an analysis report; see the test log.' }
+      foreach ($report in $reports) {
+        Write-Host "##vso[task.uploadsummary]$($report.FullName)"
+      }
+    displayName: Publish longhaul analysis
+    condition: always()
+  - task: PublishPipelineArtifact@1
+    displayName: Publish longhaul analysis files
+    condition: always()
+    inputs:
+      targetPath: $(Build.SourcesDirectory)/longhaul-results
+      artifact: longhaul-${{ parameters.scenario }}
