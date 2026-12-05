@@ -183,8 +183,9 @@ jobs:
               # master with -DisableLocalAuth (Azure/iot-sdks-e2e-fx#466) and telemetry routed to an
               # Event Hub through ARM (Add-AzIotEventHubTelemetryRoute, Azure/iot-sdks-e2e-fx#468), with
               # transient ARM errors (Azure/iot-sdks-e2e-fx#476, #478) and ResourceProvisioningInProgress
-              # (Azure/iot-sdks-e2e-fx#480) retried on ARM resource creates.
-              revision: d44e69326b9a95b415390634391c0474f6aa5168
+              # (Azure/iot-sdks-e2e-fx#480) retried on ARM resource creates, and an ADR link timeout that
+              # says whether the namespace could be read (Azure/iot-sdks-e2e-fx#452).
+              revision: 623a4996058ca1d790f95bfe9f3c3231265b07c7
           - task: AzureCLI@2
             name: configure
             displayName: Provision and encrypt test configuration
