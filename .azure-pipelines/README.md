@@ -21,7 +21,7 @@ each entry point below. All pipelines also support **Run pipeline**.
 | `ci-dotnet-build.yml` | Release build and unit tests on Linux and Windows |
 | `ci-dotnet.yml` | Linux/Windows end-to-end tests, including file upload, excluding certificate management and longhaul: on pull requests against the shared mqttv3 environment of `ci-c-e2e` (without the re-provisioning-after-deletion tests), on `main` and daily at 11:00 UTC against its own |
 | `ci-dotnet-e2e-csr.yml` | Certificate-management tests, including file upload with an issued certificate, on Linux/Windows, serialized: on pull requests against the shared CSR environment of `ci-c-e2e`, on `main` and daily at 11:00 UTC against its own |
-| `longhaul-dotnet.yml` | Manual MQTTv3 longhaul with duration, OS, success-rate and memory-growth parameters |
+| `longhaul-dotnet.yml` | Manual longhaul with duration, OS, success-rate and memory-growth parameters: the MQTTv3 scenario (stage `mqttv3`) and the MQTTv5 scenarios (stage `mqttv5`, one job each), in parallel, each stage on hubs it provisions per run with local authentication disabled |
 | `ci-c-e2e.yml` | C end-to-end tests (Linux on OpenSSL 3.0 and 4.1.0, Windows on 4.1.0, four groups each; the certificate-management (CSR) suites on Linux and Windows; the connecting samples and the CSR samples on Linux and Windows; the ESP32 sample in QEMU; merged Linux coverage and, outside pull requests, the coverage combined with the unit tests') against IoT Hubs with local authentication disabled: on pull requests the shared environments, daily at 11:00 UTC on `main` and 14:00 UTC on `releases/public-preview` its own |
 | `ci-c-e2e-adu.yml` | C software updates e2e tests (Linux and Windows, each adapter) on the shared MQTTv5 environment's Device Update instance (`c/docs/eng/end-to-end-tests.md`); pull requests to `releases/public-preview`, and daily at 15:00 UTC on it. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault`, **Device Update Administrator** on the Device Update account, **Storage Blob Data Contributor** on the update storage account and **Contributor** on the environment's resource group |
 | `ci-c-e2e-mqttv5.yml` | C MQTTv5 e2e suites (custom topics, twin, connection, telemetry, direct methods, transport, key custody) on Linux and Windows, each adapter, on the shared MQTTv5 environment (`c/docs/eng/end-to-end-tests.md`); pull requests to `releases/public-preview`, and daily at 14:30 UTC on it. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault`, **IoT Hub Data Contributor** on the hub and **Azure Event Hubs Data Receiver** on the telemetry Event Hub |
@@ -34,7 +34,7 @@ tests run in `ci-dotnet-e2e-mqttv5.yml` (pull requests against the shared MQTTv5
 `ci-c-e2e-mqttv5`, whose `E2E-MQTTV5-SHARED-IOTHUB-HOSTNAME`, `-DPS-CS`, `-ID-SCOPE` and `-DPS-HOST`
 secrets `scripts/run-mqttv5-e2e.ps1` reads; daily at 11:45 UTC on `releases/public-preview` and
 manual runs against MQTTv5 resources provisioned per run; parameter `environment`), and the
-MQTTv5 longhaul in the GitHub Actions workflow `longhaul-dotnet.yml`. The MQTTv5
+MQTTv5 longhaul scenarios in `longhaul-dotnet.yml` (`templates/jobs-e2e-mqttv5.yml`, `suite: longhaul`). The MQTTv5
 certificate-management cases run in no pipeline:
 the shared MQTTv5 environment has no symmetric-key enrollment group for them.
 
@@ -63,9 +63,9 @@ the shared MQTTv5 environment has no symmetric-key enrollment group for them.
    on the Event Hub, and the hub's identity **Azure Event Hubs Data Sender**.
    The .NET e2e and longhaul pipelines create their hubs with local
    authentication disabled too, and grant that principal **IoT Hub Data
-   Contributor** on them; `ci-dotnet-e2e-mqttv5` creates its MQTTv5 hub with local
-   authentication disabled too and grants it that role on it; its tests call that hub's service API with Microsoft Entra tokens
-   (`IOTHUB_HOSTNAME_MQTTV5`); on pull requests it needs the role `ci-c-e2e-mqttv5` needs on the
+   Contributor** on them; `ci-dotnet-e2e-mqttv5` and the MQTTv5 stage of `longhaul-dotnet` create their MQTTv5 hub with local
+   authentication disabled too and grant it that role on it; their tests call that hub's service API with Microsoft Entra tokens
+   (`IOTHUB_HOSTNAME_MQTTV5`); on pull requests `ci-dotnet-e2e-mqttv5` needs the role `ci-c-e2e-mqttv5` needs on the
    shared MQTTv5 hub and **Key Vault Secrets User** on `sharedKeyVault`. So that principal also needs `Microsoft.Authorization/roleAssignments/write` on
    the test resource groups (for example Owner, User Access Administrator, or
    Role Based Access Control Administrator limited to those roles).
@@ -76,7 +76,7 @@ the shared MQTTv5 environment has no symmetric-key enrollment group for them.
    `azureLocation` (default `centraluseuap`) sets the region of the environments
    the pipelines provision; the shared environment's region is fixed.
 3. Ensure the organization has Microsoft-hosted parallel-job capacity.
-   Longhaul requests a 360-minute job, so the agent entitlement must permit that
+   Longhaul requests three parallel 360-minute jobs (one per scenario), so the agent entitlement must permit that
    duration; Azure DevOps' free private-project hosted jobs are limited to
    60 minutes. Shorten `durationMinutes` to leave time for build/reporting if
    using a shorter job allowance.

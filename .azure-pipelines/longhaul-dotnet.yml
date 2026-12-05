@@ -26,13 +26,32 @@ parameters:
     type: number
     default: 64
 
-jobs:
-  - template: templates/jobs-e2e.yml
-    parameters:
-      azureServiceConnection: ${{ parameters.azureServiceConnection }}
-      azureLocation: ${{ parameters.azureLocation }}
-      suite: longhaul
-      os: ${{ parameters.os }}
-      durationMinutes: ${{ parameters.durationMinutes }}
-      minSuccessPercent: ${{ parameters.minSuccessPercent }}
-      maxMemoryGrowthMb: ${{ parameters.maxMemoryGrowthMb }}
+# Scenarios: dotnet/tests/Microsoft.Azure.Iot.Device.IntegrationTests/Longhaul/LonghaulScenarioTests.cs.
+# Each stage provisions its own hub, with local authentication disabled, and deletes it; they run in parallel.
+stages:
+  - stage: mqttv3
+    displayName: MQTTv3 hub longhaul
+    dependsOn: []
+    jobs:
+      - template: templates/jobs-e2e.yml
+        parameters:
+          azureServiceConnection: ${{ parameters.azureServiceConnection }}
+          azureLocation: ${{ parameters.azureLocation }}
+          suite: longhaul
+          os: ${{ parameters.os }}
+          durationMinutes: ${{ parameters.durationMinutes }}
+          minSuccessPercent: ${{ parameters.minSuccessPercent }}
+          maxMemoryGrowthMb: ${{ parameters.maxMemoryGrowthMb }}
+  - stage: mqttv5
+    displayName: MQTTv5 hub longhaul
+    dependsOn: []
+    jobs:
+      - template: templates/jobs-e2e-mqttv5.yml
+        parameters:
+          azureServiceConnection: ${{ parameters.azureServiceConnection }}
+          azureLocation: ${{ parameters.azureLocation }}
+          suite: longhaul
+          os: ${{ parameters.os }}
+          durationMinutes: ${{ parameters.durationMinutes }}
+          minSuccessPercent: ${{ parameters.minSuccessPercent }}
+          maxMemoryGrowthMb: ${{ parameters.maxMemoryGrowthMb }}
