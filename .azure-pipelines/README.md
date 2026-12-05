@@ -63,8 +63,8 @@ the shared MQTTv5 environment has no symmetric-key enrollment group for them.
    on the Event Hub, and the hub's identity **Azure Event Hubs Data Sender**.
    The .NET e2e and longhaul pipelines create their hubs with local
    authentication disabled too, and grant that principal **IoT Hub Data
-   Contributor** on them; `ci-dotnet-e2e-mqttv5` grants it that role on its
-   MQTTv5 hub too, whose service API its tests call with Microsoft Entra tokens
+   Contributor** on them; `ci-dotnet-e2e-mqttv5` creates its MQTTv5 hub with local
+   authentication disabled too and grants it that role on it; its tests call that hub's service API with Microsoft Entra tokens
    (`IOTHUB_HOSTNAME_MQTTV5`); on pull requests it needs the role `ci-c-e2e-mqttv5` needs on the
    shared MQTTv5 hub and **Key Vault Secrets User** on `sharedKeyVault`. So that principal also needs `Microsoft.Authorization/roleAssignments/write` on
    the test resource groups (for example Owner, User Access Administrator, or
