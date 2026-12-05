@@ -208,6 +208,8 @@ jobs:
           E2E_SUITE: ${{ parameters.suite }}
           ${{ if ne(parameters.suite, 'longhaul') }}:
             DEVICE_INDEX: $(deviceIndex)
+          ${{ else }}:
+            LONGHAUL_SCENARIO: UnifiedMQTTv3Hub
           LONGHAUL_DURATION_MINUTES: ${{ parameters.durationMinutes }}
           LONGHAUL_MIN_SUCCESS_PERCENT: ${{ parameters.minSuccessPercent }}
           LONGHAUL_MAX_MANAGED_MEMORY_GROWTH_MB: ${{ parameters.maxMemoryGrowthMb }}
@@ -239,20 +241,9 @@ jobs:
               summaryFileLocation: '$(Common.TestResultsDirectory)/**/coverage.cobertura.xml'
               failIfCoverageEmpty: true
       - ${{ if eq(parameters.suite, 'longhaul') }}:
-          - pwsh: |
-              $reports = @(Get-ChildItem "$env:BUILD_SOURCESDIRECTORY/longhaul-results" -Filter *.md -ErrorAction SilentlyContinue)
-              if ($reports.Count -eq 0) { Write-Warning 'Longhaul ended without an analysis report; see the test log.' }
-              foreach ($report in $reports) {
-                Write-Host "##vso[task.uploadsummary]$($report.FullName)"
-              }
-            displayName: Publish longhaul analysis
-            condition: always()
-          - task: PublishPipelineArtifact@1
-            displayName: Publish longhaul analysis files
-            condition: always()
-            inputs:
-              targetPath: $(Build.SourcesDirectory)/longhaul-results
-              artifact: longhaul-UnifiedMQTTv3Hub
+          - template: steps-e2e-longhaul-results.yml
+            parameters:
+              scenario: UnifiedMQTTv3Hub
       - task: PublishPipelineArtifact@1
         displayName: Publish raw test results
         condition: always()
