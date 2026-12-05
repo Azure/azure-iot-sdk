@@ -6,11 +6,13 @@ $ErrorActionPreference = 'Stop'
 if ($env:E2E_SHARED_KEY_VAULT) {
     # The shared MQTTv5 environment of ci-c-e2e-mqttv5; this AzureCLI@2 task's sign-in reads it.
     foreach ($entry in @{ IOTHUB_HOSTNAME_MQTTV5 = 'IOTHUB-HOSTNAME'; IOT_DPS_CONNECTION_STRING_MQTTV5 = 'DPS-CS'
-            IOT_DPS_ID_SCOPE_MQTTV5 = 'ID-SCOPE'; IOT_DPS_GLOBAL_ENDPOINT_MQTTV5 = 'DPS-HOST' }.GetEnumerator()) {
+            IOT_DPS_ID_SCOPE_MQTTV5 = 'ID-SCOPE'; IOT_DPS_GLOBAL_ENDPOINT_MQTTV5 = 'DPS-HOST'
+            # Set up by ensure-mqttv5-certificate-signing.ps1 -KeyVaultName.
+            IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY_MQTTV5 = 'SAS-GROUP-KEY' }.GetEnumerator()) {
         $secret = "E2E-MQTTV5-SHARED-$($entry.Value)"
         $value = az keyvault secret show --vault-name $env:E2E_SHARED_KEY_VAULT --name $secret --query value -o tsv --only-show-errors
         if ($LASTEXITCODE -ne 0 -or -not $value) { throw "Could not read $secret from $($env:E2E_SHARED_KEY_VAULT)." }
-        if ($entry.Value -eq 'DPS-CS') {
+        if ($entry.Value -in 'DPS-CS', 'SAS-GROUP-KEY') {
             Write-Host "##vso[task.setsecret]$value"
             if ($value -match 'SharedAccessKey=([^;]+)') { Write-Host "##vso[task.setsecret]$($Matches[1])" }
         }
@@ -21,7 +23,7 @@ else {
     & (Join-Path $PSScriptRoot 'import-test-config.ps1')
 }
 foreach ($name in @('IOTHUB_HOSTNAME_MQTTV5', 'IOT_DPS_CONNECTION_STRING_MQTTV5',
-    'IOT_DPS_ID_SCOPE_MQTTV5', 'IOT_DPS_GLOBAL_ENDPOINT_MQTTV5')) {
+    'IOT_DPS_ID_SCOPE_MQTTV5', 'IOT_DPS_GLOBAL_ENDPOINT_MQTTV5', 'IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY_MQTTV5')) {
     if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
         throw "Missing $name in test configuration."
     }
@@ -32,7 +34,7 @@ $null = New-Item -ItemType Directory -Force -Path $results
 $env:E2E_CLIENT_TRACE_FILE = Join-Path $results 'client-trace.log'
 $project = Join-Path $PSScriptRoot '../../dotnet/tests/Microsoft.Azure.Iot.Device.IntegrationTests/Microsoft.Azure.Iot.Device.IntegrationTests.csproj'
 & dotnet test $project --no-build `
-    --filter 'Hub=MQTTv5&Category!=CertificateManagement&Category!=Longhaul' `
+    --filter 'Hub=MQTTv5&Category!=Longhaul' `
     --logger 'trx;LogFileName=test-results.trx' --results-directory $results `
     -- xunit.parallelizeAssembly=true
 if ($LASTEXITCODE -ne 0) { throw "MQTTv5 integration tests failed (exit $LASTEXITCODE)." }

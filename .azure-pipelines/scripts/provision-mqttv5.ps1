@@ -4,7 +4,8 @@
 #Requires -Version 7.0
 # ARM deployment follows eng/scripts/New-AzureIoTGen2TestEnvironment.ps1 in
 # azure-iot-sdks/azure-iot-sdk at da20156ed6c1768a89148b2e090431543d3c2a33.
-# Tests create their own individual X.509 enrollments; no shared CA is needed.
+# Tests create their own individual X.509 enrollments; no shared CA is needed. The certificate-management
+# tests use a symmetric-key group linked to an ADR certificate policy (ensure-mqttv5-certificate-signing.ps1).
 $ErrorActionPreference = 'Stop'
 $arm = 'https://management.azure.com'
 $hubApi = '2026-10-01-preview'
@@ -117,6 +118,11 @@ $linkScript = Join-Path $PSScriptRoot '../../c/eng/e2e-mqttv5-adr-namespace.ps1'
 & $linkScript -SubscriptionId $subscription -ResourceGroup $resourceGroup -HubName $hubName `
     -DpsName $dpsName -NamespaceName $namespaceName -HubApiVersion $hubApi `
     -DpsApiVersion $dpsApi -AdrApiVersion $adrApi
+# The certificate-management tests provision through a symmetric-key group whose devices DPS issues certificates to.
+$groupKey = & (Join-Path $PSScriptRoot 'ensure-mqttv5-certificate-signing.ps1') -SubscriptionId $subscription `
+    -ResourceGroup $resourceGroup -DpsName $dpsName -NamespaceName $namespaceName `
+    -AdrApiVersion $adrApi -DpsApiVersion $dpsApi
+if ($groupKey -isnot [string] -or -not $groupKey) { throw 'Certificate-signing setup did not return the enrollment group key.' }
 
 $hub = Invoke-Arm get $hubUrl -Sensitive
 $dps = Invoke-Arm get $dpsUrl -Sensitive
@@ -167,6 +173,7 @@ $config = @{
     IOT_DPS_CONNECTION_STRING_MQTTV5 = "HostName=$($dps.properties.serviceOperationsHostName);SharedAccessKeyName=provisioningserviceowner;SharedAccessKey=$dpsKey"
     IOT_DPS_ID_SCOPE_MQTTV5 = $dps.properties.idScope
     IOT_DPS_GLOBAL_ENDPOINT_MQTTV5 = $dps.properties.deviceProvisioningHostName
+    IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY_MQTTV5 = $groupKey
 }
 New-Item -ItemType Directory -Force $env:E2E_CONFIG_DIRECTORY | Out-Null
 $configPath = Join-Path $env:E2E_CONFIG_DIRECTORY 'set_test_env_vars.ps1'
