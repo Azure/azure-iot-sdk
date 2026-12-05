@@ -6,7 +6,8 @@
 # For Azure Repos, configure PR build validation through branch policies.
 # PR runs test on the shared, long-lived MQTTv5 environment of ci-c-e2e-mqttv5 (its
 # E2E-MQTTV5-SHARED-* secrets in sharedKeyVault); scheduled and manual runs provision their own
-# (parameter environment).
+# (parameter environment). E2E-MQTTV5-SHARED-SAS-GROUP-KEY, the DPS group the certificate-management
+# tests provision through, is set up once by scripts/ensure-mqttv5-certificate-signing.ps1 -KeyVaultName.
 trigger: none
 pr:
   autoCancel: true
