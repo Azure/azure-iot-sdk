@@ -155,9 +155,9 @@ $response = Invoke-DpsService Get
 if ($response.StatusCode -notin 200, 404) { throw "Could not read enrollment group $EnrollmentGroupId (HTTP $($response.StatusCode))." }
 $group = if ($response.StatusCode -eq 200) { $response.Content | ConvertFrom-Json -Depth 20 }
 $primaryKey = $group.attestation.symmetricKey.primaryKey
-$linked = $group -and $primaryKey -and $group.namespaceName -eq $NamespaceName -and
+$ready = $group -and $primaryKey -and $group.provisioningStatus -eq 'enabled' -and $group.namespaceName -eq $NamespaceName -and
     $group.certificateAuthorityName -eq $CertificateAuthorityName -and $group.certificatePolicyName -eq $CertificatePolicyName
-if (-not $linked) {
+if (-not $ready) {
     if (-not $primaryKey) {
         $primaryKey = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
         $secondaryKey = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
