@@ -86,14 +86,21 @@ try {
             $testArguments += @('--collect', 'XPlat Code Coverage', '--', 'xunit.parallelizeAssembly=true')
         }
         'longhaul' {
+            # LONGHAUL_SCENARIO: a LonghaulScenario trait value; *MQTTv5Hub scenarios use the *_MQTTV5 configuration.
+            $scenario = $env:LONGHAUL_SCENARIO
+            if (-not $scenario) { throw 'Missing LONGHAUL_SCENARIO.' }
+            $suffix = if ($scenario -like '*MQTTv5Hub') { '_MQTTV5' } else { '' }
             foreach ($name in @('IOTHUB_HOSTNAME', 'IOT_DPS_CONNECTION_STRING', 'IOT_DPS_ID_SCOPE')) {
-                if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Missing $name in test configuration." }
+                if (-not [Environment]::GetEnvironmentVariable("$name$suffix")) { throw "Missing $name$suffix in test configuration." }
             }
-            # The longhaul device is provisioned once; a stalled assignment fails the whole run.
-            $env:E2E_WARM_UP_DPS = 'true'
+            # The longhaul device is provisioned once; a stalled assignment fails the whole run. The warm-up
+            # registers devices on the MQTTv3 hub's DPS only.
+            if (-not $suffix) { $env:E2E_WARM_UP_DPS = 'true' }
             $env:LONGHAUL_OUTPUT_DIRECTORY = Join-Path $env:BUILD_SOURCESDIRECTORY 'longhaul-results'
             New-Item -ItemType Directory -Force $env:LONGHAUL_OUTPUT_DIRECTORY | Out-Null
-            $testArguments += @('--filter', 'Category=Longhaul&LonghaulScenario=UnifiedMQTTv3Hub')
+            # The client's own traces, to diagnose a stall the analysis only shows as failing operations.
+            $env:E2E_CLIENT_TRACE_FILE = Join-Path $env:LONGHAUL_OUTPUT_DIRECTORY "$scenario-client-trace.log"
+            $testArguments += @('--filter', "Category=Longhaul&LonghaulScenario=$scenario")
             $testArguments += @('--logger', 'console;verbosity=normal', '--', 'xUnit.DiagnosticMessages=true')
         }
         default { throw 'Unknown test suite.' }
@@ -105,7 +112,7 @@ try {
         if ($LASTEXITCODE -ne 0) { $exitCode = $LASTEXITCODE }
     }
     if ($exitCode -eq 0 -and $env:E2E_SUITE -eq 'longhaul' -and
-        -not (Test-Path (Join-Path $env:LONGHAUL_OUTPUT_DIRECTORY 'UnifiedMQTTv3Hub.json'))) {
+        -not (Test-Path (Join-Path $env:LONGHAUL_OUTPUT_DIRECTORY "$scenario.json"))) {
         throw 'Longhaul produced no report; the test may have been skipped or the filter matched no tests.'
     }
 }

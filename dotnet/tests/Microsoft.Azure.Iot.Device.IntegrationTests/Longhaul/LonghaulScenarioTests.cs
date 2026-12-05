@@ -25,8 +25,8 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Longhaul
     /// to <see cref="LonghaulSettings.OutputDirectory"/> and fails if the analysis breaches a threshold.
     /// </summary>
     /// <remarks>
-    /// Skipped unless <c>LONGHAUL_DURATION_MINUTES</c> is set. The longhaul-dotnet workflow runs these; the regular e2e
-    /// workflows exclude <c>Category=Longhaul</c>.
+    /// Skipped unless <c>LONGHAUL_DURATION_MINUTES</c> is set. The longhaul-dotnet pipeline runs these, one scenario per
+    /// job; the regular e2e pipelines exclude <c>Category=Longhaul</c>.
     /// </remarks>
     [Trait("Category", "Longhaul")]
     public class LonghaulScenarioTests
