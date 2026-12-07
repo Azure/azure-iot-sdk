@@ -17,7 +17,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Telemetry
     /// </summary>
     public class TelemetryClient : IDisposable
     {
-        private bool _isDisposed = false;
+        private volatile bool _isDisposed = false;
 
         private const string ClassicTelemetryTopic = "devices/" + IConnectionClient.DeviceIdPlaceholder + "/messages/events/";
         internal const string DeviceBoundMessagesTopicFormat = "devices/" + IConnectionClient.DeviceIdPlaceholder + "/messages/devicebound/";
@@ -42,7 +42,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Telemetry
         /// Every handler is invoked and awaited in the order it was added. Messages are delivered one at a time, in the
         /// order they were received, and off the connection's receive path, so a handler may await other operations of
         /// this client. The connection layer acknowledges the MQTT message before dispatching it, independently of
-        /// whether a handler completes successfully.
+        /// whether a handler completes successfully. Messages still waiting for delivery when this client is disposed are
+        /// not delivered.
         /// This feature currently only works with MQTTv3 IoT Hubs.
         /// </remarks>
         /// <exception cref="InvalidOperationException">Thrown when adding a handler if the connection client opted out of cloud-to-device messages (see <see cref="ConnectionClientOptions.EnableCloudToDeviceMessages"/>).</exception>
@@ -231,14 +232,24 @@ namespace Microsoft.Azure.Iot.Device.Unified.Telemetry
         }
 
         // Delivers a message once the previous delivery finishes, so that messages reach the handlers one at a time and in
-        // the order they were received, off the underlying MQTT client's receive path. Never faults.
+        // the order they were received, off the underlying MQTT client's receive path. Skipped once this client is disposed.
+        // Never faults.
         private async Task DeliverCloudToDeviceMessageAfterAsync(Task previousDelivery, CloudToDeviceTelemetry message)
         {
             await previousDelivery;
 
             try
             {
-                await Task.Run(() => _cloudToDeviceTelemetryReceived.InvokeAsync(message));
+                await Task.Run(() =>
+                {
+                    if (_isDisposed)
+                    {
+                        Trace.TraceWarning("Dropped a cloud-to-device message because the telemetry client was disposed before it could be delivered.");
+                        return Task.CompletedTask;
+                    }
+
+                    return _cloudToDeviceTelemetryReceived.InvokeAsync(message);
+                });
             }
             catch (Exception e)
             {
@@ -252,13 +263,13 @@ namespace Microsoft.Azure.Iot.Device.Unified.Telemetry
         /// <param name="disposing">true to release both managed and unmanaged resources; false to releases only unmanaged resources.</param>
         public void Dispose(bool disposing)
         {
+            // Set first, so that messages still waiting for delivery are not delivered once this returns.
+            _isDisposed = true;
             _connection.PublishReceivedAsync -= HandleReceivedMqttPublish;
             if (disposing)
             {
                 _connection.Dispose();
             }
-
-            _isDisposed = true;
         }
 
         /// <summary>
@@ -268,9 +279,9 @@ namespace Microsoft.Azure.Iot.Device.Unified.Telemetry
         {
             GC.SuppressFinalize(this);
 
+            _isDisposed = true;
             _connection.PublishReceivedAsync -= HandleReceivedMqttPublish;
             _connection.Dispose();
-            _isDisposed = true;
         }
     }
 }
