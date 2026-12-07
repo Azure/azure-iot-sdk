@@ -32,12 +32,17 @@ namespace Microsoft.Azure.Iot.Device.Unified.Telemetry
 
         private readonly AsyncEvent<CloudToDeviceTelemetry> _cloudToDeviceTelemetryReceived = new();
 
+        private readonly object _cloudToDeviceDeliveryLock = new();
+        private Task _lastCloudToDeviceDelivery = Task.CompletedTask;
+
         /// <summary>
         /// An event that executes whenever this device receives a cloud-to-device message from IoT hub.
         /// </summary>
         /// <remarks>
-        /// Every handler is invoked and awaited in the order it was added. The connection layer acknowledges the MQTT
-        /// message before dispatching it, independently of whether a handler completes successfully.
+        /// Every handler is invoked and awaited in the order it was added. Messages are delivered one at a time, in the
+        /// order they were received, and off the connection's receive path, so a handler may await other operations of
+        /// this client. The connection layer acknowledges the MQTT message before dispatching it, independently of
+        /// whether a handler completes successfully.
         /// This feature currently only works with MQTTv3 IoT Hubs.
         /// </remarks>
         /// <exception cref="InvalidOperationException">Thrown when adding a handler if the connection client opted out of cloud-to-device messages (see <see cref="ConnectionClientOptions.EnableCloudToDeviceMessages"/>).</exception>
@@ -145,14 +150,14 @@ namespace Microsoft.Azure.Iot.Device.Unified.Telemetry
             MqttAckValidator.ThrowIfPubackHasErrorCode(puback);
         }
 
-        private async Task HandleReceivedMqttPublish(MqttPublishReceivedEventArgs args)
+        private Task HandleReceivedMqttPublish(MqttPublishReceivedEventArgs args)
         {
             if (!args.Publish.Topic.StartsWith("devices/", StringComparison.Ordinal) || !args.Publish.Topic.Contains("/messages/devicebound/"))
             {
                 // The publish is not relevant to this client, so ignore it. This check needs to happen prior to checking the deviceId within the topic b/c deviceId is
                 // not available until after provisioning finishes and this client may be setup prior to provisioning. This allows this client to ignore DPS
                 // publishes without needing to know the deviceId.
-                return;
+                return Task.CompletedTask;
             }
 
             var connectionContext = _connection.GetCurrentConnectionContext();
@@ -161,7 +166,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Telemetry
             {
                 // Should never happen?
                 Trace.TraceWarning("Cannot handle a received MQTT message while disconnected");
-                return;
+                return Task.CompletedTask;
             }
 
             var expectedDeviceBoundMessagesTopic = DeviceBoundMessagesTopicFormat.Replace(IConnectionClient.DeviceIdPlaceholder, connectionContext.DeviceId, StringComparison.Ordinal);
@@ -213,8 +218,31 @@ namespace Microsoft.Azure.Iot.Device.Unified.Telemetry
                         }
                     }
 
-                    await _cloudToDeviceTelemetryReceived.InvokeAsync(receivedCloudToDeviceMessage);
+                    // Not awaited: the underlying MQTT client reports a lost connection, and so reconnects, only once received
+                    // publish handlers return, so a handler waiting here for a reconnection would wait forever.
+                    lock (_cloudToDeviceDeliveryLock)
+                    {
+                        _lastCloudToDeviceDelivery = DeliverCloudToDeviceMessageAfterAsync(_lastCloudToDeviceDelivery, receivedCloudToDeviceMessage);
+                    }
                 }
+            }
+
+            return Task.CompletedTask;
+        }
+
+        // Delivers a message once the previous delivery finishes, so that messages reach the handlers one at a time and in
+        // the order they were received, off the underlying MQTT client's receive path. Never faults.
+        private async Task DeliverCloudToDeviceMessageAfterAsync(Task previousDelivery, CloudToDeviceTelemetry message)
+        {
+            await previousDelivery;
+
+            try
+            {
+                await Task.Run(() => _cloudToDeviceTelemetryReceived.InvokeAsync(message));
+            }
+            catch (Exception e)
+            {
+                Trace.TraceError("A cloud-to-device message handler threw an exception. {0}", e);
             }
         }
 
