@@ -4,7 +4,8 @@
 parameters:
   - name: revision
     type: string
-    default: b96d2aa2eb2b36e1e4dfbdb04aa56cf3dccecf8a
+    # Azure/iot-sdks-e2e-fx#485: Remove-LeftoverAzureResourceGroups -Wait.
+    default: b5c9907e5c0e61bf43937b62ba2569356d81c740
 
 steps:
   - bash: |
