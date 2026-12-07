@@ -2193,24 +2193,36 @@ namespace Microsoft.Azure.Iot.Device
 
         private async Task<TResp> PerformWhileRespectingConnectionState<TResp>(Func<CancellationToken, Task<TResp>> funcToRetry, CancellationToken cancellationToken)
         {
-            // Assume an open connection to start, but increment this by one if MqttClientNotConnectedException is thrown to counteract that assumption
-            using ManualResetEventSlim latch = new();
-            latch.Set();
+            // Completed while the connection is assumed to be up, and replaced by a pending one when this operation finds it
+            // lost. Waited on asynchronously, so that an operation waiting for a reconnection does not hold a thread.
+            object latchLock = new();
+            TaskCompletionSource latch = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            latch.SetResult();
 
-            // Release the latch, tolerating this operation having already completed and disposed it in a race with the
-            // connection event that is releasing it. The connection event (a device presence flow completing, or an
-            // unrecoverable fault) fires on the connection layer's threads and may capture this subscriber an instant
-            // before the finally below removes it, so a disposed latch here is expected and simply means there is
-            // nothing left to release. Swallowing it keeps that race from propagating into -- and aborting -- the fault
-            // notification path that raises it.
             void ReleaseLatch()
             {
-                try
+                lock (latchLock)
                 {
-                    latch.Set();
+                    latch.TrySetResult();
                 }
-                catch (ObjectDisposedException)
+            }
+
+            void ResetLatch()
+            {
+                lock (latchLock)
                 {
+                    if (latch.Task.IsCompleted)
+                    {
+                        latch = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    }
+                }
+            }
+
+            Task WaitForLatchAsync(CancellationToken cancellationToken)
+            {
+                lock (latchLock)
+                {
+                    return latch.Task.WaitAsync(cancellationToken);
                 }
             }
 
@@ -2280,7 +2292,7 @@ namespace Microsoft.Azure.Iot.Device
                     }
                     catch (MqttClientNotConnectedException)
                     {
-                        latch.Reset(); // No-op if the HandleDisconnection already reset this latch. Only here because there is a chance that this method was called while MQTT client was disconnected
+                        ResetLatch(); // No-op if the HandleDisconnection already reset this latch. Only here because there is a chance that this method was called while MQTT client was disconnected
 
                         if (Volatile.Read(ref connectionEventCount) != connectionEventCountBeforeAttempt)
                         {
@@ -2311,7 +2323,7 @@ namespace Microsoft.Azure.Iot.Device
 
                         try
                         {
-                            latch.Wait(connectionLifetimeCancellation.Token); // Wait for device birth flow to finish before resuming this feature client-level traffic
+                            await WaitForLatchAsync(connectionLifetimeCancellation.Token); // Wait for device birth flow to finish before resuming this feature client-level traffic
                         }
                         catch (OperationCanceledException)
                         {
