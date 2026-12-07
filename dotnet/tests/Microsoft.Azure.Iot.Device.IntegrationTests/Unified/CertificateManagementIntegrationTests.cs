@@ -116,7 +116,9 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
         {
             if (!testAgainstClassicHub)
             {
-                Assert.Skip("MQTTv5 hub certificate renewal is not implemented.");
+                // DPS certificate issuance for MQTTv5 is covered by the symmetric-key test above; the MQTTv5
+                // connection has no certificate signing request (ConnectionClient.SendCertificateSigningRequestAsync).
+                Assert.Skip("Certificate signing through the hub is not implemented for MQTTv5 connections.");
             }
 
             using CancellationTokenSource cts = new();

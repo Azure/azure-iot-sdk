@@ -54,6 +54,7 @@ jobs:
                 '.azure-pipelines/ci-dotnet-e2e-mqttv5.yml',
                 '.azure-pipelines/templates/jobs-e2e-mqttv5.yml',
                 '.azure-pipelines/templates/jobs-e2e-gate.yml',
+                '.azure-pipelines/scripts/ensure-mqttv5-certificate-signing.ps1',
                 '.azure-pipelines/scripts/import-test-config.ps1',
                 '.azure-pipelines/scripts/protect-test-config.ps1',
                 '.azure-pipelines/scripts/provision-mqttv5.ps1',
