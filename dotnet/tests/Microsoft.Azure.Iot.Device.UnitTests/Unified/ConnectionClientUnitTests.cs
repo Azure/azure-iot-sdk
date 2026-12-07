@@ -1447,6 +1447,58 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             }
         }
 
+        /// <summary>
+        /// An operation that finds the connection lost returns to its caller while it waits for the reconnection, rather
+        /// than blocking the caller's thread.
+        /// </summary>
+        [Fact]
+        public async Task OperationWaitingForReconnectionDoesNotBlockItsCaller()
+        {
+            using MockConnectionMqttClient mockMqttClient = new();
+            using ConnectionClient connectionClient = new(new()
+            {
+                MqttClient = mockMqttClient,
+                ConnectionRetryPolicy = new ExponentialBackoffRetryPolicy(uint.MaxValue, TimeSpan.Zero, useJitter: false),
+            });
+            await connectionClient.ConnectToHubAsync(GetMockConnectionContext(false), TestContext.Current.CancellationToken);
+
+            // The connection drops while the operation is being sent, and the client does not reconnect until the test
+            // reports the drop.
+            mockMqttClient.OnPublish = _ =>
+            {
+                mockMqttClient.SimulateConnectionDroppedBeforeDisconnectCallback();
+                throw new MqttClientNotConnectedException("Connection lost.");
+            };
+
+            // Not Task.Run, which would wait for the operation itself rather than for the call to return.
+            Task<Task<MqttPublishAck>> call = Task.Factory.StartNew(
+                () => connectionClient.PublishAsync(
+                    new MqttPublish()
+                    {
+                        Topic = "devices/test/messages/events/",
+                        QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce,
+                    },
+                    TestContext.Current.CancellationToken),
+                TestContext.Current.CancellationToken,
+                TaskCreationOptions.None,
+                TaskScheduler.Default);
+
+            try
+            {
+                Task<MqttPublishAck> pendingOperation = await call.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                Assert.False(pendingOperation.IsCompleted);
+            }
+            finally
+            {
+                mockMqttClient.OnPublish = null;
+                await mockMqttClient.SimulateServerDisconnectAsync(MqttDisconnectReason.KeepAliveTimeout);
+            }
+
+            // The client reconnects, then sends the operation.
+            await (await call).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            Assert.Equal(2, mockMqttClient.ConnectAttemptCount);
+        }
+
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
