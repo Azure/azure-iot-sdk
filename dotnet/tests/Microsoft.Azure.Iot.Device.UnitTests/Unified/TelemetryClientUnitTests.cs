@@ -400,6 +400,45 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         }
 
         [Fact]
+        public async Task CloudToDeviceTelemetryReceivedAsync_DoesNotDeliverPendingMessagesAfterDispose()
+        {
+            MockFeatureConnectionClient connection = new()
+            {
+                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv3, DeviceId),
+            };
+            TelemetryClient telemetryClient = new(connection);
+            TaskCompletionSource firstHandlerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource completeFirstHandler = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            CloudToDeviceMessageCollector received = new();
+            telemetryClient.CloudToDeviceTelemetryReceivedAsync += async message =>
+            {
+                if (message.MessageId == "1")
+                {
+                    firstHandlerStarted.SetResult();
+                    await completeFirstHandler.Task;
+                }
+
+                await received.HandleAsync(message);
+            };
+
+            try
+            {
+                await connection.SimulateReceiveAsync(new MqttPublish { Topic = $"devices/{DeviceId}/messages/devicebound/%24.mid=1" });
+                await firstHandlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                await connection.SimulateReceiveAsync(new MqttPublish { Topic = $"devices/{DeviceId}/messages/devicebound/%24.mid=2" });
+                telemetryClient.Dispose();
+            }
+            finally
+            {
+                completeFirstHandler.TrySetResult();
+            }
+
+            Assert.Equal(["1"], (await received.WaitForMessagesAsync(1)).Select(message => message.MessageId));
+            await Task.Delay(100, TestContext.Current.CancellationToken);
+            Assert.Single(await received.WaitForMessagesAsync(0));
+        }
+
+        [Fact]
         public async Task SendTelemetryAsync_Classic_PublishesToEventsTopicWithPropertyBag()
         {
             MockFeatureConnectionClient connection = new()
