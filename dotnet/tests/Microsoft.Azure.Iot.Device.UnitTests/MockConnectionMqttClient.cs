@@ -166,6 +166,15 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         }
 
         /// <summary>
+        /// Drop the connection without raising the disconnect callback yet, as MQTTnet does while it tears a lost
+        /// connection down.
+        /// </summary>
+        public void SimulateConnectionDroppedBeforeDisconnectCallback()
+        {
+            _isConnected = false;
+        }
+
+        /// <summary>
         /// Raise the disconnect callback without actually disconnecting, reproducing MQTTnet's habit of raising it
         /// more times than there were real disconnects.
         /// </summary>
