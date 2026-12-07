@@ -5,6 +5,7 @@ using Google.Protobuf;
 using Microsoft.Azure.Iot.Device.Models.DirectMethods;
 using Microsoft.Azure.Iot.Device.Mqtt;
 using Microsoft.Azure.Iot.Device.Models;
+using Microsoft.Azure.Iot.Device.Unified.Connection;
 using Microsoft.Azure.Iot.Device.Unified.DirectMethods;
 using System.Text;
 using Xunit;
@@ -40,13 +41,58 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
                 QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce,
             });
 
+            MqttPublish responsePublish = await connection.WaitForPublishedMessagesAsync(1);
             Assert.NotNull(invokedArgs);
             Assert.Equal("reboot", invokedArgs!.MethodName);
             Assert.Equal("{\"delaySeconds\":0}", Encoding.UTF8.GetString(invokedArgs.Payload!));
 
-            MqttPublish responsePublish = Assert.Single(connection.PublishedMessages);
+            Assert.Single(connection.PublishedMessages);
             Assert.Equal("$iothub/methods/res/200/?$rid=42", responsePublish.Topic);
             Assert.Equal(responseBody, responsePublish.Payload);
+        }
+
+        [Fact]
+        public async Task Classic_ResponseWaitingForReconnectionDoesNotBlockReceivedPublishDelivery()
+        {
+            MockConnectionMqttClient mqttClient = new();
+            ConnectionClient connectionClient = new(new() { MqttClient = mqttClient });
+            using DirectMethodClient directMethodClient = new(connectionClient);
+            directMethodClient.DirectMethodInvokedAsync += _ => Task.FromResult(new DirectMethodResponse() { Status = 200 });
+            await connectionClient.ConnectToHubAsync(
+                MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv3, DeviceId),
+                TestContext.Current.CancellationToken);
+
+            // The connection drops while the response is being sent.
+            TaskCompletionSource responseAttempted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            mqttClient.OnPublish = _ =>
+            {
+                mqttClient.SimulateConnectionDroppedBeforeDisconnectCallback();
+                responseAttempted.TrySetResult();
+                throw new MqttClientNotConnectedException("Connection lost.");
+            };
+
+            // MQTTnet raises the disconnect callback, and so reconnects, only once the received publish's handlers
+            // return, so a handler that waits for the reconnection never returns.
+            Task delivery = Task.Run(() => mqttClient.SimulatePublishReceivedAsync(new MqttPublish()
+            {
+                Topic = "$iothub/methods/POST/reboot/?$rid=42",
+                QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce,
+            }), TestContext.Current.CancellationToken);
+            await delivery.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            await responseAttempted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+            mqttClient.OnPublish = null;
+            await mqttClient.SimulateServerDisconnectAsync(MqttDisconnectReason.KeepAliveTimeout);
+
+            // The client reconnects, then sends the response.
+            using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            while (!mqttClient.SentMqttTrafficInOrder.Any(traffic => traffic.Publish?.Topic == "$iothub/methods/res/200/?$rid=42"))
+            {
+                await Task.Delay(10, timeout.Token);
+            }
+
+            Assert.Equal(2, mqttClient.ConnectAttemptCount);
         }
 
         [Fact]

@@ -112,14 +112,14 @@ namespace Microsoft.Azure.Iot.Device.Unified.DirectMethods
             return Task.FromResult(DirectMethodProbeAck.Accepted());
         }
 
-        private async Task HandleReceivedMqttPublish(MqttPublishReceivedEventArgs args)
+        private Task HandleReceivedMqttPublish(MqttPublishReceivedEventArgs args)
         {
             if (!args.Publish.Topic.StartsWith("$iothub/methods/", StringComparison.Ordinal))
             {
                 // The publish is not relevant to this client, so ignore it. This check needs to happen prior to checking the deviceId within the topic b/c deviceId is
                 // not available until after provisioning finishes and this client may be setup prior to provisioning. This allows this client to ignore DPS
                 // publishes without needing to know the deviceId.
-                return;
+                return Task.CompletedTask;
             }
 
             var currentConnectionContext = _connection.GetCurrentConnectionContext();
@@ -128,13 +128,13 @@ namespace Microsoft.Azure.Iot.Device.Unified.DirectMethods
             {
                 // This should never happen barring some race condition?
                 Trace.TraceWarning("Received a direct method request, but the connection was lost. Ignoring it.");
-                return;
+                return Task.CompletedTask;
             }
 
             if (currentConnectionContext.ConnectionProfile == IotHubConnectionType.Mqttv5)
             {
                 // The underlying MQTTv5 DirectMethodClient handles this flow
-                return;
+                return Task.CompletedTask;
             }
 
             // Parse and respond to the direct method according the classic direct method mqtt communication pattern
@@ -143,14 +143,14 @@ namespace Microsoft.Azure.Iot.Device.Unified.DirectMethods
             if (!args.Publish.Topic.StartsWith(ClassicDirectMethodsRequestTopic, StringComparison.Ordinal))
             {
                 // The message isn't relevant to this client
-                return;
+                return Task.CompletedTask;
             }
 
             Func<DirectMethodRequestReceivedEventArgs, Task<DirectMethodResponse>>? handler = _directMethodInvoked.Handler;
             if (handler == null)
             {
                 Trace.TraceError("Received a direct method request, but no handler was set on this client to handle it.");
-                return;
+                return Task.CompletedTask;
             }
 
             byte[] payload = args.Publish.Payload;
@@ -172,8 +172,29 @@ namespace Microsoft.Azure.Iot.Device.Unified.DirectMethods
                 MethodName = methodName,
             };
 
-            DirectMethodResponse methodResponse = await handler.Invoke(methodRequest);
+            // Not awaited: the underlying MQTT client reports a lost connection, and so reconnects, only once received
+            // publish handlers return, so a handler or response waiting here for a reconnection would wait forever.
+            _ = Task.Run(() => RespondToClassicDirectMethodAsync(handler, methodRequest, requestId));
+            return Task.CompletedTask;
+        }
 
+        private async Task RespondToClassicDirectMethodAsync(
+            Func<DirectMethodRequestReceivedEventArgs, Task<DirectMethodResponse>> handler,
+            DirectMethodRequestReceivedEventArgs methodRequest,
+            string? requestId)
+        {
+            try
+            {
+                await SendClassicDirectMethodResponseAsync(await handler.Invoke(methodRequest), requestId);
+            }
+            catch (Exception e)
+            {
+                Trace.TraceError("Failed to handle direct method {0} for request Id {1}. {2}", methodRequest.MethodName, requestId, e);
+            }
+        }
+
+        private async Task SendClassicDirectMethodResponseAsync(DirectMethodResponse methodResponse, string? requestId)
+        {
             string responsePublishTopic = string.Format(CultureInfo.InvariantCulture, ClassicDirectMethodsResponseTopicFormat, methodResponse.Status, requestId);
             MqttPublish publish = new MqttPublish()
             {
