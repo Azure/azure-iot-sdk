@@ -24,12 +24,8 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
                 CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv3, DeviceId),
             };
             using TelemetryClient telemetryClient = new(connection);
-            List<CloudToDeviceTelemetry> receivedMessages = new();
-            telemetryClient.CloudToDeviceTelemetryReceivedAsync += message =>
-            {
-                receivedMessages.Add(message);
-                return Task.CompletedTask;
-            };
+            CloudToDeviceMessageCollector received = new();
+            telemetryClient.CloudToDeviceTelemetryReceivedAsync += received.HandleAsync;
             byte[] payload = Encoding.UTF8.GetBytes("hello");
             MockMqttPublishReceivedEventArgs args = new()
             {
@@ -45,7 +41,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
 
             await connection.SimulateReceiveAsync(args);
 
-            CloudToDeviceTelemetry message = Assert.Single(receivedMessages);
+            CloudToDeviceTelemetry message = Assert.Single(await received.WaitForMessagesAsync(1));
             Assert.Equal(payload, message.Payload);
             Assert.Equal("message/1", message.MessageId);
             Assert.Equal("correlation 1", message.CorrelationId);
@@ -70,12 +66,8 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
                 CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv3, DeviceId),
             };
             using TelemetryClient telemetryClient = new(connection);
-            List<CloudToDeviceTelemetry> receivedMessages = new();
-            telemetryClient.CloudToDeviceTelemetryReceivedAsync += message =>
-            {
-                receivedMessages.Add(message);
-                return Task.CompletedTask;
-            };
+            CloudToDeviceMessageCollector received = new();
+            telemetryClient.CloudToDeviceTelemetryReceivedAsync += received.HandleAsync;
             MockMqttPublishReceivedEventArgs args = new()
             {
                 Publish = new MqttPublish
@@ -88,7 +80,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
 
             await connection.SimulateReceiveAsync(args);
 
-            CloudToDeviceTelemetry message = Assert.Single(receivedMessages);
+            CloudToDeviceTelemetry message = Assert.Single(await received.WaitForMessagesAsync(1));
             Assert.Empty(message.Payload);
             Assert.Equal(propertyBag.Length == 0 ? null : "message-1", message.MessageId);
             Assert.Equal(propertyBag.Length == 0 ? null : "correlation-1", message.CorrelationId);
@@ -115,12 +107,8 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
                     : null,
             };
             using TelemetryClient telemetryClient = new(connection);
-            List<CloudToDeviceTelemetry> receivedMessages = new();
-            telemetryClient.CloudToDeviceTelemetryReceivedAsync += message =>
-            {
-                receivedMessages.Add(message);
-                return Task.CompletedTask;
-            };
+            CloudToDeviceMessageCollector received = new();
+            telemetryClient.CloudToDeviceTelemetryReceivedAsync += received.HandleAsync;
             MockMqttPublishReceivedEventArgs args = new()
             {
                 Publish = new MqttPublish { Topic = topic, QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce },
@@ -128,7 +116,15 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
 
             await connection.SimulateReceiveAsync(args);
 
-            Assert.Empty(receivedMessages);
+            // Messages are delivered in order, so once a later message is delivered, an ignored one can no longer be.
+            connection.CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv3, DeviceId);
+            await connection.SimulateReceiveAsync(new MqttPublish
+            {
+                Topic = $"devices/{DeviceId}/messages/devicebound/",
+                Payload = Encoding.UTF8.GetBytes("later"),
+            });
+            CloudToDeviceTelemetry message = Assert.Single(await received.WaitForMessagesAsync(1));
+            Assert.Equal(Encoding.UTF8.GetBytes("later"), message.Payload);
             Assert.False(args.IsAcknowledged);
         }
 
@@ -137,12 +133,8 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         {
             MockFeatureConnectionClient connection = new();
             using TelemetryClient telemetryClient = new(connection);
-            List<CloudToDeviceTelemetry> receivedMessages = new();
-            telemetryClient.CloudToDeviceTelemetryReceivedAsync += message =>
-            {
-                receivedMessages.Add(message);
-                return Task.CompletedTask;
-            };
+            CloudToDeviceMessageCollector received = new();
+            telemetryClient.CloudToDeviceTelemetryReceivedAsync += received.HandleAsync;
 
             foreach (string deviceId in new[] { DeviceId, "reassignedDeviceId" })
             {
@@ -155,14 +147,20 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             }
 
             await connection.SimulateReceiveAsync(new MqttPublish { Topic = $"devices/{DeviceId}/messages/devicebound/" });
+            await connection.SimulateReceiveAsync(new MqttPublish
+            {
+                Topic = "devices/reassignedDeviceId/messages/devicebound/",
+                Payload = Encoding.UTF8.GetBytes("later"),
+            });
 
-            Assert.Collection(receivedMessages,
+            Assert.Collection(await received.WaitForMessagesAsync(3),
                 message => Assert.Equal(Encoding.UTF8.GetBytes(DeviceId), message.Payload),
-                message => Assert.Equal(Encoding.UTF8.GetBytes("reassignedDeviceId"), message.Payload));
+                message => Assert.Equal(Encoding.UTF8.GetBytes("reassignedDeviceId"), message.Payload),
+                message => Assert.Equal(Encoding.UTF8.GetBytes("later"), message.Payload));
         }
 
         [Fact]
-        public async Task CloudToDeviceTelemetryReceivedAsync_AwaitsHandlerWithoutAcknowledging()
+        public async Task CloudToDeviceTelemetryReceivedAsync_DeliversOffReceivePathWithoutAcknowledging()
         {
             MockFeatureConnectionClient connection = new()
             {
@@ -171,10 +169,12 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             using TelemetryClient telemetryClient = new(connection);
             TaskCompletionSource handlerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource completeHandler = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource handlerCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
             telemetryClient.CloudToDeviceTelemetryReceivedAsync += async _ =>
             {
                 handlerStarted.SetResult();
                 await completeHandler.Task;
+                handlerCompleted.SetResult();
             };
             MockMqttPublishReceivedEventArgs args = new()
             {
@@ -185,86 +185,132 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
                 },
             };
 
-            Task receiveTask = connection.SimulateReceiveAsync(args);
             try
             {
-                await handlerStarted.Task.WaitAsync(TestContext.Current.CancellationToken);
-                Assert.False(args.IsAcknowledged);
-                Assert.False(receiveTask.IsCompleted);
+                // The receive path returns while the handler is still running.
+                await connection.SimulateReceiveAsync(args).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                Assert.False(handlerCompleted.Task.IsCompleted);
             }
             finally
             {
                 completeHandler.TrySetResult();
-                await receiveTask.WaitAsync(TestContext.Current.CancellationToken);
             }
 
+            await handlerCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
             Assert.False(args.IsAcknowledged);
         }
 
         [Fact]
-        public async Task CloudToDeviceTelemetryReceivedAsync_AwaitsEveryHandlerWithoutAcknowledging()
+        public async Task CloudToDeviceTelemetryReceivedAsync_DeliversMessagesOneAtATimeInOrder()
         {
             MockFeatureConnectionClient connection = new()
             {
                 CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv3, DeviceId),
             };
             using TelemetryClient telemetryClient = new(connection);
+            TaskCompletionSource firstHandlerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource completeFirstHandler = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            bool secondHandlerRan = false;
-            telemetryClient.CloudToDeviceTelemetryReceivedAsync += async _ => await completeFirstHandler.Task;
-            telemetryClient.CloudToDeviceTelemetryReceivedAsync += _ =>
+            TaskCompletionSource secondHandlerRan = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool secondHandlerRanForFirstMessage = false;
+            telemetryClient.CloudToDeviceTelemetryReceivedAsync += async message =>
             {
-                secondHandlerRan = true;
-                return Task.CompletedTask;
-            };
-            MockMqttPublishReceivedEventArgs args = new()
-            {
-                Publish = new MqttPublish
+                if (message.MessageId == "1")
                 {
-                    Topic = $"devices/{DeviceId}/messages/devicebound/",
-                    QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce,
-                },
+                    firstHandlerStarted.SetResult();
+                    await completeFirstHandler.Task;
+                }
+            };
+            CloudToDeviceMessageCollector received = new();
+            telemetryClient.CloudToDeviceTelemetryReceivedAsync += message =>
+            {
+                secondHandlerRanForFirstMessage |= message.MessageId == "1";
+                return received.HandleAsync(message);
             };
 
-            Task receiveTask = connection.SimulateReceiveAsync(args);
             try
             {
-                Assert.False(args.IsAcknowledged);
-                Assert.False(receiveTask.IsCompleted);
+                // The receive path returns while the first message's handlers are still running.
+                for (int messageId = 1; messageId <= 3; messageId++)
+                {
+                    await connection.SimulateReceiveAsync(new MqttPublish { Topic = $"devices/{DeviceId}/messages/devicebound/%24.mid={messageId}" })
+                        .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                }
+
+                await firstHandlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                await Task.Delay(100, TestContext.Current.CancellationToken);
+                Assert.False(secondHandlerRanForFirstMessage);
+                Assert.Empty(await received.WaitForMessagesAsync(0));
             }
             finally
             {
                 completeFirstHandler.TrySetResult();
-                await receiveTask.WaitAsync(TestContext.Current.CancellationToken);
             }
 
-            Assert.True(secondHandlerRan);
-            Assert.False(args.IsAcknowledged);
+            Assert.Equal(["1", "2", "3"], (await received.WaitForMessagesAsync(3)).Select(message => message.MessageId));
         }
 
         [Fact]
-        public async Task CloudToDeviceTelemetryReceivedAsync_PropagatesHandlerFailureWithoutAcknowledging()
+        public async Task CloudToDeviceTelemetryReceivedAsync_HandlerFailureDoesNotStopLaterDeliveries()
         {
             MockFeatureConnectionClient connection = new()
             {
                 CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv3, DeviceId),
             };
             using TelemetryClient telemetryClient = new(connection);
-            InvalidOperationException failure = new("Handler failed.");
-            telemetryClient.CloudToDeviceTelemetryReceivedAsync += _ => Task.FromException(failure);
-            MockMqttPublishReceivedEventArgs args = new()
+            telemetryClient.CloudToDeviceTelemetryReceivedAsync += message => message.MessageId == "1"
+                ? Task.FromException(new InvalidOperationException("Handler failed."))
+                : Task.CompletedTask;
+            CloudToDeviceMessageCollector received = new();
+            telemetryClient.CloudToDeviceTelemetryReceivedAsync += received.HandleAsync;
+
+            await connection.SimulateReceiveAsync(new MqttPublish { Topic = $"devices/{DeviceId}/messages/devicebound/%24.mid=1" });
+            await connection.SimulateReceiveAsync(new MqttPublish { Topic = $"devices/{DeviceId}/messages/devicebound/%24.mid=2" });
+
+            Assert.Equal(["1", "2"], (await received.WaitForMessagesAsync(2)).Select(message => message.MessageId));
+        }
+
+        [Fact]
+        public async Task CloudToDeviceTelemetryReceivedAsync_HandlerWaitingForReconnectionDoesNotBlockReceivedPublishDelivery()
+        {
+            MockConnectionMqttClient mqttClient = new();
+            ConnectionClient connectionClient = new(new() { MqttClient = mqttClient });
+            using TelemetryClient telemetryClient = new(connectionClient);
+            TaskCompletionSource handlerCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            telemetryClient.CloudToDeviceTelemetryReceivedAsync += async message =>
             {
-                Publish = new MqttPublish
-                {
-                    Topic = $"devices/{DeviceId}/messages/devicebound/",
-                    QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce,
-                },
+                await telemetryClient.SendTelemetryAsync(new DeviceToCloudTelemetry() { Payload = message.Payload });
+                handlerCompleted.SetResult();
+            };
+            await connectionClient.ConnectToHubAsync(
+                MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv3, DeviceId),
+                TestContext.Current.CancellationToken);
+
+            // The connection drops while the handler is sending telemetry.
+            TaskCompletionSource sendAttempted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            mqttClient.OnPublish = _ =>
+            {
+                mqttClient.SimulateConnectionDroppedBeforeDisconnectCallback();
+                sendAttempted.TrySetResult();
+                throw new MqttClientNotConnectedException("Connection lost.");
             };
 
-            InvalidOperationException actual = await Assert.ThrowsAsync<InvalidOperationException>(() => connection.SimulateReceiveAsync(args));
+            // MQTTnet raises the disconnect callback, and so reconnects, only once the received publish's handlers
+            // return, so a handler that waits for the reconnection never returns.
+            Task delivery = Task.Run(() => mqttClient.SimulatePublishReceivedAsync(new MqttPublish()
+            {
+                Topic = $"devices/{DeviceId}/messages/devicebound/",
+                QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce,
+            }), TestContext.Current.CancellationToken);
+            await delivery.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            await sendAttempted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
-            Assert.Same(failure, actual);
-            Assert.False(args.IsAcknowledged);
+            mqttClient.OnPublish = null;
+            await mqttClient.SimulateServerDisconnectAsync(MqttDisconnectReason.KeepAliveTimeout);
+
+            // The client reconnects, then the handler's telemetry is sent.
+            await handlerCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            Assert.Equal(2, mqttClient.ConnectAttemptCount);
         }
 
         [Fact]
@@ -309,14 +355,12 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
                     QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce,
                 },
             };
-            bool handlerRan = false;
-            int acknowledgementsAtHandlerStart = 0;
+            TaskCompletionSource<int> acknowledgementsAtHandlerStart = new(TaskCreationOptions.RunContinuationsAsynchronously);
             if (hasHandler)
             {
                 telemetryClient.CloudToDeviceTelemetryReceivedAsync += _ =>
                 {
-                    handlerRan = true;
-                    acknowledgementsAtHandlerStart = args.AcknowledgeCount;
+                    acknowledgementsAtHandlerStart.SetResult(args.AcknowledgeCount);
                     return handlerThrows
                         ? Task.FromException(new InvalidOperationException("Handler failed."))
                         : Task.CompletedTask;
@@ -325,8 +369,11 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
 
             await mqttClient.SimulatePublishReceivedEventAsync(args);
 
-            Assert.Equal(hasHandler, handlerRan);
-            Assert.Equal(hasHandler ? 1 : 0, acknowledgementsAtHandlerStart);
+            if (hasHandler)
+            {
+                Assert.Equal(1, await acknowledgementsAtHandlerStart.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            }
+
             Assert.Equal(1, args.AcknowledgeCount);
         }
 
@@ -338,12 +385,8 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
                 CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv3, DeviceId),
             };
             TelemetryClient telemetryClient = new(connection);
-            List<CloudToDeviceTelemetry> receivedMessages = new();
-            telemetryClient.CloudToDeviceTelemetryReceivedAsync += message =>
-            {
-                receivedMessages.Add(message);
-                return Task.CompletedTask;
-            };
+            CloudToDeviceMessageCollector received = new();
+            telemetryClient.CloudToDeviceTelemetryReceivedAsync += received.HandleAsync;
             MockMqttPublishReceivedEventArgs args = new()
             {
                 Publish = new MqttPublish { Topic = $"devices/{DeviceId}/messages/devicebound/" },
@@ -352,7 +395,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
 
             await connection.SimulateReceiveAsync(args);
 
-            Assert.Empty(receivedMessages);
+            Assert.Empty(await received.WaitForMessagesAsync(0));
             Assert.False(args.IsAcknowledged);
         }
 
@@ -449,6 +492,38 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
 
             await Assert.ThrowsAsync<ObjectDisposedException>(
                 async () => await telemetryClient.SendTelemetryAsync(new DeviceToCloudTelemetry(), TestContext.Current.CancellationToken));
+        }
+
+        // Collects the cloud-to-device messages delivered to a handler, which runs off the receive path.
+        private sealed class CloudToDeviceMessageCollector
+        {
+            private readonly List<CloudToDeviceTelemetry> _messages = new();
+            private readonly SemaphoreSlim _delivered = new(0);
+
+            public Task HandleAsync(CloudToDeviceTelemetry message)
+            {
+                lock (_messages)
+                {
+                    _messages.Add(message);
+                }
+
+                _delivered.Release();
+                return Task.CompletedTask;
+            }
+
+            // Wait for the given number of further deliveries, then get every message delivered so far.
+            public async Task<List<CloudToDeviceTelemetry>> WaitForMessagesAsync(int count)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    Assert.True(await _delivered.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+                }
+
+                lock (_messages)
+                {
+                    return new(_messages);
+                }
+            }
         }
     }
 }
