@@ -15,12 +15,21 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         public bool AcknowledgeFails { get; init; }
         public bool RejectRepeatedAcknowledgements { get; init; }
 
-        public override Task AcknowledgeAsync(CancellationToken cancellationToken)
+        // Runs before the acknowledgement counts as sent, so a test can hold it in flight.
+        public Func<Task>? AcknowledgementSending { get; init; }
+
+        public override async Task AcknowledgeAsync(CancellationToken cancellationToken)
         {
+            if (AcknowledgementSending != null)
+            {
+                await AcknowledgementSending();
+            }
+
             AcknowledgeCount++;
-            return AcknowledgeFails || (RejectRepeatedAcknowledgements && AcknowledgeCount > 1)
-                ? Task.FromException(new InvalidOperationException("Acknowledgment failed."))
-                : Task.CompletedTask;
+            if (AcknowledgeFails || (RejectRepeatedAcknowledgements && AcknowledgeCount > 1))
+            {
+                throw new InvalidOperationException("Acknowledgment failed.");
+            }
         }
     }
 }

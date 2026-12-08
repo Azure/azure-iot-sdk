@@ -209,6 +209,20 @@ namespace Microsoft.Azure.Iot.Device
         // over was lost before its acknowledgement arrived.
         private long _disconnectionCount;
 
+        // Incremented, under _receivedPublishAcknowledgementLock, before each attempt to establish a connection. A
+        // received publish is only acknowledged while this is unchanged, because the underlying client sends an
+        // acknowledgement on whichever connection is current, where the publish's packet identifier may name another
+        // publish.
+        private long _connectionAttemptNumber;
+
+        // Makes checking _connectionAttemptNumber and sending an acknowledgement atomic with respect to a new connection.
+        // Not disposed, since a deferred acknowledgement may run after this manager is disposed.
+        private readonly SemaphoreSlim _receivedPublishAcknowledgementLock = new(1);
+
+        // Bounds how long an acknowledgement on a stalled connection holds _receivedPublishAcknowledgementLock, and so
+        // delays other acknowledgements and the next connection.
+        private static readonly TimeSpan s_receivedPublishAcknowledgementTimeout = TimeSpan.FromSeconds(30);
+
         // Guards _isConnectionUp and _connectionLossNotification, so that each connection that came up is reported as
         // lost exactly once.
         private readonly object _connectionStateLock = new();
@@ -239,14 +253,8 @@ namespace Microsoft.Azure.Iot.Device
         {
             if (args.Publish.QualityOfServiceLevel != MqttQualityOfServiceLevel.AtMostOnce)
             {
-                try
-                {
-                    await args.AcknowledgeAsync(CancellationToken.None);
-                }
-                catch (Exception e)
-                {
-                    Trace.TraceError("Failed to acknowledge a received MQTT publish. {0}", e);
-                }
+                long connectionAttemptNumberAtReceipt = Interlocked.Read(ref _connectionAttemptNumber);
+                args.AcknowledgeOnReceivingConnectionAsync = () => AcknowledgeOnReceivingConnectionAsync(args, connectionAttemptNumberAtReceipt);
             }
 
             try
@@ -256,6 +264,32 @@ namespace Microsoft.Azure.Iot.Device
             catch (Exception e)
             {
                 Trace.TraceError("The publish handler threw while being notified of a publish. {0}", e);
+            }
+
+            await args.ReleaseAcknowledgementHoldAsync();
+        }
+
+        private async Task AcknowledgeOnReceivingConnectionAsync(MqttPublishReceivedEventArgs args, long connectionAttemptNumberAtReceipt)
+        {
+            await _receivedPublishAcknowledgementLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (Interlocked.Read(ref _connectionAttemptNumber) != connectionAttemptNumberAtReceipt)
+                {
+                    Trace.TraceInformation("Not acknowledging a received MQTT publish because the connection it was received on was replaced.");
+                    return;
+                }
+
+                using CancellationTokenSource timeoutCancellationToken = new(s_receivedPublishAcknowledgementTimeout);
+                await args.AcknowledgeAsync(timeoutCancellationToken.Token).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                Trace.TraceError("Failed to acknowledge a received MQTT publish. {0}", e);
+            }
+            finally
+            {
+                _receivedPublishAcknowledgementLock.Release();
             }
         }
 
@@ -935,6 +969,16 @@ namespace Microsoft.Azure.Iot.Device
             }
 
             MqttConnectAck connectResult;
+            await _receivedPublishAcknowledgementLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                Interlocked.Increment(ref _connectionAttemptNumber);
+            }
+            finally
+            {
+                _receivedPublishAcknowledgementLock.Release();
+            }
+
             // Observe the packet after handlers registered directly on the adapter, not just this manager's handlers.
             _underlyingMqttClient.ConnectingAsync += CaptureConnectSettingsAsync;
             try
