@@ -71,8 +71,8 @@ the shared MQTTv5 environment has no symmetric-key enrollment group for them.
    Role Based Access Control Administrator limited to those roles).
    For `ci-c-e2e`, `ci-dotnet` and `ci-dotnet-e2e-csr` pull requests and the ESP32 jobs, it also needs **Key Vault
    Secrets User** on the shared environment's vault (`sharedKeyVault`, default
-   `kv-aziotclb`), **IoT Hub Data Contributor** on its hub and **Azure Event Hubs
-   Data Receiver** on its Event Hub (`c/docs/eng/end-to-end-tests.md`).
+   `kv-aziotclb`), **IoT Hub Data Contributor** on its hub, **Device Provisioning Service
+   Data Contributor** on its DPS and **Azure Event Hubs Data Receiver** on its Event Hub (`c/docs/eng/end-to-end-tests.md`).
    `azureLocation` (default `centraluseuap`) sets the region of the environments
    the pipelines provision; the shared environment's region is fixed.
 3. Ensure the organization has Microsoft-hosted parallel-job capacity.
@@ -117,11 +117,13 @@ connection string (`ci-dotnet-e2e-csr`: and a bootstrap identity of its CSR grou
 `ReprovisioningAfterHubDeviceDeletion`: DPS cannot register a device again after its identity is deleted
 from the shared hub, which is linked to Azure Device Registry. In `ci-c-e2e`, each test job
 passes the service connection's Microsoft Entra tokens to the tests: for
-`https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`) and for
-`https://eventhubs.azure.net` (`IOTHUB_EVENTHUB_ACCESS_TOKEN`). The built-in Event
+`https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`), for
+`https://eventhubs.azure.net` (`IOTHUB_EVENTHUB_ACCESS_TOKEN`) and for
+`https://azure-devices-provisioning.net` (`IOT_DPS_SERVICE_ACCESS_TOKEN`, used for the DPS
+service calls when the configuration names the DPS by `IOT_DPS_SERVICE_HOSTNAME`). The built-in Event
 Hub-compatible endpoint accepts only shared access keys, so device telemetry is
 routed to an Event Hub with local authentication disabled, read with that token.
-Devices and DPS keep their own credentials. The CSR e2e jobs make no hub service
+Devices keep their own credentials. The CSR e2e jobs make no hub or DPS service
 calls and take no tokens. The samples jobs run on their own hub, so that their
 file-upload watchers do not compete with the e2e tests'
 (`scripts/run-c-samples.ps1`). On pull requests, `ci-c-e2e` skips provisioning:

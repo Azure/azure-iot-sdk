@@ -1381,13 +1381,48 @@ bool az_iot_e2e_https_request_auth(
 
 #define E2E_DPS_API_VERSION "2021-10-01"
 
-/** @brief The DPS service host and a SAS token from IOT_DPS_CONNECTION_STRING. */
-static bool dps_service_auth(e2e_conn_info* info, char* sas, size_t sas_size)
+/**
+ * @brief The DPS service host and the Authorization value of a DPS service call.
+ *
+ * With IOT_DPS_SERVICE_HOSTNAME and IOT_DPS_SERVICE_ACCESS_TOKEN both set: that host and
+ * "Bearer <token>" (Microsoft Entra ID; works on a DPS with local authentication disabled).
+ * Otherwise: the host of IOT_DPS_CONNECTION_STRING and a SAS token signed with its policy.
+ */
+static bool dps_service_authorization_get(
+    e2e_conn_info* info,
+    char* authorization,
+    size_t authorization_size)
 {
-  char cs[512];
-  return env_copy("IOT_DPS_CONNECTION_STRING", cs, sizeof(cs)) && e2e_conn_info_parse(cs, info)
+  char access_token[E2E_HUB_AUTHORIZATION_MAX];
+  memset(info, 0, sizeof(*info));
+  if (!env_copy_optional("IOT_DPS_SERVICE_HOSTNAME", info->host, sizeof(info->host))
+      || !env_copy_optional("IOT_DPS_SERVICE_ACCESS_TOKEN", access_token, sizeof(access_token)))
+  {
+    (void)fprintf(
+        stderr, "[e2e] IOT_DPS_SERVICE_HOSTNAME or IOT_DPS_SERVICE_ACCESS_TOKEN is too long\n");
+    return false;
+  }
+  if (info->host[0] != '\0' && access_token[0] != '\0')
+  {
+    const int length = snprintf(authorization, authorization_size, "Bearer %s", access_token);
+    if (length <= 0 || (size_t)length >= authorization_size)
+    {
+      (void)fprintf(stderr, "[e2e] IOT_DPS_SERVICE_ACCESS_TOKEN is too long\n");
+      return false;
+    }
+    return true;
+  }
+  char connection_string[512];
+  return env_copy("IOT_DPS_CONNECTION_STRING", connection_string, sizeof(connection_string))
+      && e2e_conn_info_parse(connection_string, info)
       && e2e_sas_token_create(
-             info->host, info->key_name, info->key, true, sas_expiry(), sas, sas_size);
+             info->host,
+             info->key_name,
+             info->key,
+             true,
+             sas_expiry(),
+             authorization,
+             authorization_size);
 }
 
 /**
@@ -1405,8 +1440,8 @@ static bool dps_service_call(
     int* out_status)
 {
   e2e_conn_info info;
-  char sas[512];
-  if (!dps_service_auth(&info, sas, sizeof(sas)))
+  char authorization[E2E_HUB_AUTHORIZATION_MAX];
+  if (!dps_service_authorization_get(&info, authorization, sizeof(authorization)))
   {
     return false;
   }
@@ -1416,7 +1451,7 @@ static bool dps_service_call(
       info.host,
       method,
       path,
-      sas,
+      authorization,
       NULL,
       NULL,
       body != NULL ? "application/json" : NULL,
@@ -1451,8 +1486,8 @@ static bool dps_enrollment_assigns(
     const char* device_id)
 {
   e2e_conn_info info;
-  char sas[512];
-  if (!dps_service_auth(&info, sas, sizeof(sas)))
+  char authorization[E2E_HUB_AUTHORIZATION_MAX];
+  if (!dps_service_authorization_get(&info, authorization, sizeof(authorization)))
   {
     return false;
   }
@@ -1462,7 +1497,7 @@ static bool dps_enrollment_assigns(
       info.host,
       "GET",
       path,
-      sas,
+      authorization,
       NULL,
       NULL,
       NULL,
