@@ -716,21 +716,37 @@ static void twin_push_wait_end_session(void* user_ctx)
 /* ------------------------------------------------------------------------- */
 
 /**
- * @brief Record @p version as the handler's desired version.
+ * @brief Record @p version, delivered as a snapshot if @p snapshot, as the handler's desired
+ *        version.
  *
  * @p msg is the twin-push or desired-patch that carried it, or NULL for a GET response; its birth
- * nonce lets adopt_session() tell a version this connection delivered before its birth-ack.
+ * nonce lets adopt_session() tell what this connection delivered before its birth-ack.
  */
 static void set_desired_device_version(
     az_iot_mqttv5_twin_client* t,
     uint64_t version,
+    bool snapshot,
     const az_iot_mqtt_message* msg)
 {
-  TI(t).desired_properties_device_version = version;
-  if (msg)
+  if (msg
+      && memcmp(
+             TI(t).desired_birth_delivery.birth_nonce,
+             msg->correlation_data,
+             AZ_IOT_CORRELATION_UUID_LEN)
+          != 0)
   {
-    memcpy(TI(t).desired_delivered_birth_nonce, msg->correlation_data, AZ_IOT_CORRELATION_UUID_LEN);
+    memcpy(
+        TI(t).desired_birth_delivery.birth_nonce,
+        msg->correlation_data,
+        AZ_IOT_CORRELATION_UUID_LEN);
+    TI(t).desired_birth_delivery.version_held_before = TI(t).desired_properties_device_version;
+    TI(t).desired_birth_delivery.snapshot_delivered = false;
   }
+  if (msg && snapshot)
+  {
+    TI(t).desired_birth_delivery.snapshot_delivered = true;
+  }
+  TI(t).desired_properties_device_version = version;
 }
 
 /** @brief Deliver @p section as a snapshot if it is newer than what the handler has. @p msg is
@@ -747,7 +763,7 @@ static void deliver_snapshot(
   {
     return;
   }
-  set_desired_device_version(t, section->version, msg);
+  set_desired_device_version(t, section->version, true, msg);
   TI(t).desired_snapshot_required = false;
   TI(t).desired_handler(
       AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT,
@@ -958,7 +974,7 @@ static void on_desired_patch(az_iot_mqttv5_twin_client* t, const az_iot_mqtt_mes
       && version > TI(t).desired_properties_device_version
       && version - TI(t).desired_properties_device_version == 1u)
   {
-    set_desired_device_version(t, version, msg);
+    set_desired_device_version(t, version, false, msg);
     TI(t).desired_handler(
         AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH, version, patch, patch_len, TI(t).desired_handler_ctx);
   }
@@ -1124,8 +1140,9 @@ static void on_twin_inbound(void* user_ctx, const az_iot_mqtt_message* msg)
  * a twin-push can arrive before hub CONNECTED is announced, and must be applied
  * on top of the baseline, not overwritten by it. A desired version below what
  * the handler holds means the twin was replaced; patches cannot follow it. Not
- * so when a push or patch of this connection, sent before its birth-ack,
- * delivered that version: the higher version is kept.
+ * so when pushes or patches of this connection, sent before its birth-ack,
+ * delivered that version and either included a snapshot or followed a version
+ * the birth-ack does not predate: the higher version is kept.
  */
 static void adopt_session(az_iot_mqttv5_twin_client* t)
 {
@@ -1144,9 +1161,15 @@ static void adopt_session(az_iot_mqttv5_twin_client* t)
   TI(t).birth_nonce_valid = true;
 
   TI(t).reported_properties_service_version = reported;
-  if (memcmp(TI(t).desired_delivered_birth_nonce, birth_nonce, AZ_IOT_CORRELATION_UUID_LEN) == 0)
+  if (memcmp(TI(t).desired_birth_delivery.birth_nonce, birth_nonce, AZ_IOT_CORRELATION_UUID_LEN)
+          == 0
+      && (TI(t).desired_birth_delivery.snapshot_delivered
+          || desired >= TI(t).desired_birth_delivery.version_held_before))
   {
-    note_desired_service_version(t, desired);
+    /* Later than the birth-ack, and from this connection: not from an earlier one. */
+    TI(t).desired_properties_service_version = desired > TI(t).desired_properties_device_version
+        ? desired
+        : TI(t).desired_properties_device_version;
     return;
   }
   if (desired < TI(t).desired_properties_device_version)
@@ -1552,6 +1575,7 @@ az_iot_result az_iot_mqttv5_twin_client_set_desired_handler(
   /* A new or resumed handler holds nothing yet. */
   TI(twin).desired_properties_device_version = 0;
   TI(twin).desired_snapshot_required = false;
+  memset(&TI(twin).desired_birth_delivery, 0, sizeof(TI(twin).desired_birth_delivery));
   request_snapshot_if_behind(twin);
   return AZ_IOT_OK;
 }
