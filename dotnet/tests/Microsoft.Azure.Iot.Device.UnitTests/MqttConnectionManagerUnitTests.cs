@@ -84,7 +84,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         }
 
         [Fact]
-        public async Task PublishIsAcknowledgedBeforeReceiveHandlersEvenWhenTheyFail()
+        public async Task PublishIsAcknowledgedAfterReceiveHandlersEvenWhenTheyFail()
         {
             using MockConnectionMqttClient mqttClient = new();
             using MqttConnectionManager connectionManager = new(mqttClient, TimeSpan.FromSeconds(30), new RecordingRetryPolicy());
@@ -111,7 +111,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
             try
             {
                 await handlerStarted.Task.WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
-                Assert.Equal(1, args.AcknowledgeCount);
+                Assert.Equal(0, args.AcknowledgeCount);
                 Assert.False(receiveTask.IsCompleted);
             }
             finally
@@ -122,6 +122,63 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
 
             Assert.True(laterHandlerRan);
             Assert.Equal(1, args.AcknowledgeCount);
+        }
+
+        [Fact]
+        public async Task DeferredAcknowledgementIsSentOnlyWhenTheHandlerAsksForIt()
+        {
+            using MockConnectionMqttClient mqttClient = new();
+            using MqttConnectionManager connectionManager = new(mqttClient, TimeSpan.FromSeconds(30), new RecordingRetryPolicy());
+            await connectionManager.ConnectAsync(new MqttConnect() { HostName = "some-hub.azure-devices.net" }, TestContext.Current.CancellationToken);
+            MockMqttPublishReceivedEventArgs args = new()
+            {
+                Publish = new() { Topic = "unknown/topic", QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce },
+            };
+            Func<Task>? acknowledgeAsync = null;
+            connectionManager.PublishReceivedAsync += publish =>
+            {
+                acknowledgeAsync = publish.DeferAcknowledgement();
+                return Task.CompletedTask;
+            };
+
+            await mqttClient.SimulatePublishReceivedEventAsync(args);
+            Assert.Equal(0, args.AcknowledgeCount);
+
+            await acknowledgeAsync!();
+            Assert.Equal(1, args.AcknowledgeCount);
+        }
+
+        [Fact]
+        public async Task DeferredAcknowledgementIsNotSentOnALaterConnection()
+        {
+            using MockConnectionMqttClient mqttClient = new();
+            using MqttConnectionManager connectionManager = new(mqttClient, TimeSpan.FromSeconds(30), new RecordingRetryPolicy());
+            await connectionManager.ConnectAsync(new MqttConnect() { HostName = "some-hub.azure-devices.net" }, TestContext.Current.CancellationToken);
+            MockMqttPublishReceivedEventArgs args = new()
+            {
+                Publish = new() { Topic = "unknown/topic", QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce },
+            };
+            Func<Task>? acknowledgeAsync = null;
+            connectionManager.PublishReceivedAsync += publish =>
+            {
+                acknowledgeAsync = publish.DeferAcknowledgement();
+                return Task.CompletedTask;
+            };
+            await mqttClient.SimulatePublishReceivedEventAsync(args);
+            TaskCompletionSource reconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            connectionManager.ConnectedAsync += _ =>
+            {
+                reconnected.TrySetResult();
+                return Task.CompletedTask;
+            };
+
+            // Its packet identifier may name another publish on the new connection.
+            await mqttClient.SimulateServerDisconnectAsync(MqttDisconnectReason.ServerBusy)
+                .WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
+            await reconnected.Task.WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
+
+            await acknowledgeAsync!();
+            Assert.Equal(0, args.AcknowledgeCount);
         }
 
         [Fact]

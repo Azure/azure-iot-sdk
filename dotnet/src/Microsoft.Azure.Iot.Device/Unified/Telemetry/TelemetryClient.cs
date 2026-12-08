@@ -41,9 +41,10 @@ namespace Microsoft.Azure.Iot.Device.Unified.Telemetry
         /// <remarks>
         /// Every handler is invoked and awaited in the order it was added. Messages are delivered one at a time, in the
         /// order they were received, and off the connection's receive path, so a handler may await other operations of
-        /// this client. The connection layer acknowledges the MQTT message before dispatching it, independently of
-        /// whether a handler completes successfully. Messages still waiting for delivery when this client is disposed are
-        /// not delivered.
+        /// this client. A message is acknowledged once its handlers finish, even if one throws, so a handler that takes
+        /// longer than IoT hub's message lock timeout, or a connection lost before the acknowledgement, leads IoT hub to
+        /// deliver the message again; handlers should be idempotent. Messages still waiting for delivery when this client
+        /// is disposed are neither delivered nor acknowledged.
         /// This feature currently only works with MQTTv3 IoT Hubs.
         /// </remarks>
         /// <exception cref="InvalidOperationException">Thrown when adding a handler if the connection client opted out of cloud-to-device messages (see <see cref="ConnectionClientOptions.EnableCloudToDeviceMessages"/>).</exception>
@@ -220,10 +221,12 @@ namespace Microsoft.Azure.Iot.Device.Unified.Telemetry
                     }
 
                     // Not awaited: the underlying MQTT client reports a lost connection, and so reconnects, only once received
-                    // publish handlers return, so a handler waiting here for a reconnection would wait forever.
+                    // publish handlers return, so a handler waiting here for a reconnection would wait forever. Acknowledged
+                    // only once delivered, so that IoT hub's per-device queue bounds how many messages wait here.
+                    Func<Task> acknowledgeAsync = args.DeferAcknowledgement();
                     lock (_cloudToDeviceDeliveryLock)
                     {
-                        _lastCloudToDeviceDelivery = DeliverCloudToDeviceMessageAfterAsync(_lastCloudToDeviceDelivery, receivedCloudToDeviceMessage);
+                        _lastCloudToDeviceDelivery = DeliverCloudToDeviceMessageAfterAsync(_lastCloudToDeviceDelivery, receivedCloudToDeviceMessage, acknowledgeAsync);
                     }
                 }
             }
@@ -232,28 +235,37 @@ namespace Microsoft.Azure.Iot.Device.Unified.Telemetry
         }
 
         // Delivers a message once the previous delivery finishes, so that messages reach the handlers one at a time and in
-        // the order they were received, off the underlying MQTT client's receive path. Skipped once this client is disposed.
-        // Never faults.
-        private async Task DeliverCloudToDeviceMessageAfterAsync(Task previousDelivery, CloudToDeviceTelemetry message)
+        // the order they were received, off the underlying MQTT client's receive path, then acknowledges it. Skipped, and not
+        // acknowledged, once this client is disposed. Never faults.
+        private async Task DeliverCloudToDeviceMessageAfterAsync(Task previousDelivery, CloudToDeviceTelemetry message, Func<Task> acknowledgeAsync)
         {
             await previousDelivery;
 
+            bool isDelivered = false;
             try
             {
                 await Task.Run(() =>
                 {
                     if (_isDisposed)
                     {
-                        Trace.TraceWarning("Dropped a cloud-to-device message because the telemetry client was disposed before it could be delivered.");
+                        Trace.TraceWarning("Did not deliver a cloud-to-device message because the telemetry client was disposed. IoT hub delivers it again on a later connection.");
                         return Task.CompletedTask;
                     }
 
+                    isDelivered = true;
                     return _cloudToDeviceTelemetryReceived.InvokeAsync(message);
                 });
             }
             catch (Exception e)
             {
                 Trace.TraceError("A cloud-to-device message handler threw an exception. {0}", e);
+            }
+
+            // Acknowledged even if a handler threw: a device cannot reject a message over MQTT, so withholding the
+            // acknowledgement would only make IoT hub deliver it again.
+            if (isDelivered)
+            {
+                await acknowledgeAsync();
             }
         }
 
