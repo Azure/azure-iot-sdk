@@ -262,7 +262,7 @@ symmetric-key enrollment group. Its secrets:
 | `E2E-SHARED-ID-SCOPE` | DPS ID scope |
 | `E2E-SHARED-SAS-GROUP-KEY` | primary key of the DPS symmetric-key enrollment group |
 | `E2E-SHARED-DPS-SERVICE-HOSTNAME` | optional: DPS service host name (`<name>.azure-devices-provisioning.net`); with it, the TPM suite calls DPS with its token |
-| `E2E-SHARED-DPS-CS` | DPS policy with EnrollmentWrite and RegistrationStatusWrite, for the .NET suite and, without `E2E-SHARED-DPS-SERVICE-HOSTNAME`, the TPM suite; optional with it |
+| `E2E-SHARED-DPS-CS` | DPS policy with EnrollmentWrite and RegistrationStatusWrite. Required by the .NET suite (`ci-dotnet`); the C suites use it only without `E2E-SHARED-DPS-SERVICE-HOSTNAME`. Keep it until the .NET suite no longer reads it |
 
 The principal needs **Key Vault Secrets User** on the vault, **IoT Hub Data Contributor** on the
 hub, **Device Provisioning Service Data Contributor** on the DPS and **Azure Event Hubs Data Receiver** on the Event Hub, which needs consumer groups
