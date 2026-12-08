@@ -588,13 +588,21 @@ static void patch_desired_marker(void)
   assert_int_equal(status, 200);
 }
 
-/** @brief The sample's twin GET returned the desired marker, and the service sees its reported
- * property. */
+/** @brief The sample's twin GET returned the desired marker (its "twin GET desired" line, not a
+ * desired snapshot pushed to it), and the service sees its reported property. */
 static void check_twin_desired_and_reported(void)
 {
-  if (!az_iot_e2e_process_has_printed(&s_sample, s_run.desired_marker))
+  static const char get_desired[] = "twin GET desired";
+  bool returned = false;
+  for (const char* line = s_sample.log; !returned && (line = strstr(line, get_desired)) != NULL;
+       line += sizeof(get_desired) - 1)
   {
-    fail_msg("the sample did not print the desired marker %s", s_run.desired_marker);
+    const char* marker = strstr(line, s_run.desired_marker);
+    returned = marker != NULL && marker < line + strcspn(line, "\r\n");
+  }
+  if (!returned)
+  {
+    fail_msg("the sample's twin GET did not return the desired marker %s", s_run.desired_marker);
   }
   check_twin_reported_property();
 }

@@ -210,9 +210,12 @@ switch ($Step) {
         $directory = $env:E2E_DEVICE_DIRECTORY
         New-Item -ItemType Directory -Force -Path $directory | Out-Null
         if (-not $IsWindows) { chmod 700 $directory }
-        $slot = $suite.Slot
-        if ($suite.ContainsKey('SpreadGroups')) { $slot += $(if ($adapter) { $adapter.Index } else { 0 }) * $shardCount + $shardIndex }
-        $group = if ($samples) { "samples-$((($IsWindows ? 1 : 0) * 2) + $adapter.Index)" } else { 'e2e-' + (([long]$env:E2E_BUILD_ID + $slot) % 11) }
+        $group = if ($samples) { "samples-$((($IsWindows ? 1 : 0) * 2) + $adapter.Index)" }
+        else {
+            $slot = $suite.Slot
+            if ($suite.ContainsKey('SpreadGroups')) { $slot += $(if ($adapter) { $adapter.Index } else { 0 }) * $shardCount + $shardIndex }
+            'e2e-' + (([long]$env:E2E_BUILD_ID + $slot) % 11)
+        }
         $registrationId = "ci-ado-mqttv5-$($suite.Tag)-$($env:E2E_BUILD_ID)-$($env:E2E_JOB_ATTEMPT)-$legTag"
         Write-Host "Device $registrationId, consumer group $group."
         & (Join-Path $repositoryRoot 'c/eng/e2e-shared-device.ps1') -Prefix E2E_MQTTV5_SHARED -EntraAuthentication `
