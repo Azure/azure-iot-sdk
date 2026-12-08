@@ -15,6 +15,7 @@ using Microsoft.Azure.Devices;
 using System.Text.Json;
 using Xunit;
 using Microsoft.Azure.Iot.Device.Authentication;
+using Microsoft.Azure.Iot.Device.Exceptions;
 using Microsoft.Azure.Iot.Device.Unified.Models;
 
 namespace Microsoft.Azure.Iot.Device.IntegrationTests
@@ -353,58 +354,52 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
                 + "\r\n-----END CERTIFICATE-----");
         }
 
+        /// <summary>
+        /// Attempts a task makes before a failure the SDK marks retryable is rethrown.
+        /// </summary>
+        private const int RetryableFailureMaxAttempts = 3;
+
+        /// <summary>
+        /// Delay before a task is retried after a failure the SDK marks retryable.
+        /// </summary>
+        private static readonly TimeSpan RetryableFailureDelay = TimeSpan.FromSeconds(10);
+
         // This basic retry logic covers the issue where a device is created on the Hub side, but it still 
         // rejects the connection for authorization reasons. Usually, after a few seconds, the device is ready to 
         // authorize the newly created device.
+        // It also retries, a bounded number of times, a failure the SDK marks retryable, such as Device Provisioning
+        // Service answering 'failed' while Azure Device Registry is briefly unavailable. A device would retry it under
+        // its reconnection policy; a test that provisions directly gets it thrown instead.
         public static async Task<T> RetryAroundAuthorizationAsync<T>(Func<Task<T>> taskToRetry, CancellationToken cancellationToken)
         {
+            int retryableFailures = 0;
             while (true)
             {
                 try
                 {
                     return await taskToRetry.Invoke();
                 }
-                catch (Exception e)
+                catch (Exception e) when (e.Message.Contains("NotAuthorized"))
                 {
-                    if (e.Message.Contains("NotAuthorized"))
-                    {
-                        System.Diagnostics.Trace.TraceWarning("Retrying after an authorization failure: {0}", e.Message);
-                        await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
-                    }
-                    else
-                    {
-                        throw;
-                    }
+                    System.Diagnostics.Trace.TraceWarning("Retrying after an authorization failure: {0}", e.Message);
+                    await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+                }
+                catch (DeviceException e) when (e.Retryability == ErrorRetryability.Retryable && ++retryableFailures < RetryableFailureMaxAttempts)
+                {
+                    System.Diagnostics.Trace.TraceWarning("Retrying after retryable failure {0} of {1}: {2}", retryableFailures, RetryableFailureMaxAttempts, e.Message);
+                    await Task.Delay(RetryableFailureDelay, cancellationToken);
                 }
             }
         }
 
-
-        // This basic retry logic covers the issue where a device is created on the Hub side, but it still 
-        // rejects the connection for authorization reasons. Usually, after a few seconds, the device is ready to 
-        // authorize the newly created device.
-        public static async Task RetryAroundAuthorizationAsync(Func<Task> taskToRetry, CancellationToken cancellationToken)
+        /// <inheritdoc cref="RetryAroundAuthorizationAsync{T}(Func{Task{T}}, CancellationToken)"/>
+        public static Task RetryAroundAuthorizationAsync(Func<Task> taskToRetry, CancellationToken cancellationToken)
         {
-            while (true)
+            return RetryAroundAuthorizationAsync<bool>(async () =>
             {
-                try
-                {
-                    await taskToRetry.Invoke();
-                    return;
-                }
-                catch (Exception e)
-                {
-                    if (e.Message.Contains("NotAuthorized"))
-                    {
-                        System.Diagnostics.Trace.TraceWarning("Retrying after an authorization failure: {0}", e.Message);
-                        await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
-                    }
-                    else
-                    {
-                        throw;
-                    }
-                }
-            }
+                await taskToRetry.Invoke();
+                return true;
+            }, cancellationToken);
         }
 
         // Polls a condition until it becomes true or the timeout elapses.
