@@ -627,6 +627,7 @@ Facility `0x1` sub-codes (`AZ_IOT_SU_MANIFEST_ERROR_*`) say why verification or 
 | `0x12` | `DETACHED_FILE_INVALID` | detached manifest file is not `{"updateManifest":"..."}` with a valid manifest whose step files have URLs |
 | `0x13` | `DETACHED_UPDATE_ID` | full manifest `updateId` differs from the mini manifest's |
 | `0x14` | `DETACHED_NESTED` | full manifest is itself a mini manifest |
+| `0x15` | `UPDATE_ID_TOO_LARGE` | `updateId` (provider, name, version, a NUL after each) over `AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE`, so it could not be reported installed; checked before any download |
 
 Entering Failed raises `AZ_IOT_SU_EVENT_WORKFLOW_STATE_CHANGED` with
 `extended_result_code` (the first failed step's code, else the overall one) and
@@ -634,8 +635,9 @@ Entering Failed raises `AZ_IOT_SU_EVENT_WORKFLOW_STATE_CHANGED` with
 `AZ_IOT_ERR_INTERNAL`; `REFERENCE_STEP`, `DETACHED_FILE_NO_READER`:
 `AZ_IOT_ERR_NOT_SUPPORTED`; `NO_STEPS`, `DETACHED_FILE_ENTRY`, `DETACHED_FILE_URL`,
 `DETACHED_FILE_INVALID`, `DETACHED_UPDATE_ID`, `DETACHED_NESTED`: `AZ_IOT_ERR_PROTOCOL`;
-`DETACHED_FILE_TOO_LARGE`: `AZ_IOT_ERR_NOT_ENOUGH_SPACE`; `DETACHED_FILE_READ`:
-`AZ_IOT_ERR_INTERNAL`), `AZ_IOT_ERR_PROTOCOL` for `0xF`, `AZ_IOT_ERR_INTERNAL` otherwise.
+`DETACHED_FILE_TOO_LARGE`, `UPDATE_ID_TOO_LARGE`: `AZ_IOT_ERR_NOT_ENOUGH_SPACE`;
+`DETACHED_FILE_READ`: `AZ_IOT_ERR_INTERNAL`), `AZ_IOT_ERR_PROTOCOL` for `0xF`,
+`AZ_IOT_ERR_INTERNAL` otherwise.
 
 **`result_details`.** OPTIONAL free-form string (the service allows 1024 characters). When set,
 it MUST be a copy into a client-owned buffer (no pointer into hook-owned memory), consistent with
