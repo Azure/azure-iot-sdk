@@ -90,8 +90,13 @@ try {
             $scenario = $env:LONGHAUL_SCENARIO
             if (-not $scenario) { throw 'Missing LONGHAUL_SCENARIO.' }
             $suffix = if ($scenario -like '*MQTTv5Hub') { '_MQTTV5' } else { '' }
-            foreach ($name in @('IOTHUB_HOSTNAME', 'IOT_DPS_CONNECTION_STRING', 'IOT_DPS_ID_SCOPE')) {
+            foreach ($name in @('IOTHUB_HOSTNAME', 'IOT_DPS_ID_SCOPE')) {
                 if (-not [Environment]::GetEnvironmentVariable("$name$suffix")) { throw "Missing $name$suffix in test configuration." }
+            }
+            # A DPS without shared access keys has its service host name in place of a connection string.
+            if (-not [Environment]::GetEnvironmentVariable("IOT_DPS_SERVICE_HOSTNAME$suffix") -and
+                -not [Environment]::GetEnvironmentVariable("IOT_DPS_CONNECTION_STRING$suffix")) {
+                throw "Missing IOT_DPS_SERVICE_HOSTNAME$suffix or IOT_DPS_CONNECTION_STRING$suffix in test configuration."
             }
             # The longhaul device is provisioned once; a stalled assignment fails the whole run. The warm-up
             # registers devices on the MQTTv3 hub's DPS only.
