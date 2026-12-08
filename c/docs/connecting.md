@@ -610,8 +610,9 @@ copts.trusted_ca.path = "ca.pem";         /* server trust, any credential */
 
 ## Crypto backend
 
-`crypto` supplies SHA-256 and RS256 verification to every feature that needs them; today that
-is software updates. Set it once:
+`crypto` supplies SHA-256, RS256 verification and secure random bytes to every feature that needs
+them: software updates, SAS key signing, and on mqttv5 the connection nonce, request correlation
+ids and direct method ready ids. Set it once:
 
 ```c
 copts.crypto = az_iot_crypto_openssl(); /* or az_iot_crypto_mbedtls() */
@@ -624,8 +625,11 @@ copts.crypto = az_iot_crypto_openssl(); /* or az_iot_crypto_mbedtls() */
 
 To bring your own, fill an `az_iot_crypto` with your functions
 ([az_iot_crypto.h](../inc/azure/iot/az_iot_crypto.h)). `init()` rejects a backend without
-SHA-256 or with another `version`; software updates also need `verify_rs256`. A client that uses
-no crypto can leave `crypto` NULL.
+SHA-256 or with another `version`; software updates also need `verify_rs256`. `random_bytes` is
+optional: without it, or when it fails, the mqttv5 ids above come from a generator seeded by the
+monotonic clock, which is not cryptographically secure and can repeat its sequence after a reboot
+with deterministic timing. A client that uses no crypto can leave `crypto` NULL; on mqttv5, set it
+anyway so these ids come from the platform's secure generator.
 
 ## Common results
 

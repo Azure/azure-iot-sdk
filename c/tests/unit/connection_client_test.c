@@ -599,7 +599,11 @@ static void inbound_message_routes_through_dispatch(void** state)
 /* Fixture variant: a direct HUB_MQTT_V5 (MQTTv5, MQTT v5) connection. session_role
  * becomes HUB_MQTT_V5 from opts.connection_profile, so open() drives the birth handshake
  * after CONNACK instead of announcing CONNECTED immediately. */
-static int setup_mqtt_v5_ex(void** state, bool push_desired, bool push_reported)
+static int setup_mqtt_v5_ex(
+    void** state,
+    bool push_desired,
+    bool push_reported,
+    const az_iot_crypto* crypto)
 {
   fixture* fx = (fixture*)calloc(1, sizeof(*fx));
   assert_non_null(fx);
@@ -611,6 +615,7 @@ static int setup_mqtt_v5_ex(void** state, bool push_desired, bool push_reported)
   opts.connection_profile = AZ_IOT_CONNECTION_PROFILE_MQTT_V5;
   opts.twin_push.push_desired = push_desired;
   opts.twin_push.push_reported = push_reported;
+  opts.crypto = crypto;
   opts.csr_payload_buffer = az_span_create(fx->csr_buf, sizeof(fx->csr_buf));
   opts.mqtt_adapter = az_iot_mock_mqtt_get_adapter_for_version(AZ_IOT_MQTT_VERSION_5);
   assert_int_equal(az_iot_test_connection_client_init(&fx->client_storage, &opts), AZ_IOT_OK);
@@ -622,11 +627,85 @@ static int setup_mqtt_v5_ex(void** state, bool push_desired, bool push_reported)
   return 0;
 }
 
-static int setup_mqtt_v5(void** state) { return setup_mqtt_v5_ex(state, false, false); }
+static int setup_mqtt_v5(void** state) { return setup_mqtt_v5_ex(state, false, false, NULL); }
 
 /* Fixture variant: HUB_MQTT_V5 with both twin push bits configured by the
  * application, to verify the birth advertises what was asked for. */
-static int setup_mqtt_v5_twin_push(void** state) { return setup_mqtt_v5_ex(state, true, true); }
+static int setup_mqtt_v5_twin_push(void** state)
+{
+  return setup_mqtt_v5_ex(state, true, true, NULL);
+}
+
+/** @brief Fake crypto backend whose random_bytes writes 0, 1, 2, ... or fails. */
+typedef struct counting_random_crypto
+{
+  az_iot_crypto base; /**< Must be first: callbacks cast @c self back. */
+  size_t calls; /**< random_bytes calls so far. */
+  bool fail; /**< random_bytes returns AZ_IOT_ERR_INTERNAL when set. */
+} counting_random_crypto;
+
+static az_iot_result unused_sha256_init(const az_iot_crypto* self, az_iot_sha256_ctx* ctx)
+{
+  (void)self;
+  (void)ctx;
+  return AZ_IOT_ERR_INTERNAL;
+}
+
+static az_iot_result unused_sha256_update(
+    const az_iot_crypto* self,
+    az_iot_sha256_ctx* ctx,
+    const uint8_t* data,
+    size_t len)
+{
+  (void)self;
+  (void)ctx;
+  (void)data;
+  (void)len;
+  return AZ_IOT_ERR_INTERNAL;
+}
+
+static az_iot_result unused_sha256_final(
+    const az_iot_crypto* self,
+    az_iot_sha256_ctx* ctx,
+    uint8_t out[AZ_IOT_SHA256_SIZE])
+{
+  (void)self;
+  (void)ctx;
+  (void)out;
+  return AZ_IOT_ERR_INTERNAL;
+}
+
+static az_iot_result counting_random_bytes(const az_iot_crypto* self, uint8_t* out, size_t len)
+{
+  counting_random_crypto* crypto = (counting_random_crypto*)(uintptr_t)self;
+  crypto->calls++;
+  if (crypto->fail)
+  {
+    return AZ_IOT_ERR_INTERNAL;
+  }
+  for (size_t i = 0; i < len; ++i)
+  {
+    out[i] = (uint8_t)i;
+  }
+  return AZ_IOT_OK;
+}
+
+static counting_random_crypto g_random_crypto;
+
+/** @brief setup_mqtt_v5() with g_random_crypto as the crypto backend. */
+static int setup_mqtt_v5_with_random_crypto(void** state)
+{
+  g_random_crypto = (counting_random_crypto){
+    .base = {
+      .version = AZ_IOT_CRYPTO_VERSION,
+      .sha256_init = unused_sha256_init,
+      .sha256_update = unused_sha256_update,
+      .sha256_final = unused_sha256_final,
+      .random_bytes = counting_random_bytes,
+    },
+  };
+  return setup_mqtt_v5_ex(state, false, false, &g_random_crypto.base);
+}
 
 /* Most recent recorded call of `kind`, or NULL if none. */
 static const az_iot_mock_call* last_call_of_kind(
@@ -881,6 +960,51 @@ static void hub_mqtt_v5_connect_nonce_is_uuid_v4(void** state)
   assert_int_equal(birth->correlation_data_len, 16);
   assert_int_equal(birth->correlation_data[6] & 0xF0, 0x40); /* version 4   */
   assert_int_equal(birth->correlation_data[8] & 0xC0, 0x80); /* variant 10xx */
+}
+
+/* The connection nonce comes from the crypto backend's CSPRNG, so it cannot be
+ * predicted or repeat after a reboot; only the UUID version and variant bits
+ * are stamped over it. */
+static void hub_mqtt_v5_connect_nonce_comes_from_crypto_random_bytes(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  const az_iot_mock_call* birth = drive_to_birth_published(fx, false, NULL);
+
+  assert_int_equal(g_random_crypto.calls, 1);
+  assert_int_equal(birth->correlation_data_len, 16);
+  for (size_t i = 0; i < 16u; ++i)
+  {
+    uint8_t expected = (uint8_t)i;
+    if (i == 6u)
+    {
+      expected = (uint8_t)((i & 0x0Fu) | 0x40u);
+    }
+    else if (i == 8u)
+    {
+      expected = (uint8_t)((i & 0x3Fu) | 0x80u);
+    }
+    assert_int_equal(birth->correlation_data[i], expected);
+  }
+
+  /* Request correlation ids come from the same source. */
+  uint8_t id[AZ_IOT_CORRELATION_UUID_LEN];
+  az_iot_connection_client__gen_uuid(fx->client, id);
+  assert_int_equal(g_random_crypto.calls, 2);
+  assert_memory_equal(id, birth->correlation_data, sizeof(id));
+}
+
+/* A backend whose random_bytes fails does not stop the connect: the nonce falls
+ * back to the clock-seeded generator and is still a version 4 UUID. */
+static void hub_mqtt_v5_connect_nonce_falls_back_when_random_bytes_fails(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  g_random_crypto.fail = true;
+  const az_iot_mock_call* birth = drive_to_birth_published(fx, false, NULL);
+
+  assert_int_equal(g_random_crypto.calls, 1);
+  assert_int_equal(birth->correlation_data_len, 16);
+  assert_int_equal(birth->correlation_data[6] & 0xF0, 0x40);
+  assert_int_equal(birth->correlation_data[8] & 0xC0, 0x80);
 }
 
 /* A failed dev/presence SUBACK drained after a server DISCONNECT in the same process_loop belongs
@@ -4995,6 +5119,14 @@ int main(void)
         hub_mqtt_v5_birth_advertises_configured_twin_push, setup_mqtt_v5_twin_push, teardown),
     cmocka_unit_test(options_default_leaves_twin_push_off),
     cmocka_unit_test_setup_teardown(hub_mqtt_v5_connect_nonce_is_uuid_v4, setup_mqtt_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        hub_mqtt_v5_connect_nonce_comes_from_crypto_random_bytes,
+        setup_mqtt_v5_with_random_crypto,
+        teardown),
+    cmocka_unit_test_setup_teardown(
+        hub_mqtt_v5_connect_nonce_falls_back_when_random_bytes_fails,
+        setup_mqtt_v5_with_random_crypto,
+        teardown),
     cmocka_unit_test_setup_teardown(
         hub_mqtt_v5_birth_ack_records_twin_versions, setup_mqtt_v5, teardown),
     cmocka_unit_test_setup_teardown(
