@@ -261,6 +261,10 @@ extern "C"
       bool desired_snapshot_required;
       /* A patch or probe showed the device behind before hub CONNECTED. */
       bool desired_catch_up_pending;
+      /* Birth nonce of the connection whose twin-push or desired-patch last advanced
+       * desired_properties_device_version; zeros before (a birth nonce is a UUID v4, never all
+       * zeros). */
+      uint8_t desired_delivered_birth_nonce[AZ_IOT_MQTTV5_TWIN_CORRELATION_ID_LEN];
       /* Birth nonce of the session whose birth-ack baseline was adopted. */
       uint8_t birth_nonce[AZ_IOT_MQTTV5_TWIN_CORRELATION_ID_LEN];
       bool birth_nonce_valid;

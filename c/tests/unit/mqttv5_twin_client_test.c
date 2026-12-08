@@ -1569,6 +1569,54 @@ static void a_desired_patch_before_the_birth_ack_is_delivered(void** state)
   assert_int_equal(count_gets(fx), 0);
 }
 
+/* A push and a patch before the birth-ack advance past its version: the twin was not replaced, so
+ * no fetch follows and the next patch is delivered. */
+static void a_push_and_patch_before_a_lower_birth_ack_are_kept(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+
+  /* TwinPush { 1: Section{ version=5, payload } } */
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x05, 0x12, 0x07, '{', '"', 's', '"', ':', '5', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  inject_desired(fx, 6, "{\"p\":6}");
+  assert_int_equal(rec.count, 2);
+  assert_int_equal(rec.version, 6);
+
+  ack_birth(fx, 5, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+  assert_int_equal(count_gets(fx), 0);
+
+  inject_desired(fx, 7, "{\"p\":7}");
+  assert_int_equal(rec.count, 3);
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH);
+  assert_int_equal(rec.version, 7);
+  assert_int_equal(count_gets(fx), 0);
+}
+
+/* A version delivered before the birth-ack of a connection since dropped does not exempt the next
+ * connection's lower birth-ack: the twin was replaced. */
+static void a_delivery_on_a_dropped_birth_does_not_exempt_the_next_birth_ack(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x05, 0x12, 0x07, '{', '"', 's', '"', ':', '5', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  assert_int_equal(rec.version, 5);
+
+  drop_session(fx);
+  reopen_with_versions(fx, 2, 0);
+  assert_int_equal(count_gets(fx), 1);
+
+  inject_desired(fx, 6, "{\"p\":6}"); /* not a PATCH on the old lineage */
+  assert_int_equal(rec.count, 1);
+}
+
 /* Before the birth is published, even this connection's nonce is not accepted. */
 static void a_push_before_the_birth_is_dropped(void** state)
 {
@@ -4082,6 +4130,12 @@ int main(void)
         teardown),
     cmocka_unit_test_setup_teardown(
         a_desired_patch_before_the_birth_ack_is_delivered, setup_push_desired, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_push_and_patch_before_a_lower_birth_ack_are_kept, setup_push_desired, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_delivery_on_a_dropped_birth_does_not_exempt_the_next_birth_ack,
+        setup_push_desired,
+        teardown),
     cmocka_unit_test_setup_teardown(
         a_push_before_the_birth_is_dropped, setup_push_desired, teardown),
     cmocka_unit_test_setup_teardown(
