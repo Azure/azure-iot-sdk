@@ -759,13 +759,16 @@ function Remove-SuE2EStaleRegularOffers {
 }
 
 # Name of the group and job of -RegistrationId's regular-route offer: a valid ADR name of 3-63
-# characters, unique to the device.
+# characters, unique to the device. The readable part is the registration ID with the characters
+# ADR names refuse replaced, so it can be shared by two IDs; the hash of the ID tells them apart.
 function Get-SuE2ERegularOfferName([string]$RegistrationId) {
-    $name = $script:RegularOfferPrefix + ($RegistrationId.ToLowerInvariant() -replace '[^a-z0-9-]', '-')
-    if ($name.Length -le 63) { return $name }
     $hash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData(
             [Text.Encoding]::UTF8.GetBytes($RegistrationId))).Substring(0, 12).ToLowerInvariant()
-    return "$($name.Substring(0, 50))-$hash"
+    $readable = $RegistrationId.ToLowerInvariant() -replace '[^a-z0-9-]', '-'
+    # Prefix, readable part, '-', hash: at most 63.
+    $room = 63 - $script:RegularOfferPrefix.Length - 1 - $hash.Length
+    if ($readable.Length -gt $room) { $readable = $readable.Substring(0, $room) }
+    return "$script:RegularOfferPrefix$readable-$hash"
 }
 
 <#
