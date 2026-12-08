@@ -532,37 +532,55 @@ static uint64_t sample_reported_patch_version(void)
   return version != NULL ? strtoull(version + strlen("version="), NULL, 10) : 0;
 }
 
-/** @brief The twin's reported `sample` is "hello", written after the test started: by its
+/** @brief Whether @p twin shows reported `sample` = "hello" written after the test started: by its
  * $lastUpdated or, on an mqttv5 hub, whose twin has no $metadata, by a $version at least the one
  * the hub acknowledged to the sample. */
-static void check_twin_reported_property(void)
+static bool twin_shows_reported_property(const char* twin)
 {
-  static char twin[16384];
-  assert_int_equal(get_twin(twin, sizeof(twin)), 200);
   static const char* const value_path[] = { "properties", "reported", "sample", NULL };
   static const char* const updated_path[]
       = { "properties", "reported", "$metadata", "sample", "$lastUpdated", NULL };
   static const char* const version_path[] = { "properties", "reported", "$version", NULL };
   char value[32] = { 0 };
   char updated[64] = { 0 };
-  assert_true(e2e_json_read_string(twin, value_path, value, sizeof(value)));
-  assert_string_equal(value, "hello");
+  if (!e2e_json_read_string(twin, value_path, value, sizeof(value)) || strcmp(value, "hello") != 0)
+  {
+    return false;
+  }
   if (!e2e_json_read_string(twin, updated_path, updated, sizeof(updated)))
   {
     uint64_t version = 0;
     uint64_t const acknowledged = sample_reported_patch_version();
-    assert_true(e2e_json_read_uint64(twin, version_path, &version));
+    bool const has_version = e2e_json_read_uint64(twin, version_path, &version);
     printf(
         "[e2e] reported $version %llu, acknowledged %llu\n",
         (unsigned long long)version,
         (unsigned long long)acknowledged);
-    assert_true(acknowledged > 0 && version >= acknowledged);
-    return;
+    return has_version && acknowledged > 0 && version >= acknowledged;
   }
   int64_t updated_s = 0;
   const char* end = NULL;
-  assert_true(e2e_utc_time_parse(updated, &updated_s, &end));
-  assert_true(updated_s >= (int64_t)s_run.start - E2E_SAMPLE_CLOCK_SKEW_S);
+  return e2e_utc_time_parse(updated, &updated_s, &end)
+      && updated_s >= (int64_t)s_run.start - E2E_SAMPLE_CLOCK_SKEW_S;
+}
+
+/** @brief The service twin shows the sample's reported property (twin_shows_reported_property()),
+ * re-read until it does or E2E_SAMPLE_SERVICE_TIMEOUT_S passed: the sample can exit on the hub's
+ * acknowledgement before the service twin shows the update. */
+static void check_twin_reported_property(void)
+{
+  static char twin[16384];
+  time_t const end = time(NULL) + E2E_SAMPLE_SERVICE_TIMEOUT_S;
+  bool shown = false;
+  while (!(shown = get_twin(twin, sizeof(twin)) == 200 && twin_shows_reported_property(twin))
+         && time(NULL) < end)
+  {
+    pump_for(E2E_SAMPLE_RETRY_PAUSE_MS);
+  }
+  if (!shown)
+  {
+    fail_msg("the service twin does not show the sample's reported property \"sample\": \"hello\"");
+  }
 }
 
 /** @brief Sets desired property `sampleE2e` to a new marker. A device without a twin yet is
