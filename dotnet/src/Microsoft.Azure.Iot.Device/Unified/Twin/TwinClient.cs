@@ -40,6 +40,12 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
     /// <see cref="Result.Ok"/>, 400 onto <see cref="Result.PayloadInvalid"/>, 413 onto <see cref="Result.PayloadTooLarge"/>
     /// and anything else (including throttling) onto <see cref="Result.InternalError"/>.
     /// </description></item>
+    /// <item><description>
+    /// Event handlers may run on the connection's receive path, so they must not block waiting for an operation of any
+    /// feature client (for example, by calling <c>Wait()</c> on <see cref="UpdateReportedPropertiesAsync"/>): no response
+    /// or connection loss is processed until they return. Start such operations without waiting for them, or use
+    /// <see cref="EnqueueReportedPropertiesUpdate"/>.
+    /// </description></item>
     /// </list>
     /// </remarks>
     public class TwinClient : IDisposable
