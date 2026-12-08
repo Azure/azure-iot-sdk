@@ -154,7 +154,10 @@ shared; env `AZ_IOT_DPS_SAS_GROUP_KEY`, `AZ_IOT_DPS_SAS_REGISTRATION_ID`,
 
 **TPM suite** (built with every e2e build and run by `ci-c-e2e` on Linux and Windows, on pull
 requests and on main; env `AZ_IOT_DPS_ID_SCOPE`, `IOT_DPS_CONNECTION_STRING` (a DPS policy with
-EnrollmentWrite and RegistrationStatusWrite), `IOTHUB_CONNECTION_STRING` (or `IOTHUB_HOSTNAME` and
+EnrollmentWrite and RegistrationStatusWrite) or, for a DPS with local authentication disabled,
+`IOT_DPS_SERVICE_HOSTNAME` and `IOT_DPS_SERVICE_ACCESS_TOKEN` (a Microsoft Entra access token for
+`https://azure-devices-provisioning.net` of a principal with Device Provisioning Service Data
+Contributor on it), `IOTHUB_CONNECTION_STRING` (or `IOTHUB_HOSTNAME` and
 `IOTHUB_SERVICE_ACCESS_TOKEN`), `IOTHUB_EVENTHUB_CONNECTION_STRING`; optional
 `IOTHUB_REGISTRY_CONNECTION_STRING` (RegistryWrite, its policy signs the device delete when there
 is no `IOTHUB_SERVICE_ACCESS_TOKEN`) and `AZ_IOT_TRUSTED_CA`):
@@ -287,18 +290,23 @@ allows 5 readers per partition per consumer group).
 
 **Local authentication disabled.** The tests reach the hub and the Event Hub with Microsoft Entra
 tokens only. Each job takes the pipeline service connection principal's tokens for
-`https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`) and `https://eventhubs.azure.net`
-(`IOTHUB_EVENTHUB_ACCESS_TOKEN`) right before the tests, which run without the Azure CLI login. The
-tokens are not refreshed and live 60-90 minutes, longer than a job. The CSR suites make no hub
+`https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`), `https://eventhubs.azure.net`
+(`IOTHUB_EVENTHUB_ACCESS_TOKEN`) and `https://azure-devices-provisioning.net`
+(`IOT_DPS_SERVICE_ACCESS_TOKEN`) right before the tests, which run without the Azure CLI login. The
+tokens are not refreshed and live 60-90 minutes, longer than a job. The CSR suites make no hub or DPS
 service calls, so `test_csr` takes no tokens. The built-in Event
 Hub-compatible endpoint accepts only shared access keys, so device messages are routed to an Event
 Hub (`telemetry`, 4 partitions, consumer groups `e2e-0`..`e2e-11`) in a namespace with local
 authentication disabled; the hub sends with its system-assigned identity (**Azure Event Hubs Data
-Sender**). Devices keep their X.509 and SAS credentials, and DPS its connection string.
+Sender**). Devices keep their X.509 and SAS credentials. A provisioned DPS has local authentication
+disabled too; the shared one keeps its connection string.
 
 **Provisioned environment (scheduled and manual runs).** `setup` creates the hub with
-`disableLocalAuth=true` (`iot-sdks-e2e-fx` `-DisableLocalAuth`), grants the principal **IoT Hub
-Data Contributor** on it and **Azure Event Hubs Data Receiver** on the Event Hub, and creates one
+`disableLocalAuth=true` (`iot-sdks-e2e-fx` `-DisableLocalAuth`) and the DPS likewise
+(`-DisableDpsLocalAuth`; its configuration has `IOT_DPS_SERVICE_HOSTNAME` instead of
+`IOT_DPS_CONNECTION_STRING`), grants the principal **IoT Hub Data Contributor** on the hub,
+**Device Provisioning Service Data Contributor** on the DPS (and waits until the DPS accepts its
+token) and **Azure Event Hubs Data Receiver** on the Event Hub, and creates one
 consumer group per job (`e2e-<index>`). Those role assignments take up to five minutes to apply,
 so each test job waits until five minutes after them before it runs the suites. The configuration
 is published encrypted, its key passed to the test jobs as a secret output.
@@ -342,7 +350,7 @@ a device again after its hub identity is deleted, so pull request runs skip the 
 
 **CSR environment.** The CSR suites need DPS enrollment groups linked to a certificate policy of
 Azure Device Registration, which issues the devices' operational certificates. `setup_csr`
-provisions one (`provision.ps1` suite `c-e2e-csr`, hub `disableLocalAuth=true`) with one bootstrap
+provisions one (`provision.ps1` suite `c-e2e-csr`, hub and DPS `disableLocalAuth=true`) with one bootstrap
 identity under the X.509 group per `test_csr` job (`IOT_DPS_GROUP_X509_*_<index>`), so both run in
 parallel. On the shared environment, each `test_csr` job issues its bootstrap device from the
 group's issuing CA ([`e2e-shared-device.ps1`](../../eng/e2e-shared-device.ps1) `-Csr`, registration

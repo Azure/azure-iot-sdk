@@ -39,7 +39,7 @@ foreach ($name in @(Get-ChildItem env: | ForEach-Object Name | Where-Object { $_
 }
 foreach ($name in 'IOTHUB_CONNECTION_STRING', 'IOTHUB_HOSTNAME', 'IOTHUB_EVENTHUB_CONNECTION_STRING',
                   'IOTHUB_EVENTHUB_LISTEN_NAME', 'IOTHUB_EVENTHUB_PARTITION_COUNT', 'IOT_DPS_CONNECTION_STRING',
-                  'IOTHUB_REGISTRY_CONNECTION_STRING') {
+                  'IOT_DPS_SERVICE_HOSTNAME', 'IOTHUB_REGISTRY_CONNECTION_STRING') {
     if ($config[$name]) { Set-Item "env:$name" $config[$name] }
 }
 $env:IOTHUB_EVENTHUB_CONSUMER_GROUP = "samples-$slot"
