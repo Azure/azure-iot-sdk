@@ -122,11 +122,13 @@ per-artifact one-day retention setting.
 Resource groups use `<workflow-prefix>-Ado-<project-id>-<build-id>`
 (`templates/variables-e2e-resource-group.yml`). Teardown takes the name from the
 same template, without setup outputs or a checkout, and uses `always()` with a
-15-minute cancellation grace period. The nightly janitor covers canceled agents
-and asynchronous deletion failures, including CSR resources, and ignores groups
-younger than eight hours. Groups without a parseable `CreatedOn` tag are stamped
-on first observation and receive the shared framework's 24-hour grace period
-before deletion. Its default prefixes do not touch the GitHub Actions groups.
+15-minute cancellation grace period; it queues the deletion and does not wait
+for it. The nightly janitor covers canceled agents and asynchronous deletion
+failures, including CSR resources, and ignores groups younger than eight hours.
+It waits up to an hour for its deletions and fails, with each group's activity
+log error, if a group is not deleted. Groups without a parseable `CreatedOn` tag
+are stamped on first observation and receive the shared framework's 24-hour
+grace period before deletion. Its default prefixes do not touch the GitHub Actions groups.
 Queue a new run rather than retrying provisioning after teardown has deleted
 that run's resources.
 
