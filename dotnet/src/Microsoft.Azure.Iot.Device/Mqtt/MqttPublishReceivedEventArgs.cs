@@ -10,7 +10,8 @@ namespace Microsoft.Azure.Iot.Device.Mqtt
         /// </summary>
         /// <remarks>
         /// The connection layer acknowledges QoS 1 or higher publishes once the receive handlers return, even if one
-        /// throws. Receive handlers must not acknowledge the publish themselves.
+        /// throws, and once every handler that deferred the acknowledgement released it. Receive handlers must not
+        /// acknowledge the publish themselves.
         /// </remarks>
         public required MqttPublish Publish { get; set; }
 
@@ -34,29 +35,39 @@ namespace Microsoft.Azure.Iot.Device.Mqtt
         /// </summary>
         public abstract Task AcknowledgeAsync(CancellationToken cancellationToken);
 
-        /// <summary>
-        /// Whether a receive handler took over acknowledging this publish with <see cref="DeferAcknowledgement"/>.
-        /// </summary>
-        internal bool IsAcknowledgementDeferred { get; private set; }
+        // One hold for the receive dispatch, plus one for each deferral not yet released. Acknowledged when it reaches zero.
+        private int _acknowledgementHoldCount = 1;
 
         /// <summary>
-        /// Acknowledges this publish unless the connection it was received on was lost since. Never throws. Set by the
-        /// connection layer before dispatch, for QoS 1 or higher publishes only.
+        /// Acknowledges this publish on the connection it was received on, and not at all once that connection was
+        /// replaced. Never throws. Set by the connection layer before dispatch, for QoS 1 or higher publishes only.
         /// </summary>
-        internal Func<Task>? AcknowledgeUnlessConnectionLostAsync { get; set; }
+        internal Func<Task>? AcknowledgeOnReceivingConnectionAsync { get; set; }
 
         /// <summary>
-        /// Takes over acknowledging this publish from the connection layer, which then does not acknowledge it once the
-        /// receive handlers return. Call before the receive handler returns.
+        /// Holds back the acknowledgement of this publish until the returned function is called. Call before the receive
+        /// handler returns.
         /// </summary>
         /// <returns>
-        /// The function that acknowledges this publish. It does nothing if the connection the publish was received on was
-        /// lost since, or if the publish needs no acknowledgement, and never throws.
+        /// The function that releases this hold. The publish is acknowledged once the receive dispatch and every hold are
+        /// released. Calls after the first do nothing. Never throws.
         /// </returns>
         internal Func<Task> DeferAcknowledgement()
         {
-            IsAcknowledgementDeferred = true;
-            return AcknowledgeUnlessConnectionLostAsync ?? (() => Task.CompletedTask);
+            Interlocked.Increment(ref _acknowledgementHoldCount);
+            int isReleased = 0;
+            return () => Interlocked.Exchange(ref isReleased, 1) == 0 ? ReleaseAcknowledgementHoldAsync() : Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// Releases one hold on the acknowledgement of this publish, and acknowledges it if that was the last hold. Called
+        /// once by the connection layer when the receive dispatch finishes. Never throws.
+        /// </summary>
+        internal Task ReleaseAcknowledgementHoldAsync()
+        {
+            return Interlocked.Decrement(ref _acknowledgementHoldCount) == 0 && AcknowledgeOnReceivingConnectionAsync != null
+                ? AcknowledgeOnReceivingConnectionAsync()
+                : Task.CompletedTask;
         }
     }
 }
