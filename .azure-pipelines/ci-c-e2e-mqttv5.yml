@@ -11,7 +11,9 @@
 # over OpenSSL). The custom topic suite runs one leg per adapter; twin and transport, one per
 # adapter and shard (AZ_IOT_TEST_SHARD, c/tests/support/test_shard.h), each leg about as long as
 # the slowest unsharded suite. scripts/run-c-e2e-mqttv5.ps1 runs each step and holds each suite's
-# settings.
+# settings. Job samples runs the samples (CTest label samples_mqttv5: the mqttv5 samples and the
+# unified ones) on Linux and Windows with each adapter, one device and Event Hub consumer group
+# samples-0..samples-3 per leg.
 #
 # The hub has local authentication disabled. The service connection's principal reads the
 # E2E-MQTTV5-SHARED-* secrets of sharedKeyVault (Key Vault Secrets User), none of which holds a hub
@@ -55,6 +57,7 @@ jobs:
             - ci-c-e2e-mqttv5.yml
             - templates/jobs-e2e-gate.yml
             - templates/steps-c-e2e-access.yml
+            - templates/steps-c-libcurl-windows.yml
             - templates/steps-c-toolchain.yml
             - scripts/get-c-e2e-access.ps1
             - scripts/run-c-e2e-mqttv5.ps1
@@ -172,8 +175,91 @@ jobs:
           testRunTitle: mqttv5 e2e $(Agent.JobName)
           failTaskOnMissingResultsFile: false
 
+  # The samples (c/tests/e2e/tests/e2e_samples_test.c), built with their pipeline hooks: each is a
+  # CTest test labelled samples_mqttv5 that runs it to its end on the leg's device and checks what
+  # the service saw. c/docs/eng/end-to-end-tests.md, "Samples".
+  - job: samples
+    displayName: mqttv5 samples
+    dependsOn: openssl
+    timeoutInMinutes: 90
+    strategy:
+      matrix:
+        linux_paho: { vmImage: ubuntu-24.04, openssl: system, suite: samples, adapter: paho, shard: '0/1' }
+        linux_az_mqtt: { vmImage: ubuntu-24.04, openssl: system, suite: samples, adapter: az_mqtt, shard: '0/1' }
+        windows_paho: { vmImage: windows-latest, openssl: 4.1.0, suite: samples, adapter: paho, shard: '0/1' }
+        windows_az_mqtt: { vmImage: windows-latest, openssl: 4.1.0, suite: samples, adapter: az_mqtt, shard: '0/1' }
+    pool:
+      vmImage: $(vmImage)
+    variables:
+      deviceDirectory: $(Agent.TempDirectory)/mqttv5-device
+    steps:
+      - checkout: self
+        fetchDepth: '1'
+        persistCredentials: false
+      - template: templates/steps-c-toolchain.yml
+      # unified/file_upload links libcurl.
+      - template: templates/steps-c-libcurl-windows.yml
+      - pwsh: .azure-pipelines/scripts/run-c-e2e-mqttv5.ps1 -Step Build
+        displayName: Build the samples and their test
+        # Every sample and adapter (Windows, libcurl not cached: +10 min).
+        timeoutInMinutes: 40
+        env:
+          E2E_SUITE: $(suite)
+          E2E_ADAPTER: $(adapter)
+          E2E_SHARD: $(shard)
+      - task: AzureCLI@2
+        displayName: Issue a device
+        timeoutInMinutes: 5
+        inputs:
+          azureSubscription: ${{ parameters.azureServiceConnection }}
+          scriptType: pscore
+          scriptLocation: scriptPath
+          scriptPath: .azure-pipelines/scripts/run-c-e2e-mqttv5.ps1
+          arguments: -Step IssueDevice
+          visibleAzLogin: false
+        env:
+          E2E_SHARED_KEY_VAULT: $(sharedKeyVault)
+          E2E_DEVICE_DIRECTORY: $(deviceDirectory)
+          E2E_BUILD_ID: $(Build.BuildId)
+          E2E_JOB_ATTEMPT: $(System.JobAttempt)
+          E2E_SUITE: $(suite)
+          E2E_ADAPTER: $(adapter)
+          E2E_SHARD: $(shard)
+      - template: templates/steps-c-e2e-access.yml
+        parameters:
+          azureServiceConnection: ${{ parameters.azureServiceConnection }}
+      - pwsh: .azure-pipelines/scripts/run-c-e2e-mqttv5.ps1 -Step RunTests
+        displayName: Run the samples
+        # 15 samples, the longest ~80 s.
+        timeoutInMinutes: 45
+        env:
+          IOTHUB_SERVICE_ACCESS_TOKEN: $(hubAccessToken)
+          IOTHUB_EVENTHUB_ACCESS_TOKEN: $(eventHubsAccessToken)
+          E2E_DEVICE_DIRECTORY: $(deviceDirectory)
+          E2E_RESULTS_DIRECTORY: $(Common.TestResultsDirectory)
+          E2E_LOGS_DIRECTORY: $(Build.ArtifactStagingDirectory)/samples-logs
+          E2E_SUITE: $(suite)
+          E2E_ADAPTER: $(adapter)
+          E2E_SHARD: $(shard)
+      - task: PublishTestResults@2
+        displayName: Publish test results
+        condition: succeededOrFailed()
+        inputs:
+          testResultsFormat: JUnit
+          testResultsFiles: '*.xml'
+          searchFolder: $(Common.TestResultsDirectory)
+          testRunTitle: mqttv5 samples $(Agent.JobName)
+          failTaskOnMissingResultsFile: true
+      # Set by run-c-e2e-mqttv5.ps1 once it copied the logs.
+      - task: PublishPipelineArtifact@1
+        displayName: Publish sample logs
+        condition: and(always(), eq(variables['samplesLogs'], 'true'))
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/samples-logs
+          artifact: samples-logs-$(System.JobName)-$(System.JobAttempt)
+
   - template: templates/jobs-e2e-gate.yml
     parameters:
       displayName: C mqttv5 e2e gate
-      jobs: [openssl, e2e]
+      jobs: [openssl, e2e, samples]
       teardownJobs: []

@@ -304,8 +304,10 @@ az_iot_add_e2e_suite(az_iot_tests_e2e_fileupload
 # Each connecting sample of samples/, built with the pipeline hooks, run against an e2e hub by
 # az_iot_tests_e2e_samples (tests/e2e_samples_test.c, which names what each sample is given and
 # checked for): one test per sample and adapter, labelled samples_mqttv3, or samples_csr for the
-# samples that need a CA-linked enrollment (certificate management). A sample that is in scope but
-# not built fails the configure rather than dropping its test.
+# samples that need a CA-linked enrollment (certificate management). Label samples_mqttv5 is for a
+# device of an mqttv5 hub (ci-c-e2e-mqttv5): the mqttv5 samples, and the unified samples as
+# az_iot_samples_e2e_unified_<name>_on_mqttv5_<adapter>. A sample that is in scope but not built
+# fails the configure rather than dropping its test.
 # ---------------------------------------------------------------------------
 if(AZ_IOT_BUILD_E2E_SAMPLES)
     az_iot_add_cmocka_test(az_iot_tests_e2e_samples NO_CTEST
@@ -329,6 +331,15 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
         authentication/dps_csr_managed authentication/custom_certificate_provider
         authentication/dps_persist_assignment authentication/hub_renew
         authentication/dps_sas_key_issued_cert)
+    # samples_mqttv5: on an mqttv5 hub, unified/c2d_receiver and unified/file_upload must say their
+    # feature is not available (tests/e2e_samples_test.c). unified/proxy needs AZ_IOT_PROXY_* there
+    # too. No SAS samples: mqttv5 hubs accept X.509 only.
+    set(_mqttv5_samples
+        mqttv5/telemetry mqttv5/twin_get_patch mqttv5/direct_method_responder
+        mqttv5/direct_method_slow_responder mqttv5/custom_topic_publisher
+        unified/telemetry unified/connect_first unified/websockets unified/proxy
+        unified/multithreaded_telemetry unified/twin_get_patch unified/direct_method_responder
+        unified/direct_method_slow_responder unified/c2d_receiver unified/file_upload)
     if(NOT WIN32)
         # A PKCS#11 token (SoftHSM2) and the OpenSSL pkcs11 provider: Linux CI only. The az_mqtt
         # build exists only over OpenSSL TLS.
@@ -390,10 +401,32 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
             # The test stops the sample first: its own limit is at most 480 s, plus the checks.
             set_tests_properties(${_test} PROPERTIES LABELS ${_label} TIMEOUT 900)
         endforeach()
+        foreach(_sample IN LISTS _mqttv5_samples)
+            string(REPLACE "/" ";" _parts "${_sample}")
+            list(GET _parts 0 _group)
+            list(GET _parts 1 _name)
+            set(_target az_iot_sample_${_group}_${_name}${_suffix})
+            if(NOT TARGET ${_target})
+                message(FATAL_ERROR "AZ_IOT_BUILD_E2E_SAMPLES=ON: sample ${_target} is not built")
+            endif()
+            add_dependencies(az_iot_tests_e2e_samples ${_target})
+            set(_test az_iot_samples_e2e_${_group}_${_name}_${_adapter})
+            if(_group STREQUAL "unified")
+                set(_test az_iot_samples_e2e_${_group}_${_name}_on_mqttv5_${_adapter})
+            endif()
+            set(_work_directory ${CMAKE_CURRENT_BINARY_DIR}/samples/${_test})
+            file(MAKE_DIRECTORY ${_work_directory})
+            add_test(NAME ${_test}
+                COMMAND az_iot_tests_e2e_samples ${_group}_${_name} $<TARGET_FILE:${_target}>
+                    ${_work_directory} mqttv5
+                WORKING_DIRECTORY ${_work_directory})
+            set_tests_properties(${_test} PROPERTIES LABELS samples_mqttv5 TIMEOUT 900)
+        endforeach()
     endforeach()
     unset(_samples)
     unset(_optional_samples)
     unset(_csr_samples)
+    unset(_mqttv5_samples)
     unset(_label)
 endif()
 
