@@ -151,8 +151,11 @@ shared; env `AZ_IOT_DPS_SAS_GROUP_KEY`, `AZ_IOT_DPS_SAS_REGISTRATION_ID`,
   `AZ_IOT_BUILD_E2E_CSR` (group linked to the signing CA). `ci-c-e2e` (`test_csr`).
 
 **TPM suite** (built with every e2e build and run by `ci-c-e2e` on Linux and Windows, on pull
-requests and on main; env `AZ_IOT_DPS_ID_SCOPE`, `IOT_DPS_CONNECTION_STRING` (a DPS policy with
-EnrollmentWrite and RegistrationStatusWrite), `IOTHUB_CONNECTION_STRING` (or `IOTHUB_HOSTNAME` and
+requests and on main; env `AZ_IOT_DPS_ID_SCOPE`, `IOT_DPS_SERVICE_HOSTNAME` and
+`IOT_DPS_SERVICE_ACCESS_TOKEN` (a Microsoft Entra token for `https://azure-devices-provisioning.net`
+of a principal with **Device Provisioning Service Data Contributor** on the DPS) or else
+`IOT_DPS_CONNECTION_STRING` (a DPS policy with EnrollmentWrite and RegistrationStatusWrite),
+`IOTHUB_CONNECTION_STRING` (or `IOTHUB_HOSTNAME` and
 `IOTHUB_SERVICE_ACCESS_TOKEN`), `IOTHUB_EVENTHUB_CONNECTION_STRING`; optional
 `IOTHUB_REGISTRY_CONNECTION_STRING` (RegistryWrite, its policy signs the device delete when there
 is no `IOTHUB_SERVICE_ACCESS_TOKEN`) and `AZ_IOT_TRUSTED_CA`):
@@ -223,14 +226,16 @@ allows 5 readers per partition per consumer group).
 
 **Local authentication disabled.** The tests reach the hub and the Event Hub with Microsoft Entra
 tokens only. Each job takes the pipeline service connection principal's tokens for
-`https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`) and `https://eventhubs.azure.net`
-(`IOTHUB_EVENTHUB_ACCESS_TOKEN`) right before the tests, which run without the Azure CLI login. The
-tokens are not refreshed and live 60-90 minutes, longer than a job. The CSR suites make no hub
-service calls, so `test_csr` takes no tokens. The built-in Event
+`https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`), `https://eventhubs.azure.net`
+(`IOTHUB_EVENTHUB_ACCESS_TOKEN`) and `https://azure-devices-provisioning.net`
+(`IOT_DPS_SERVICE_ACCESS_TOKEN`) right before the tests, which run without the Azure CLI login. The
+tokens are not refreshed and live 60-90 minutes, longer than a job. The CSR suites make no hub or DPS
+service calls, so `test_csr` takes no tokens. The DPS service calls take the token only when the
+configuration names the DPS by `IOT_DPS_SERVICE_HOSTNAME`, and its connection string otherwise. The built-in Event
 Hub-compatible endpoint accepts only shared access keys, so device messages are routed to an Event
 Hub (`telemetry`, 4 partitions, consumer groups `e2e-0`..`e2e-11`) in a namespace with local
 authentication disabled; the hub sends with its system-assigned identity (**Azure Event Hubs Data
-Sender**). Devices keep their X.509 and SAS credentials, and DPS its connection string.
+Sender**). Devices keep their X.509 and SAS credentials.
 
 **Provisioned environment (scheduled and manual runs).** `setup` creates the hub with
 `disableLocalAuth=true` (`iot-sdks-e2e-fx` `-DisableLocalAuth`), grants the principal **IoT Hub
@@ -256,10 +261,11 @@ symmetric-key enrollment group. Its secrets:
 | `E2E-SHARED-EVENTHUB-PARTITION-COUNT` | that Event Hub's partition count |
 | `E2E-SHARED-ID-SCOPE` | DPS ID scope |
 | `E2E-SHARED-SAS-GROUP-KEY` | primary key of the DPS symmetric-key enrollment group |
-| `E2E-SHARED-DPS-CS` | DPS policy with EnrollmentWrite and RegistrationStatusWrite, for the TPM suite |
+| `E2E-SHARED-DPS-SERVICE-HOSTNAME` | optional: DPS service host name (`<name>.azure-devices-provisioning.net`); with it, the TPM suite calls DPS with its token |
+| `E2E-SHARED-DPS-CS` | DPS policy with EnrollmentWrite and RegistrationStatusWrite, for the .NET suite and, without `E2E-SHARED-DPS-SERVICE-HOSTNAME`, the TPM suite; optional with it |
 
 The principal needs **Key Vault Secrets User** on the vault, **IoT Hub Data Contributor** on the
-hub and **Azure Event Hubs Data Receiver** on the Event Hub, which needs consumer groups
+hub, **Device Provisioning Service Data Contributor** on the DPS and **Azure Event Hubs Data Receiver** on the Event Hub, which needs consumer groups
 `e2e-0`..`e2e-11` and, for the samples, `samples-0`..`samples-7`. Jobs pick consumer groups from the build ID and device index, so a run uses
 each at most twice. The hub routes device messages to that Event Hub and to the built-in
 endpoint, and needs file upload with notifications. The TPM suite deletes its enrollment and

@@ -17,8 +17,9 @@
  * Environment:
  *   service (not passed to the sample): IOTHUB_CONNECTION_STRING (or IOTHUB_HOSTNAME and
  *     IOTHUB_SERVICE_ACCESS_TOKEN), IOTHUB_EVENTHUB_CONNECTION_STRING,
- *     IOTHUB_EVENTHUB_CONSUMER_GROUP; IOT_DPS_CONNECTION_STRING and
- *     IOTHUB_REGISTRY_CONNECTION_STRING for the TPM samples' enrollment and device cleanup;
+ *     IOTHUB_EVENTHUB_CONSUMER_GROUP; IOT_DPS_CONNECTION_STRING (or IOT_DPS_SERVICE_HOSTNAME and
+ *     IOT_DPS_SERVICE_ACCESS_TOKEN) and IOTHUB_REGISTRY_CONNECTION_STRING for the TPM samples'
+ *     enrollment and device cleanup;
  *   device: AZ_IOT_DPS_ID_SCOPE, AZ_IOT_DPS_REGISTRATION_ID (the X.509 device, or for the CSR
  *     samples the bootstrap device; also the prefix of the other samples' registration IDs),
  *     AZ_IOT_CLIENT_CERT, AZ_IOT_CLIENT_KEY, AZ_IOT_TRUSTED_CA, optional
@@ -263,6 +264,8 @@ static void make_child_environment(void)
     "IOTHUB_EVENTHUB_CONSUMER_GROUP",
     "IOTHUB_EVENTHUB_LISTEN_NAME",
     "IOT_DPS_CONNECTION_STRING",
+    "IOT_DPS_SERVICE_HOSTNAME",
+    "IOT_DPS_SERVICE_ACCESS_TOKEN",
     "IOTHUB_REGISTRY_CONNECTION_STRING",
     "IOTHUB_HOSTNAME",
     "IOTHUB_SERVICE_ACCESS_TOKEN",

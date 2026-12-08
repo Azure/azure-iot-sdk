@@ -22,13 +22,17 @@ Default, inputs from the environment (repository secrets/variables):
   E2E_SHARED_IOTHUB_REGISTRY_CS  IoT Hub connection string with RegistryWrite, written as
                              IOTHUB_REGISTRY_CONNECTION_STRING for the TPM suite's device cleanup
 
--EntraAuthentication (Azure Pipelines ci-c-e2e) is for a hub and Event Hub read with Microsoft
-Entra tokens, which the caller sets (IOTHUB_SERVICE_ACCESS_TOKEN, IOTHUB_EVENTHUB_ACCESS_TOKEN). It
-reads no IoT Hub or Event Hubs keys: instead of E2E_SHARED_IOTHUB_CS, E2E_SHARED_EVENTHUB_CS and
-E2E_SHARED_IOTHUB_REGISTRY_CS:
+-EntraAuthentication (Azure Pipelines ci-c-e2e) is for a hub, Event Hub and DPS service called with
+Microsoft Entra tokens, which the caller sets (IOTHUB_SERVICE_ACCESS_TOKEN,
+IOTHUB_EVENTHUB_ACCESS_TOKEN, IOT_DPS_SERVICE_ACCESS_TOKEN). It reads no IoT Hub or Event Hubs keys:
+instead of E2E_SHARED_IOTHUB_CS, E2E_SHARED_EVENTHUB_CS and E2E_SHARED_IOTHUB_REGISTRY_CS:
   E2E_SHARED_IOTHUB_HOSTNAME          IoT Hub host name
   E2E_SHARED_EVENTHUB_KEYLESS_CS      Event Hub connection string without a key (Endpoint, EntityPath)
   E2E_SHARED_EVENTHUB_PARTITION_COUNT that Event Hub's partition count (optional; tests default to 4)
+  E2E_SHARED_DPS_SERVICE_HOSTNAME     DPS service host name, written as IOT_DPS_SERVICE_HOSTNAME: the
+                                      TPM suite then calls DPS with IOT_DPS_SERVICE_ACCESS_TOKEN
+  E2E_SHARED_DPS_CS                   written as IOT_DPS_CONNECTION_STRING when set; one of the two
+                                      is required
 
 -Csr (Azure Pipelines ci-c-e2e, CSR suites) writes the IOT_DPS_GROUP_X509_*_<DeviceIndex> bootstrap
 identity instead, from:
@@ -58,12 +62,16 @@ $HubVars = 'E2E_SHARED'
 function Get-Shared([string]$Name) { [Environment]::GetEnvironmentVariable("${Vars}_$Name") }
 function Get-SharedHub([string]$Name) { [Environment]::GetEnvironmentVariable("${HubVars}_$Name") }
 $Required = if ($Csr) { @('GROUP_CA', 'ID_SCOPE', 'SAS_GROUP_KEY') }
-            elseif ($EntraAuthentication) { @('GROUP_CA', 'ID_SCOPE', 'SAS_GROUP_KEY', 'DPS_CS') }
+            elseif ($EntraAuthentication) { @('GROUP_CA', 'ID_SCOPE', 'SAS_GROUP_KEY') }
             else { @('GROUP_CA', 'IOTHUB_CS', 'EVENTHUB_CS', 'ID_SCOPE', 'SAS_GROUP_KEY', 'DPS_CS', 'IOTHUB_REGISTRY_CS') }
 $Required = @($Required | ForEach-Object { "${Vars}_$_" })
 if ($EntraAuthentication) { $Required += @('IOTHUB_HOSTNAME', 'EVENTHUB_KEYLESS_CS') | ForEach-Object { "${HubVars}_$_" } }
 $Missing = $Required | Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) }
 if ($Missing) { throw "Shared e2e environment not configured; missing: $($Missing -join ', ')." }
+
+if ($EntraAuthentication -and -not $Csr -and -not (Get-Shared 'DPS_SERVICE_HOSTNAME') -and -not (Get-Shared 'DPS_CS')) {
+    throw "Shared e2e environment not configured; missing: ${Vars}_DPS_SERVICE_HOSTNAME or ${Vars}_DPS_CS."
+}
 
 if ($EntraAuthentication) {
     if ((Get-SharedHub 'EVENTHUB_KEYLESS_CS') -match 'SharedAccessKey') {
@@ -147,7 +155,8 @@ $Lines = if ($Csr) {
         Format-Assignment "IOT_DPS_INDIVIDUAL_X509_CERTIFICATE_$DeviceIndex" (ConvertTo-B64 $Chain)
         Format-Assignment "IOT_DPS_INDIVIDUAL_X509_KEY_$DeviceIndex" $KeyB64
         Format-Assignment 'IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY' (Get-Shared 'SAS_GROUP_KEY')
-        Format-Assignment 'IOT_DPS_CONNECTION_STRING' (Get-Shared 'DPS_CS')
+        if (Get-Shared 'DPS_SERVICE_HOSTNAME') { Format-Assignment 'IOT_DPS_SERVICE_HOSTNAME' (Get-Shared 'DPS_SERVICE_HOSTNAME') }
+        if (Get-Shared 'DPS_CS') { Format-Assignment 'IOT_DPS_CONNECTION_STRING' (Get-Shared 'DPS_CS') }
     )
 } else {
     @(

@@ -359,7 +359,10 @@ extern "C"
       size_t* out_resp_len,
       unsigned* out_retry_after);
 
-  /* ---- DPS service (IOT_DPS_CONNECTION_STRING) ------------------------------- */
+  /* ---- DPS service ------------------------------------------------------------------
+   * Authorized by IOT_DPS_SERVICE_ACCESS_TOKEN (Microsoft Entra token for
+   * https://azure-devices-provisioning.net) on host IOT_DPS_SERVICE_HOSTNAME when both are set;
+   * else signs with the policy of IOT_DPS_CONNECTION_STRING. */
 
   /**
    * @brief Creates an individual enrollment with TPM attestation for
