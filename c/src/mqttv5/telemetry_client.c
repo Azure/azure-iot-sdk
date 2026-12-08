@@ -57,13 +57,6 @@ static az_iot_result build_topic(const char* device_id, char* topic, size_t topi
   return az_iot_span_writer_end_str(&writer, NULL);
 }
 
-/** @brief What telemetry_property_next() reads: the message and its resolved content type. */
-typedef struct telemetry_properties
-{
-  const az_iot_telemetry_message* message;
-  const char* content_type;
-} telemetry_properties;
-
 /** @brief Fills @p out from NUL-terminated @p key and @p value. */
 static void set_view(az_iot_mqtt_user_property_view* out, const char* key, const char* value)
 {
@@ -74,9 +67,9 @@ static void set_view(az_iot_mqtt_user_property_view* out, const char* key, const
 }
 
 /**
- * @brief az_iot_mqtt_user_properties_next_fn for telemetry: `type`, `content-type`, then every
- * application property in order. Cursor 0 and 1 are the two SDK properties; 2 + i is application
- * property i.
+ * @brief az_iot_mqtt_user_properties_next_fn for telemetry: every property of the
+ * az_iot_telemetry_message @p source in order, except those sent in native v5 fields. The cursor
+ * is the index of the next property.
  */
 static az_iot_result telemetry_property_next(
     const void* source,
@@ -85,22 +78,10 @@ static az_iot_result telemetry_property_next(
     az_iot_mqtt_user_property_view* out)
 {
   (void)source_len;
-  const telemetry_properties* t = (const telemetry_properties*)source;
-  if (*cursor == 0)
+  const az_iot_telemetry_message* message = (const az_iot_telemetry_message*)source;
+  while (*cursor < message->properties_count)
   {
-    *cursor = 1;
-    set_view(out, "type", "telemetry:1");
-    return AZ_IOT_OK;
-  }
-  if (*cursor == 1)
-  {
-    *cursor = 2;
-    set_view(out, "content-type", t->content_type);
-    return AZ_IOT_OK;
-  }
-  while (*cursor - 2 < t->message->properties_count)
-  {
-    const az_iot_telemetry_property* property = &t->message->properties[*cursor - 2];
+    const az_iot_telemetry_property* property = &message->properties[*cursor];
     (*cursor)++;
     /* $.ct and $.cid travel in their native v5 fields; a copy under their own
      * name would say the same thing in a spelling the service does not read.
@@ -179,14 +160,13 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_telemetry_client_send(
     return AZ_IOT_ERR_INVALID_ARG;
   }
 
-  telemetry_properties properties = { message, content_type };
   az_iot_mqtt_message mqtt_message = { 0 };
   mqtt_message.topic = topic;
   mqtt_message.payload = message->payload;
   mqtt_message.payload_len = message->payload_len;
   mqtt_message.qos = AZ_IOT_MQTT_QOS_1;
   mqtt_message.user_properties.next = telemetry_property_next;
-  mqtt_message.user_properties.source = &properties;
+  mqtt_message.user_properties.source = message;
   mqtt_message.content_type = content_type;
   mqtt_message.correlation_data = (const uint8_t*)correlation_id;
   mqtt_message.correlation_data_len = correlation_id_len;

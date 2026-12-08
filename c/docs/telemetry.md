@@ -37,9 +37,9 @@ stateDiagram-v2
 
 | Property | Sent as |
 | --- | --- |
-| `$.ct` (`AZ_IOT_MSG_PROP_CONTENT_TYPE`) | Content Type, and a `content-type` user property. Default `application/json`. |
+| `$.ct` (`AZ_IOT_MSG_PROP_CONTENT_TYPE`) | Content Type. Default `application/json`. |
 | `$.cid` (`AZ_IOT_MSG_PROP_CORRELATION_ID`) | Correlation Data, UTF-8, at most 65535 bytes. The hub reads the correlation id only from there. |
-| Others | User properties, verbatim. |
+| Others | User properties, verbatim. The client adds none of its own: the hub routes every user property as an application property. |
 
 No Message Expiry Interval is sent: the hub routes telemetry on arrival and does not carry it.
 Custom topics accept one (`message_expiry_seconds`).
