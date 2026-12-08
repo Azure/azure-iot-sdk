@@ -321,6 +321,10 @@ static void on_su_event(const az_iot_su_event* event, void* user_ctx)
       printf(
           "Workflow completed; final report %s.\n",
           event->reason == AZ_IOT_OK ? "accepted" : "rejected by the service");
+      // Used only by automatic ci-pipeline verification of this sample: the update's outcome is
+      // reported, so the run ends. When porting this code to your own application, ignore this
+      // call.
+      sample_pipeline_checks_request_stop("update workflow completed");
       break;
     case AZ_IOT_SU_EVENT_UPDATE_AVAILABLE:
       /* Library mode only; this sample runs the managed client. */
@@ -399,6 +403,10 @@ static int initialize_connection_client(sample_state* state)
 
 int main(void)
 {
+  // Used only by automatic ci-pipeline verification of this sample, as are the other
+  // sample_pipeline_checks_*() calls. When porting this code to your own application, ignore them
+  // and return the value sample_pipeline_checks_end() is given.
+  sample_pipeline_checks_begin();
   az_iot_log_sink log = sample_log_sink(su_sample_log_level_from_env());
   az_iot_log_set_global_sink(&log);
 
@@ -420,7 +428,7 @@ int main(void)
   {
     free(state.simulation_control.file_directory);
     free(state.simulation_control.detached_manifest_file);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   /* Every check and report of every device shares one per-instance request
@@ -445,7 +453,7 @@ int main(void)
     free(state.simulation_control.state_file);
     free(state.simulation_control.file_directory);
     free(state.simulation_control.detached_manifest_file);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   int rc = 1;
@@ -453,7 +461,7 @@ int main(void)
   if (initialize_connection_client(&state) != 0)
   {
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   /* Device identity. */
@@ -477,7 +485,7 @@ int main(void)
           sizeof(state.su_device_properties.installed_version)))
   {
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
   state.su_device_properties.installed_update_id.provider
       = state.su_device_properties.installed_provider;
@@ -501,7 +509,7 @@ int main(void)
         (size_t)AZ_IOT_SU_DEVICE_PROPERTIES_BUFFER_SIZE,
         AZ_IOT_SU_MAX_COMPATIBILITY_PROPERTIES);
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   /* Software updates client. The platform hooks do the device-side work of a
@@ -552,7 +560,7 @@ int main(void)
     {
       fprintf(stderr, "az_iot_su_delta_handler_init failed\n");
       sample_state_destroy(&state);
-      return 1;
+      return sample_pipeline_checks_end(1);
     }
     state.download_handlers[0] = az_iot_su_delta_handler_get_download_handler(&state.delta_handler);
     su_opts.download_handlers = state.download_handlers;
@@ -567,7 +575,7 @@ int main(void)
   {
     fprintf(stderr, "az_iot_su_client_init failed\n");
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   /* Registered before resume(), which replays a persisted workflow state
@@ -579,7 +587,7 @@ int main(void)
           != AZ_IOT_OK)
   {
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   if (az_iot_su_client_resume(&state.su_client) != AZ_IOT_OK)
@@ -600,7 +608,7 @@ int main(void)
       && az_iot_su_client_request_update(&state.su_client, request_timeout_ms) != AZ_IOT_OK)
   {
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   printf(
@@ -619,7 +627,7 @@ int main(void)
   if (az_iot_connection_client_open(&state.connection_client) != AZ_IOT_OK)
   {
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   uint64_t next_check_ms = sample_now_ms() + (uint64_t)poll_interval_s * 1000u;
@@ -733,5 +741,5 @@ int main(void)
   }
 
   sample_state_destroy(&state);
-  return rc;
+  return sample_pipeline_checks_end(rc);
 }

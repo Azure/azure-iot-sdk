@@ -267,6 +267,9 @@ static void on_su_event(const az_iot_su_event* event, void* user_ctx)
       break;
     case AZ_IOT_SU_EVENT_NO_UPDATE:
       printf("%s: no update available.\n", su_sample_operation_name(event->operation));
+      // Used only by automatic ci-pipeline verification of this sample: nothing more arrives on
+      // this run. When porting this code to your own application, ignore this call.
+      sample_pipeline_checks_request_stop("no update offered");
       break;
     case AZ_IOT_SU_EVENT_UPDATE_DUPLICATE:
       printf("Update ignored: it repeats the current workflow.\n");
@@ -284,6 +287,10 @@ static void on_su_event(const az_iot_su_event* event, void* user_ctx)
       printf(
           "Workflow completed; final report %s.\n",
           event->reason == AZ_IOT_OK ? "accepted" : "rejected by the service");
+      // Used only by automatic ci-pipeline verification of this sample: the update's outcome is
+      // reported, so the run ends. When porting this code to your own application, ignore this
+      // call.
+      sample_pipeline_checks_request_stop("update workflow completed");
       break;
     case AZ_IOT_SU_EVENT_UPDATE_AVAILABLE:
       /* Library mode only; this sample runs the managed client. */
@@ -369,6 +376,10 @@ static int initialize_connection_client(sample_state* state)
 
 int main(void)
 {
+  // Used only by automatic ci-pipeline verification of this sample, as are the other
+  // sample_pipeline_checks_*() calls. When porting this code to your own application, ignore them
+  // and return the value sample_pipeline_checks_end() is given.
+  sample_pipeline_checks_begin();
   az_iot_log_sink log = sample_log_sink(su_sample_log_level_from_env());
   az_iot_log_set_global_sink(&log);
 
@@ -387,14 +398,14 @@ int main(void)
   if (state.simulation_control.state_file == NULL)
   {
     free(state.simulation_control.detached_manifest_file);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   if (sample_config_load(&state.config) != 0)
   {
     free(state.simulation_control.state_file);
     free(state.simulation_control.detached_manifest_file);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   int rc = 1;
@@ -402,7 +413,7 @@ int main(void)
   if (initialize_connection_client(&state) != 0)
   {
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   /* Software updates client. The platform hooks do the device-side work of a
@@ -441,7 +452,7 @@ int main(void)
       || state.su_device_properties.installed_version == NULL)
   {
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   az_iot_su_device_properties device_properties = { 0 };
@@ -464,7 +475,7 @@ int main(void)
         "version.\n",
         AZ_IOT_SU_MAX_COMPATIBILITY_PROPERTIES);
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
   if (device_properties_needed > AZ_IOT_SU_DEVICE_PROPERTIES_BUFFER_SIZE)
   {
@@ -475,7 +486,7 @@ int main(void)
         device_properties_needed,
         (size_t)AZ_IOT_SU_DEVICE_PROPERTIES_BUFFER_SIZE);
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   az_iot_su_client_config_options su_opts = az_iot_su_client_config_options_default();
@@ -495,7 +506,7 @@ int main(void)
   {
     fprintf(stderr, "az_iot_su_client_init failed\n");
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   /* Registered before resume(), which replays a persisted workflow state
@@ -507,7 +518,7 @@ int main(void)
           != AZ_IOT_OK)
   {
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   /* Resume any workflow persisted before a (simulated) reboot. A restored
@@ -540,7 +551,7 @@ int main(void)
           != AZ_IOT_OK)
   {
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   printf(
@@ -559,7 +570,7 @@ int main(void)
   if (az_iot_connection_client_open(&state.connection_client) != AZ_IOT_OK)
   {
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   /* One loop, from the moment open() returns. Nothing waits for a hub: the
@@ -651,5 +662,5 @@ int main(void)
   }
 
   sample_state_destroy(&state);
-  return rc;
+  return sample_pipeline_checks_end(rc);
 }

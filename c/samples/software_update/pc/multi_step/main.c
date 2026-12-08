@@ -364,6 +364,10 @@ static void on_su_event(const az_iot_su_event* event, void* user_ctx)
       printf(
           "Workflow completed; final report %s.\n",
           event->reason == AZ_IOT_OK ? "accepted" : "rejected by the service");
+      // Used only by automatic ci-pipeline verification of this sample: the update's outcome is
+      // reported, so the run ends. When porting this code to your own application, ignore this
+      // call.
+      sample_pipeline_checks_request_stop("update workflow completed");
       break;
     case AZ_IOT_SU_EVENT_OPERATION_ABANDONED:
       fprintf(
@@ -399,6 +403,10 @@ static uint8_t g_su_workspace[AZ_IOT_SU_WORKSPACE_DEFAULT_SIZE];
 
 int main(void)
 {
+  // Used only by automatic ci-pipeline verification of this sample, as are the other
+  // sample_pipeline_checks_*() calls. When porting this code to your own application, ignore them
+  // and return the value sample_pipeline_checks_end() is given.
+  sample_pipeline_checks_begin();
   az_iot_log_sink log = sample_log_sink(su_sample_log_level_from_env());
   az_iot_log_set_global_sink(&log);
   sample_install_stop_handler(); /* Ctrl+C or SIGTERM ends the loop below */
@@ -622,5 +630,5 @@ cleanup:
   free(model);
   free(phase);
   free(steps.sim.detached_manifest_file);
-  return rc;
+  return sample_pipeline_checks_end(rc);
 }

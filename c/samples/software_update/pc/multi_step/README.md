@@ -92,6 +92,15 @@ jitter) and its final report is settled; an earlier offer raises
 `AZ_IOT_SU_EVENT_UPDATE_RETRY_WAIT`, which this sample prints. With
 `AZ_IOT_SU_EXIT_AFTER_WORKFLOW=1` the process exits after the first final report instead.
 
+## Verified in CI
+
+The pipeline `ci-c-e2e-adu` runs this sample on Linux and Windows with each MQTT adapter against
+a three-step regular-route offer, deployed to its device once it has registered, and requires that the service record the update as succeeded for the device: see
+[Software updates samples](../../../../docs/eng/end-to-end-tests.md#software-updates-samples). That
+build has the pipeline hooks (`AZ_IOT_BUILD_SAMPLES_WITH_PIPELINE_HOOKS=ON`), so the sample stops once
+the update's final report is settled; in a build without them it runs as
+described above.
+
 ## Where to look in `main.c`
 
 | What | Where |

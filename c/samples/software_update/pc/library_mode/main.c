@@ -858,6 +858,10 @@ static void on_su_event(const az_iot_su_event* event, void* user_ctx)
               && !state->check_outstanding);
       state->owed_report_resend_ms = 0;
       state->final_report_unsettled = false;
+      // Used only by automatic ci-pipeline verification of this sample: the update's outcome is
+      // reported, so the run ends. When porting this code to your own application, ignore this
+      // call.
+      sample_pipeline_checks_request_stop("update workflow completed");
       break;
     case AZ_IOT_SU_EVENT_PERSIST_FAILED:
     case AZ_IOT_SU_EVENT_PERSIST_RECOVERED:
@@ -983,6 +987,10 @@ static int load_device_identity(sample_state* s)
 
 int main(void)
 {
+  // Used only by automatic ci-pipeline verification of this sample, as are the other
+  // sample_pipeline_checks_*() calls. When porting this code to your own application, ignore them
+  // and return the value sample_pipeline_checks_end() is given.
+  sample_pipeline_checks_begin();
   az_iot_log_sink log = sample_log_sink(su_sample_log_level_from_env());
   az_iot_log_set_global_sink(&log);
 
@@ -1009,12 +1017,12 @@ int main(void)
 
   if (sample_config_load(&state.config) != 0)
   {
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
   if (initialize_connection_client(&state) != 0 || load_device_identity(&state) != 0)
   {
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   /* Room for the longest installed update id the client supports, so a later
@@ -1029,7 +1037,7 @@ int main(void)
   {
     fprintf(stderr, "Device properties are invalid or too long.\n");
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   /* Library mode: no platform hooks. Root keys are still required, so only
@@ -1047,7 +1055,7 @@ int main(void)
   {
     fprintf(stderr, "Could not initialize the software updates client.\n");
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   /* First check, asked before open() so registration need not wait for it
@@ -1055,7 +1063,7 @@ int main(void)
   if (az_iot_su_client_request_update(&state.su_client, request_timeout_ms) != AZ_IOT_OK)
   {
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
   state.check_outstanding = true;
   state.startup_check_unanswered = true;
@@ -1072,7 +1080,7 @@ int main(void)
   if (az_iot_connection_client_open(&state.connection_client) != AZ_IOT_OK)
   {
     sample_state_destroy(&state);
-    return 1;
+    return sample_pipeline_checks_end(1);
   }
 
   uint64_t next_check_ms = sample_now_ms() + (uint64_t)poll_interval_s * 1000u;
@@ -1144,5 +1152,5 @@ int main(void)
   }
 
   sample_state_destroy(&state);
-  return rc;
+  return sample_pipeline_checks_end(rc);
 }

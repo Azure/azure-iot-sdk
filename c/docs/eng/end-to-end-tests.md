@@ -490,11 +490,13 @@ It is built in every build, not only with `AZ_IOT_BUILD_E2E`, and its test,
 ## Samples
 
 [`e2e_samples_test.c`](../../tests/e2e/tests/e2e_samples_test.c) runs each connecting sample
-against an mqttv3 hub and checks its work from the service side. CMake option
+against an mqttv3 hub, or for the software updates samples the mqttv5 environment's Device Update,
+and checks its work from the service side. CMake option
 `AZ_IOT_BUILD_E2E_SAMPLES` (needs `AZ_IOT_BUILD_E2E`, `AZ_IOT_BUILD_SAMPLES` and
 `AZ_IOT_BUILD_SAMPLES_WITH_PIPELINE_HOOKS`) registers one CTest test per sample and adapter,
-`az_iot_samples_e2e_<group>_<name>_<adapter>`, labelled `samples_mqttv3`, or `samples_csr` for the
-samples that need a certificate-management environment. A sample in scope that is not built fails
+`az_iot_samples_e2e_<group>_<name>_<adapter>`, labelled `samples_mqttv3`, `samples_csr` for the
+samples that need a certificate-management environment, or `samples_su` for the software updates
+samples ([below](#software-updates-samples)). A sample in scope that is not built fails
 the configure.
 
 Each test:
@@ -556,7 +558,7 @@ service connection principal's Microsoft Entra tokens ([`run-c-samples.ps1`](../
   some registrations unanswered past the samples' 60 s.
 
 Not in these jobs: the samples that do not connect, which are CTest tests of `ci-c` already;
-`unified/esp32` ([ESP32 in QEMU](#esp32-in-qemu)). Windows: see [Not run on Windows](#not-run-on-windows).
+`unified/esp32` ([ESP32 in QEMU](#esp32-in-qemu)); the software updates samples (below). Windows: see [Not run on Windows](#not-run-on-windows).
 
 Run locally, with the variables above (as `run-c-samples.ps1` sets them) and
 proxy.py listening:
@@ -568,6 +570,38 @@ cmake --preset linux-gcc-debug -DAZ_IOT_WITH_PAHO=ON -DAZ_IOT_WITH_AZ_MQTT=ON -D
 cmake --build --preset linux-gcc-debug --target az_iot_tests_e2e_samples
 ctest --test-dir build/linux-gcc-debug -L samples_mqttv3 -R '_paho$' --no-tests=error --output-on-failure
 ```
+
+### Software updates samples
+
+Label `samples_su`: the six samples of
+[`samples/software_update/pc`](../../samples/software_update/pc), on the shared mqttv5 environment
+and its Device Update instance ([Software updates e2e](#software-updates-e2e)). Each runs on a new
+device of its own (`<leg registration ID>-su-<name>`, its certificate and key in
+`AZ_IOT_SAMPLES_E2E_DEVICE_DIRECTORY`) with its own offer, the `SAMPLE_<NAME>` scenario of
+`SuE2E.psm1` (zero-filled files, as the samples synthesize them), given through the variables the
+sample reads: `AZ_IOT_SU_MANUFACTURER` and `AZ_IOT_SU_MODEL` (the offer's compatibility) and
+`AZ_IOT_SU_POLL_INTERVAL_S` 30. There is no hub service: the service side is
+[`su-e2e-offer.ps1`](../../tests/e2e/scripts/su-e2e-offer.ps1), run by the test
+(`e2e_su_offer_script.h`). Built with the pipeline hooks, each sample stops once its update's final
+report is settled (`sample-pipeline: stop update workflow completed`), and the onboarding sample
+also when it is offered nothing. Each test then requires its success output, and that the service
+recorded `Succeeded` for the device (`-Action Check`).
+
+| Sample | Offer and run |
+| --- | --- |
+| `simulated_onboarding` | The standing onboarding offer; asks once, before registering. Prints `Update applied. Installed: sdke2es/...`. |
+| `simulated_regular`, `library_mode` | Regular route: once the sample's hub session is up (it registered), `-Action StageRegular` offers the update to its device; the sample's checks find it. Prints `Update applied. Installed: sdke2es/...`. |
+| `http_download` | Same, downloading the imported files for real (libcurl). Prints `Installed: sdke2es/...`. |
+| `multi_step` | Same, a three-step update. Prints `: SUCCEEDED, resultCode` for the final report. |
+| `reboot_resume` | Same; install step 1 asks for a reboot and the sample exits with the workflow saved (`Rebooting: ...`), then a second run reads it back (`[load] ...`), finishes it and prints `Workflow completed: outcome 1; final report accepted`. |
+
+The regular-route offer is deleted after the test whatever its outcome (`-Action RemoveRegular`).
+CI: job `samples_su` of [`ci-c-e2e-adu`](#software-updates-e2e), {ubuntu-24.04, windows-latest}
+x {paho, az_mqtt}, the image's OpenSSL, after the `offers` job. It issues the leg's six devices
+(`run-c-e2e-adu.ps1 -Step IssueSampleDevices`, registration IDs
+`ci-ado-sus-<build>-<attempt>-<os><adapter>-su-<name>`), then runs the tests three at a time in an
+Azure CLI task (`-Step RunSamples`: each holds an ADR job run while it runs), and publishes the
+JUnit and each sample's `sample-output.log`.
 
 ---
 
