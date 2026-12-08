@@ -10,14 +10,18 @@
 
 .DESCRIPTION
     One offer per scenario. Each is an imported update whose compatibility is
-    unique to the run and the scenario, plus an Azure Device Registry
-    OnboardingUpdate job for it, scheduled with one run, so runs and scenarios
-    never see each other's
-    offers.
+    unique to the offer set and the scenario. An onboarding-route offer also
+    has an Azure Device Registry OnboardingUpdate job, scheduled with one run,
+    which serves every compatible device. A regular-route offer is the update
+    only: New-SuE2ERegularOffer targets it at one registered device, with a
+    group whose only member is that device and a SoftwareUpdate job on that
+    group, and Remove-SuE2ERegularOffer deletes both. So scenarios never see
+    each other's offers, and a regular-route offer reaches no other device.
 
     Calls the published REST APIs (api-version 2026-11-02-preview):
       - Device Update data plane: updates:import, updates/operations, updates DELETE
-      - Microsoft.DeviceRegistry: namespaces/jobs, jobs/runs, runs/listResults
+      - Microsoft.DeviceRegistry: namespaces/groups, groups/listMembers,
+        namespaces/jobs, jobs/runs, runs/listResults
     Tokens and blob uploads go through the Azure CLI, which must be logged in.
 
     Configuration, all required:
@@ -38,6 +42,10 @@
     New-SuE2EOffers -RunId $env:GITHUB_RUN_ID -StatePath ./su-offers.json   # -Reuse keeps what exists
     # ... run ctest -R e2e_su ...
     Test-SuE2EOffers -StatePath ./su-offers.json -RegistrationId $env:AZ_IOT_E2E_SU_REG_ID
+    # A regular-route offer, once the device has registered (su-e2e-offer.ps1 wraps these):
+    New-SuE2ERegularOffer -StatePath ./su-offers.json -Scenario REGULAR -RegistrationId $id -OfferPath ./regular.json
+    Test-SuE2EOffer -StatePath ./su-offers.json -Scenario REGULAR -RegistrationId $id -OfferPath ./regular.json
+    Remove-SuE2ERegularOffer -OfferPath ./regular.json
     Remove-SuE2EOffers -StatePath ./su-offers.json
 #>
 
@@ -59,6 +67,10 @@ $script:MicrosoftDeltaHandlerId = 'microsoft/delta:1'
 $script:DeltaVectorsDir = Join-Path $PSScriptRoot '../../unit/data/su_delta'
 # Device Update limit on the update names of one provider (Standard SKU).
 $script:MaxUpdateNamesPerProvider = 25
+# Update providers: the device suites' offers, and the samples' (their own provider, so their names
+# do not count toward the suites' limit).
+$script:SuiteProvider = 'sdke2e'
+$script:SampleProvider = 'sdke2es'
 # Blob a standing offer set's RunId is appended to, overwritten by each run that uses the set.
 $script:OfferSetUseMarkerPrefix = 'sdke2e/used/'
 # Hours a run of ci-c-e2e-adu.yml may use the offer set it staged (offers job, then e2e_su job):
@@ -70,6 +82,11 @@ $script:OfferSetInUseHours = 8
 # Delta = 'Test' or 'Microsoft': the update's file names the test or the
 # reference download handler and has a related file (see Import-SuE2EUpdate);
 # absent: a plain one-file update.
+# Route = 'Regular': offered on the regular route (requestSoftwareUpdates), to one registered
+# device at a time (New-SuE2ERegularOffer); absent: the onboarding route, an OnboardingUpdate job.
+# Sample = $true: consumed by a sample (tests/e2e_samples_test.c), not by the device suites, under
+# $script:SampleProvider; zero-filled files, as the samples synthesize (samples/software_update/pc/
+# common/su_sim.c). Steps: the update's steps, one file each (default 1).
 $script:Scenarios = [ordered]@{
     REAL              = @{ Short = 'real'; Variable = 'AZ_IOT_E2E_SU_OFFER_MODEL'; Expected = 'Succeeded' }
     INSTALL_FAILURE   = @{ Short = 'fail'; Variable = 'AZ_IOT_E2E_SU_OFFER_MODEL_INSTALL_FAILURE'; Expected = 'Failed' }
@@ -90,6 +107,32 @@ $script:Scenarios = [ordered]@{
     DETACHED_LIBRARY_MODE = @{ Short = 'minilib'; Variable = 'AZ_IOT_E2E_SU_OFFER_MODEL_DETACHED_LIBRARY_MODE'; Expected = 'Succeeded'; Detached = $true }
     # A mini manifest whose full manifest is a delta update (test handler), managed client.
     DETACHED_DELTA        = @{ Short = 'minidelta'; Variable = 'AZ_IOT_E2E_SU_OFFER_MODEL_DETACHED_DELTA'; Expected = 'Succeeded'; Delta = 'Test'; Detached = $true }
+    # The regular route: a plain update, offered to the suite's device once it has registered.
+    REGULAR               = @{ Short = 'reg'; Variable = 'AZ_IOT_E2E_SU_OFFER_MODEL_REGULAR'; Expected = 'Succeeded'; Route = 'Regular' }
+    # One per software_update/pc sample.
+    SAMPLE_SIMULATED_ONBOARDING = @{ Short = 'sonb'; Variable = 'AZ_IOT_E2E_SU_SAMPLE_MODEL_SIMULATED_ONBOARDING'; Expected = 'Succeeded'; Sample = $true }
+    SAMPLE_SIMULATED_REGULAR    = @{ Short = 'sreg'; Variable = 'AZ_IOT_E2E_SU_SAMPLE_MODEL_SIMULATED_REGULAR'; Expected = 'Succeeded'; Sample = $true; Route = 'Regular' }
+    # Downloads the imported files for real.
+    SAMPLE_HTTP_DOWNLOAD        = @{ Short = 'shttp'; Variable = 'AZ_IOT_E2E_SU_SAMPLE_MODEL_HTTP_DOWNLOAD'; Expected = 'Succeeded'; Sample = $true; Route = 'Regular' }
+    SAMPLE_LIBRARY_MODE         = @{ Short = 'slib'; Variable = 'AZ_IOT_E2E_SU_SAMPLE_MODEL_LIBRARY_MODE'; Expected = 'Succeeded'; Sample = $true; Route = 'Regular' }
+    SAMPLE_MULTI_STEP           = @{ Short = 'smulti'; Variable = 'AZ_IOT_E2E_SU_SAMPLE_MODEL_MULTI_STEP'; Expected = 'Succeeded'; Sample = $true; Route = 'Regular'; Steps = 3 }
+    SAMPLE_REBOOT_RESUME        = @{ Short = 'sboot'; Variable = 'AZ_IOT_E2E_SU_SAMPLE_MODEL_REBOOT_RESUME'; Expected = 'Succeeded'; Sample = $true; Route = 'Regular' }
+}
+
+# The update provider of -Scenario's offer.
+function Get-SuE2EScenarioProvider([string]$Scenario) {
+    return $script:Scenarios[$Scenario]['Sample'] ? $script:SampleProvider : $script:SuiteProvider
+}
+
+# Whether -Scenario's offer is on the regular route.
+function Test-SuE2ERegularScenario([string]$Scenario) {
+    return $script:Scenarios[$Scenario]['Route'] -eq 'Regular'
+}
+
+# Steps of -Scenario's update.
+function Get-SuE2EScenarioStepCount([string]$Scenario) {
+    $steps = $script:Scenarios[$Scenario]['Steps']
+    return $steps ? [int]$steps : 1
 }
 
 function Get-SuE2EConfig {
@@ -232,9 +275,15 @@ function Get-SuE2EUpdateBlobName([string]$Provider, [string]$Name, [string]$Vers
     return "$Provider/$Name/$Version/$FileName"
 }
 
+# Payload files of an update of -Model with -StepCount steps, one per step.
+function Get-SuE2EUpdatePayloadNames([string]$Model, [int]$StepCount = 1) {
+    if ($StepCount -eq 1) { return "$Model.bin" }
+    return 1..$StepCount | ForEach-Object { "$Model-step$_.bin" }
+}
+
 # Files Import-SuE2EUpdate uploads for an update of -Model, payloads first.
-function Get-SuE2EUpdateFileNames([string]$Model, [string]$Delta) {
-    $names = @("$Model.bin")
+function Get-SuE2EUpdateFileNames([string]$Model, [string]$Delta, [int]$StepCount = 1) {
+    $names = @(Get-SuE2EUpdatePayloadNames $Model $StepCount)
     if ($Delta) { $names += "$Model.delta" }
     return $names + "$Model.importmanifest.json"
 }
@@ -288,23 +337,34 @@ function Wait-SuE2EOperation {
 }
 
 function Get-SuE2EJobsUri([hashtable]$Config) {
+    return "$(Get-SuE2ENamespaceUri $Config)/jobs"
+}
+
+function Get-SuE2EGroupsUri([hashtable]$Config) {
+    return "$(Get-SuE2ENamespaceUri $Config)/groups"
+}
+
+function Get-SuE2ENamespaceUri([hashtable]$Config) {
     return "$($Config.ARM_ENDPOINT)/subscriptions/$($Config.SUBSCRIPTION_ID)/resourceGroups/" +
-    "$($Config.RESOURCE_GROUP)/providers/Microsoft.DeviceRegistry/namespaces/$($Config.ADR_NAMESPACE)/jobs"
+    "$($Config.RESOURCE_GROUP)/providers/Microsoft.DeviceRegistry/namespaces/$($Config.ADR_NAMESPACE)"
 }
 
 <#
 .SYNOPSIS
-    Imports a one-file, one-step update compatible with exactly one
-    manufacturer/model pair, and waits for the import to finish. With -Delta,
-    the file names a download handler and has one related file, with the hash
-    of the source it is made from as its microsoft.sourceFileHash property:
+    Imports an update compatible with exactly one manufacturer/model pair, and
+    waits for the import to finish. It has -StepCount steps, one file each,
+    each step microsoft/swupdate:1. With -Delta (one step only), the file
+    names a download handler and has one related file, with the hash of the
+    source it is made from as its microsoft.sourceFileHash property:
       Test       the test handler; the file is random, the related file is the
                  file XOR Get-SuE2EDeltaSource.
       Microsoft  microsoft/delta:1; the file is target.swu, the related file
                  delta.bin, the source source.swu ($script:DeltaVectorsDir).
-    With -Detached, the step's handler properties are padded until the update
-    manifest the service generates is well over 4,096 bytes (about 6.5 KB), so
-    the service offers a signed mini manifest that names it as a detached file.
+    Files are random, so the device's hash check is meaningful; with
+    -ZeroFilled, zero bytes, as the samples synthesize them. With -Detached,
+    the first step's handler properties are padded until the update manifest
+    the service generates is well over 4,096 bytes (about 6.5 KB), so the
+    service offers a signed mini manifest that names it as a detached file.
 #>
 function Import-SuE2EUpdate {
     param(
@@ -317,31 +377,47 @@ function Import-SuE2EUpdate {
         [Parameter(Mandatory)][string]$WorkDir,
         [ValidateSet('', 'Test', 'Microsoft')][string]$Delta = '',
         [switch]$Detached,
+        [ValidateRange(1, 10)][int]$StepCount = 1,
+        [switch]$ZeroFilled,
         # Receives each uploaded blob name as soon as it exists, for cleanup.
         [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[string]]$Blobs,
         # Called after each upload, so the caller can persist $Blobs at once.
         [scriptblock]$OnChange = {}
     )
+    if ($Delta -and ($StepCount -ne 1 -or $ZeroFilled)) { throw 'A delta update has one random file.' }
     New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 
-    # Random content, so the device's hash check is meaningful; for the
-    # reference handler, the target vector its delta rebuilds.
-    $payload = Join-Path $WorkDir "$Model.bin"
-    if ($Delta -eq 'Microsoft') {
-        $bytes = [System.IO.File]::ReadAllBytes((Join-Path $script:DeltaVectorsDir 'target.swu'))
+    $files = @()
+    $payloadFiles = @()
+    $steps = @()
+    foreach ($fileName in Get-SuE2EUpdatePayloadNames $Model $StepCount) {
+        if ($Delta -eq 'Microsoft') {
+            # The target vector its delta rebuilds.
+            $bytes = [System.IO.File]::ReadAllBytes((Join-Path $script:DeltaVectorsDir 'target.swu'))
+        }
+        else {
+            $bytes = [byte[]]::new(4096)
+            if (-not $ZeroFilled) { [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes) }
+        }
+        $files += Join-Path $WorkDir $fileName
+        [System.IO.File]::WriteAllBytes($files[-1], $bytes)
+        $payloadFiles += [ordered]@{
+            filename    = $fileName
+            sizeInBytes = $bytes.Length
+            hashes      = @{ sha256 = [Convert]::ToBase64String([System.Security.Cryptography.SHA256]::HashData($bytes)) }
+        }
+        $handlerProperties = [ordered]@{ installedCriteria = $Version }
+        if ($Detached -and -not $steps) {
+            # Kept in the update manifest, unlike unknown import manifest fields, which the service drops.
+            for ($i = 0; $i -lt 12; $i++) { $handlerProperties["sdke2ePadding$i"] = 'p' * 500 }
+        }
+        $steps += [ordered]@{
+            handler           = 'microsoft/swupdate:1'
+            files             = @($fileName)
+            handlerProperties = $handlerProperties
+        }
     }
-    else {
-        $bytes = [byte[]]::new(4096)
-        [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
-    }
-    [System.IO.File]::WriteAllBytes($payload, $bytes)
-    $payloadHash = [Convert]::ToBase64String([System.Security.Cryptography.SHA256]::HashData($bytes))
-    $payloadFile = [ordered]@{
-        filename    = "$Model.bin"
-        sizeInBytes = $bytes.Length
-        hashes      = @{ sha256 = $payloadHash }
-    }
-    $files = @($payload)
+    $payloadFile = $payloadFiles[0]
     if ($Delta -eq 'Microsoft') {
         $source = [System.IO.File]::ReadAllBytes((Join-Path $script:DeltaVectorsDir 'source.swu'))
         $deltaBytes = [System.IO.File]::ReadAllBytes((Join-Path $script:DeltaVectorsDir 'delta.bin'))
@@ -368,23 +444,11 @@ function Import-SuE2EUpdate {
         $payloadFile.downloadHandler = @{ id = $handlerId }
     }
 
-    $handlerProperties = [ordered]@{ installedCriteria = $Version }
-    if ($Detached) {
-        # Kept in the update manifest, unlike unknown import manifest fields, which the service drops.
-        for ($i = 0; $i -lt 12; $i++) { $handlerProperties["sdke2ePadding$i"] = 'p' * 500 }
-    }
-
     $manifest = [ordered]@{
         updateId        = [ordered]@{ provider = $Provider; name = $Name; version = $Version }
         compatibility   = @([ordered]@{ manufacturer = $Manufacturer; model = $Model })
-        instructions    = @{
-            steps = @([ordered]@{
-                    handler           = 'microsoft/swupdate:1'
-                    files             = @("$Model.bin")
-                    handlerProperties = $handlerProperties
-                })
-        }
-        files           = @($payloadFile)
+        instructions    = @{ steps = $steps }
+        files           = $payloadFiles
         createdDateTime = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
         manifestVersion = '5.0'
     }
@@ -437,24 +501,34 @@ function Import-SuE2EUpdate {
 
 <#
 .SYNOPSIS
-    Creates an OnboardingUpdate job and schedules one run of it, which starts
-    now. Returns the run name. A job offers nothing until it has a run.
+    Creates a job that offers -UpdateResourceId and schedules one run of it,
+    which starts now. Returns the run name. A job offers nothing until it has a
+    run.
+
+.DESCRIPTION
+    OnboardingUpdate: every compatible device, on the onboarding route.
+    SoftwareUpdate: the compatible devices of the group -TargetResourceId, on
+    the regular route.
 #>
-function New-SuE2EOnboardingJob {
+function New-SuE2EJob {
     param(
         [Parameter(Mandatory)][hashtable]$Config,
         [Parameter(Mandatory)][string]$JobName,
-        [Parameter(Mandatory)][string]$UpdateResourceId
+        [Parameter(Mandatory)][string]$UpdateResourceId,
+        [ValidateSet('OnboardingUpdate', 'SoftwareUpdate')][string]$JobType = 'OnboardingUpdate',
+        [string]$TargetResourceId
     )
     $uri = "$(Get-SuE2EJobsUri $Config)/$($JobName)?api-version=$script:ApiVersion"
-    $body = @{
-        location   = $Config.LOCATION
-        properties = @{
-            jobType     = 'OnboardingUpdate'
-            description = 'Software updates e2e offer.'
-            definition  = @{ schedulingType = 'Continuous'; updateResourceId = $UpdateResourceId }
-        }
+    $properties = [ordered]@{
+        jobType     = $JobType
+        description = 'Software updates e2e offer.'
+        definition  = @{ schedulingType = 'Continuous'; updateResourceId = $UpdateResourceId }
     }
+    if ($JobType -eq 'SoftwareUpdate') {
+        if (-not $TargetResourceId) { throw 'A SoftwareUpdate job needs -TargetResourceId.' }
+        $properties.target = @{ resourceId = $TargetResourceId }
+    }
+    $body = @{ location = $Config.LOCATION; properties = $properties }
     Invoke-SuE2ERest -Method Put -Uri $uri -Resource $script:ArmScope -Body $body | Out-Null
 
     $deadline = (Get-Date).AddMinutes(5)
@@ -547,17 +621,23 @@ function Wait-SuE2EJobRuns {
 
 <#
 .SYNOPSIS
-    Returns the result entry the newest run of a job holds for one onboarding
-    device, or $null when it holds none.
+    Returns the result entry the newest run of a job holds for one device, or
+    $null when it holds none.
+
+.DESCRIPTION
+    An onboarding device's entry carries its registration ID as
+    resourceExternalId; a registered device's carries its ADR device as
+    resourceId: one of -ResourceIds, or one named after the registration ID.
 #>
 function Get-SuE2EDeviceResult {
     param(
         [Parameter(Mandatory)][hashtable]$Config,
         [Parameter(Mandatory)][string]$JobName,
-        [Parameter(Mandatory)][string]$RegistrationId
+        [Parameter(Mandatory)][string]$RegistrationId,
+        [string[]]$ResourceIds = @()
     )
     $job = "$(Get-SuE2EJobsUri $Config)/$JobName"
-    # A Continuous onboarding job records results on its runs (measured). A
+    # A Continuous job records results on its runs (measured for onboarding). A
     # reused job may hold several, so every Active run is searched, newest
     # first, then the newest run whatever its status.
     $all = @(Get-SuE2EJobRuns $Config $JobName)
@@ -569,8 +649,11 @@ function Get-SuE2EDeviceResult {
         $body = @{}
         while ($true) {
             $page = (Invoke-SuE2ERest -Method Post -Uri $uri -Resource $script:ArmScope -Body $body).Body
+            # A device that registered may also be recorded under its ADR device, named after it.
             $hit = @($page.value) | Where-Object {
-                $_.PSObject.Properties['resourceExternalId'] -and $_.resourceExternalId -eq $RegistrationId
+                ($_.PSObject.Properties['resourceExternalId'] -and $_.resourceExternalId -eq $RegistrationId) -or
+                ($_.PSObject.Properties['resourceId'] -and
+                ($_.resourceId -in $ResourceIds -or $_.resourceId -like "*/registryDevices/$RegistrationId"))
             } | Select-Object -First 1
             if ($hit) { return $hit }
             # Paged by a skipToken sent back in the next request body.
@@ -580,6 +663,161 @@ function Get-SuE2EDeviceResult {
         }
     }
     return $null
+}
+
+<#
+.SYNOPSIS
+    Creates a RegistryDevice group whose only member is the registered device
+    -RegistrationId, waits for its membership, and returns the members'
+    resource IDs.
+
+.DESCRIPTION
+    The filter selects the device by name or external device ID, both its
+    registration ID. Membership is computed when the group is created (manual
+    refreshes are at least an hour apart), so a group created before the
+    device's ADR record exists stays empty: it is deleted and created again
+    until the device is a member, for at most -Minutes.
+#>
+function New-SuE2EDeviceGroup {
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [Parameter(Mandatory)][string]$GroupName,
+        [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9._:-]+$')][string]$RegistrationId,
+        [int]$Minutes = 10
+    )
+    $uri = "$(Get-SuE2EGroupsUri $Config)/$GroupName"
+    $body = @{
+        location   = $Config.LOCATION
+        properties = [ordered]@{
+            description = 'Software updates e2e regular-route offer.'
+            groupType   = 'RegistryDevice'
+            queryFilter = "WHERE name = '$RegistrationId' OR externalDeviceId = '$RegistrationId'"
+        }
+    }
+    $deadline = (Get-Date).AddMinutes($Minutes)
+    while ($true) {
+        Invoke-SuE2ERest -Method Put -Uri "$($uri)?api-version=$script:ApiVersion" -Resource $script:ArmScope -Body $body | Out-Null
+        while ($true) {
+            $p = (Invoke-SuE2ERest -Method Get -Uri "$($uri)?api-version=$script:ApiVersion" -Resource $script:ArmScope).Body.properties
+            $state = if ($p.PSObject.Properties['membershipState']) { $p.membershipState } else { '<none>' }
+            if ($state -eq 'Ready') { break }
+            if ($state -eq 'FailedToResolveMembers') { throw "Group $GroupName failed to resolve its members" }
+            if ((Get-Date) -gt $deadline) { throw "Group $GroupName not Ready in $Minutes min (membershipState $state)" }
+            Start-Sleep -Seconds 5
+        }
+        $page = (Invoke-SuE2ERest -Method Post -Uri "$uri/listMembers?api-version=$script:ApiVersion" -Resource $script:ArmScope -Body @{}).Body
+        # An empty group's answer may leave members out.
+        $members = if ($page -and $page.PSObject.Properties['members']) { @($page.members | ForEach-Object { $_.id }) } else { @() }
+        if ($members) {
+            Write-Host "Group $GroupName`: $($members -join ', ')"
+            return , $members
+        }
+        $r = Invoke-SuE2ERest -Method Delete -Uri "$($uri)?api-version=$script:ApiVersion" -Resource $script:ArmScope
+        Wait-SuE2EOperation -Response $r -Resource $script:ArmScope -BaseUri $Config.ARM_ENDPOINT
+        if ((Get-Date) -gt $deadline) { throw "Device $RegistrationId is in no group after $Minutes min: has it registered?" }
+        Write-Host "Group $GroupName has no member yet; creating it again"
+        Start-Sleep -Seconds 20
+    }
+}
+
+# Prefix of the groups and jobs of regular-route offers (Get-SuE2ERegularOfferName).
+$script:RegularOfferPrefix = 'su-e2e-r-'
+# Hours after which a regular-route offer counts as left behind: longer than a workflow run.
+$script:RegularOfferStaleHours = 8
+
+<#
+.SYNOPSIS
+    Deletes the regular-route offers (jobs, then groups) created over
+    $script:RegularOfferStaleHours ago: a test killed before its cleanup
+    leaves its offer, and an Active run counts toward the namespace's limit.
+    Best effort, as Remove-SuE2EOffers.
+#>
+function Remove-SuE2EStaleRegularOffers {
+    param([Parameter(Mandatory)][hashtable]$Config)
+    $before = (Get-Date).ToUniversalTime().AddHours(-$script:RegularOfferStaleHours)
+    $stale = @{}
+    foreach ($kind in 'Job', 'Group') {
+        $uri = "$($kind -eq 'Job' ? (Get-SuE2EJobsUri $Config) : (Get-SuE2EGroupsUri $Config))?api-version=$script:ApiVersion"
+        while ($uri) {
+            $page = (Invoke-SuE2ERest -Method Get -Uri $uri -Resource $script:ArmScope).Body
+            foreach ($item in @($page.value)) {
+                if (-not $item.name.StartsWith($script:RegularOfferPrefix)) { continue }
+                $created = if ($item.PSObject.Properties['systemData'] -and $item.systemData.PSObject.Properties['createdAt']) {
+                    ([datetime]$item.systemData.createdAt).ToUniversalTime()
+                } else { [datetime]::MinValue }
+                if ($created -lt $before) {
+                    if (-not $stale.ContainsKey($item.name)) { $stale[$item.name] = @{} }
+                    $stale[$item.name][$kind] = $item.name
+                }
+            }
+            $uri = if ($page.PSObject.Properties['nextLink'] -and $page.nextLink) { $page.nextLink } else { $null }
+        }
+    }
+    if (-not $stale.Count) { return }
+    Write-Warning "Deleting $($stale.Count) regular-route offer(s) left behind: $($stale.Keys -join ', ')"
+    Remove-SuE2EOfferItems -Config $Config -Offers @($stale.Values)
+}
+
+# Name of the group and job of -RegistrationId's regular-route offer: a valid ADR name of 3-63
+# characters, unique to the device.
+function Get-SuE2ERegularOfferName([string]$RegistrationId) {
+    $name = $script:RegularOfferPrefix + ($RegistrationId.ToLowerInvariant() -replace '[^a-z0-9-]', '-')
+    if ($name.Length -le 63) { return $name }
+    $hash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData(
+            [Text.Encoding]::UTF8.GetBytes($RegistrationId))).Substring(0, 12).ToLowerInvariant()
+    return "$($name.Substring(0, 50))-$hash"
+}
+
+<#
+.SYNOPSIS
+    Offers -Scenario's regular-route update, staged by New-SuE2EOffers in
+    -StatePath, to the registered device -RegistrationId: a group of that
+    device only (New-SuE2EDeviceGroup), and a SoftwareUpdate job on it with
+    one run, waited for until Active. Records them in -OfferPath, before each
+    remote call, for Test-SuE2EOffer and Remove-SuE2ERegularOffer.
+
+.DESCRIPTION
+    Devices may be refused for a few minutes after a run turns Active, so the
+    device asks again until it is offered the update.
+#>
+function New-SuE2ERegularOffer {
+    param(
+        [Parameter(Mandatory)][string]$StatePath,
+        [Parameter(Mandatory)][string]$Scenario,
+        [Parameter(Mandatory)][string]$RegistrationId,
+        [Parameter(Mandatory)][string]$OfferPath
+    )
+    if (-not (Test-SuE2ERegularScenario $Scenario)) { throw "$Scenario is not a regular-route scenario" }
+    $config = Get-SuE2EConfig
+    $state = Get-Content -Raw -Path $StatePath | ConvertFrom-Json -AsHashtable
+    $update = $state.Offers[$Scenario].Update
+    $name = Get-SuE2ERegularOfferName $RegistrationId
+    $offer = [ordered]@{ Scenario = $Scenario; RegistrationId = $RegistrationId; Group = $name; Job = $null; Run = $null; Members = @() }
+    $save = { $offer | ConvertTo-Json -Depth 5 | Set-Content -Path $OfferPath }
+    & $save
+    $offer.Members = New-SuE2EDeviceGroup -Config $config -GroupName $name -RegistrationId $RegistrationId
+    $offer.Job = $name
+    & $save
+    # The group's ARM resource ID: its URI without the endpoint.
+    $group = "$(Get-SuE2EGroupsUri $config)/$name" -replace '^https?://[^/]+', ''
+    $offer.Run = New-SuE2EJob -Config $config -JobName $name -UpdateResourceId $update -JobType SoftwareUpdate `
+        -TargetResourceId $group
+    & $save
+    Wait-SuE2EJobRuns -Config $config -Runs @(@{ Job = $name; Run = $offer.Run }) -GraceSeconds 0
+    Write-Host "$Scenario`: $update offered to $RegistrationId (job $name, run $($offer.Run))"
+}
+
+<#
+.SYNOPSIS
+    Deletes the job and group of a regular-route offer New-SuE2ERegularOffer
+    recorded in -OfferPath, and the record. Nothing when there is no record.
+#>
+function Remove-SuE2ERegularOffer {
+    param([Parameter(Mandatory)][string]$OfferPath)
+    if (-not (Test-Path $OfferPath)) { return }
+    $offer = Get-Content -Raw -Path $OfferPath | ConvertFrom-Json -AsHashtable
+    Remove-SuE2EOfferItems -Config (Get-SuE2EConfig) -Offers @(@{ Job = $offer.Job; Group = $offer.Group })
+    Remove-Item -Path $OfferPath
 }
 
 <#
@@ -597,8 +835,9 @@ function Get-SuE2EOfferNames {
         $model = "e2e-$tag-$short"
         $offers[$scenario] = [ordered]@{
             Model  = $model
-            Update = "updates/providers/sdke2e/names/$model/versions/1.0.0"
-            Job    = "su-e2e-$tag-$short"
+            Update = "updates/providers/$(Get-SuE2EScenarioProvider $scenario)/names/$model/versions/1.0.0"
+            # Onboarding route only: a regular-route offer's job is per device.
+            Job    = (Test-SuE2ERegularScenario $scenario) ? $null : "su-e2e-$tag-$short"
         }
     }
     return [ordered]@{ Manufacturer = "e2e$tag"; Offers = $offers }
@@ -611,16 +850,18 @@ function Get-SuE2EOfferNames {
     offer set instead of reusing one staged by older code.
 #>
 function Get-SuE2EFixtureTag {
-    $text = ('Get-SuE2EOfferNames', 'Get-SuE2EUpdateFileNames', 'Get-SuE2EDeltaSource', 'Import-SuE2EUpdate', 'New-SuE2EOnboardingJob', 'New-SuE2EJobRun' |
+    $text = ('Get-SuE2EOfferNames', 'Get-SuE2EScenarioProvider', 'Get-SuE2EUpdatePayloadNames', 'Get-SuE2EUpdateFileNames',
+        'Get-SuE2EDeltaSource', 'Import-SuE2EUpdate', 'New-SuE2EJob', 'New-SuE2EJobRun' |
             ForEach-Object { (Get-Command -Module SuE2E -Name $_).Definition }) -join "`n"
-    $text += $script:TestDeltaHandlerId + $script:MicrosoftDeltaHandlerId
+    $text += $script:TestDeltaHandlerId + $script:MicrosoftDeltaHandlerId + $script:SuiteProvider + $script:SampleProvider
     # The reference offer's content.
     $text += ('source.swu', 'target.swu', 'delta.bin' | ForEach-Object {
             [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData(
                     [System.IO.File]::ReadAllBytes((Join-Path $script:DeltaVectorsDir $_))))
         }) -join ','
     $text += ($script:Scenarios.Keys | ForEach-Object {
-            "$_=$($script:Scenarios[$_].Short)/$($script:Scenarios[$_]['Delta'])/$($script:Scenarios[$_]['Detached'])"
+            $s = $script:Scenarios[$_]
+            "$_=$($s.Short)/$($s['Delta'])/$($s['Detached'])/$($s['Route'])/$($s['Sample'])/$($s['Steps'])"
         }) -join ','
     $hash = [System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($text -replace "`r`n", "`n")))
     return [Convert]::ToHexString($hash).Substring(0, 8).ToLowerInvariant()
@@ -683,8 +924,8 @@ function New-SuE2EOffers {
         $n = $names.Offers[$scenario]
         $blobs = [System.Collections.Generic.List[string]]::new()
         if ($Reuse) {
-            foreach ($file in Get-SuE2EUpdateFileNames $n.Model $script:Scenarios[$scenario]['Delta']) {
-                $blobs.Add((Get-SuE2EUpdateBlobName 'sdke2e' $n.Model '1.0.0' $file))
+            foreach ($file in Get-SuE2EUpdateFileNames $n.Model $script:Scenarios[$scenario]['Delta'] (Get-SuE2EScenarioStepCount $scenario)) {
+                $blobs.Add((Get-SuE2EUpdateBlobName (Get-SuE2EScenarioProvider $scenario) $n.Model '1.0.0' $file))
             }
         }
         $state.Offers[$scenario] = [ordered]@{
@@ -693,6 +934,7 @@ function New-SuE2EOffers {
             Update = $n.Update
             Job    = $Reuse ? $n.Job : $null
             Run    = $null
+            Route  = (Test-SuE2ERegularScenario $scenario) ? 'Regular' : 'Onboarding'
         }
     }
     # Marks this set as used now, keyed by its tag as pruning groups sets. Recorded with the first
@@ -703,6 +945,8 @@ function New-SuE2EOffers {
     az storage blob upload --auth-mode login --account-name $config.STORAGE_ACCOUNT --container-name $config.STORAGE_CONTAINER `
         --name $marker --data (Get-Date -AsUTC -Format o) --overwrite --only-show-errors | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Upload of $marker failed" }
+    # First: a leftover job may reference an update pruning deletes.
+    Remove-SuE2EStaleRegularOffers -Config $config
     Remove-SuE2EOfferSetsToFit -Config $config -RunId $RunId
 
     foreach ($scenario in $names.Offers.Keys) {
@@ -718,9 +962,10 @@ function New-SuE2EOffers {
             # an import can fail while another succeeds: re-check, then retry.
             for ($attempt = 1; ; $attempt++) {
                 try {
-                    [void](Import-SuE2EUpdate -Config $config -Provider 'sdke2e' -Name $n.Model `
+                    [void](Import-SuE2EUpdate -Config $config -Provider (Get-SuE2EScenarioProvider $scenario) -Name $n.Model `
                             -Version '1.0.0' -Manufacturer $manufacturer -Model $n.Model -WorkDir $WorkDir `
                             -Delta "$($script:Scenarios[$scenario]['Delta'])" -Detached:([bool]$script:Scenarios[$scenario]['Detached']) `
+                            -StepCount (Get-SuE2EScenarioStepCount $scenario) -ZeroFilled:([bool]$script:Scenarios[$scenario]['Sample']) `
                             -Blobs $offer.Blobs -OnChange $save)
                     break
                 }
@@ -736,6 +981,8 @@ function New-SuE2EOffers {
             }
         }
 
+        # A regular-route offer is the update only; New-SuE2ERegularOffer targets it at a device.
+        if (-not $n.Job) { continue }
         $offer.Job = $n.Job
         & $save
         $jobUri = "$(Get-SuE2EJobsUri $config)/$($n.Job)?api-version=$script:ApiVersion"
@@ -756,7 +1003,7 @@ function New-SuE2EOffers {
                 else { $offer.Run = New-SuE2EJobRun -Config $config -JobName $n.Job; $runs += @{ Job = $n.Job; Run = $offer.Run } }
             }
             else {
-                $offer.Run = New-SuE2EOnboardingJob -Config $config -JobName $n.Job -UpdateResourceId $n.Update
+                $offer.Run = New-SuE2EJob -Config $config -JobName $n.Job -UpdateResourceId $n.Update
                 $runs += @{ Job = $n.Job; Run = $offer.Run }
             }
         }
@@ -787,8 +1034,56 @@ function New-SuE2EOffers {
 
 <#
 .SYNOPSIS
+    Waits until the service records a result for the device -RegistrationId on
+    -Scenario's job, at most -Minutes, and returns whether it is the expected
+    one (printed).
+
+.DESCRIPTION
+    The job of an onboarding-route scenario is in -StatePath (New-SuE2EOffers);
+    that of a regular-route one in -OfferPath (New-SuE2ERegularOffer). Results
+    are projected asynchronously, so absent or InProgress is waited out.
+#>
+function Test-SuE2EOffer {
+    param(
+        [Parameter(Mandatory)][string]$StatePath,
+        [Parameter(Mandatory)][string]$Scenario,
+        [Parameter(Mandatory)][string]$RegistrationId,
+        [string]$OfferPath,
+        [int]$Minutes = 10,
+        [hashtable]$Config = (Get-SuE2EConfig)
+    )
+    $job = $null
+    $resourceIds = @()
+    if (Test-SuE2ERegularScenario $Scenario) {
+        if ($OfferPath -and (Test-Path $OfferPath)) {
+            $offer = Get-Content -Raw -Path $OfferPath | ConvertFrom-Json -AsHashtable
+            $job = $offer.Job
+            $resourceIds = @($offer.Members)
+        }
+    }
+    else {
+        $offer = (Get-Content -Raw -Path $StatePath | ConvertFrom-Json -AsHashtable).Offers[$Scenario]
+        if ($offer) { $job = $offer.Job }
+    }
+    $expected = $script:Scenarios[$Scenario].Expected
+    $deadline = (Get-Date).AddMinutes($Minutes)
+    while ($true) {
+        $result = if ($job) {
+            Get-SuE2EDeviceResult -Config $Config -JobName $job -RegistrationId $RegistrationId -ResourceIds $resourceIds
+        }
+        $actual = if ($result -and $result.PSObject.Properties['status']) { $result.status } else { '<none>' }
+        if ($actual -notin '<none>', 'InProgress' -or (Get-Date) -gt $deadline) { break }
+        Start-Sleep -Seconds 15
+    }
+    Write-Host "$Scenario`: job result $actual (expected $expected)"
+    if ($actual -ne $expected -and $result) { Write-Host ($result | ConvertTo-Json -Depth 10 -Compress) }
+    return $actual -eq $expected
+}
+
+<#
+.SYNOPSIS
     Fails unless the service recorded the expected per-device status for every
-    staged offer.
+    onboarding-route offer of the device suites (Test-SuE2EOffer).
 #>
 function Test-SuE2EOffers {
     param(
@@ -796,38 +1091,32 @@ function Test-SuE2EOffers {
         [Parameter(Mandatory)][string]$RegistrationId,
         # Scenarios the device does not run (MICROSOFT_DELTA off POSIX).
         [string[]]$Skip = @(),
-        # Results are projected asynchronously, so absent or InProgress is waited out.
+        # For all the results together.
         [int]$Minutes = 10
     )
     $config = Get-SuE2EConfig
-    $state = Get-Content -Raw -Path $StatePath | ConvertFrom-Json -AsHashtable
     $deadline = (Get-Date).AddMinutes($Minutes)
     $failures = @()
     foreach ($scenario in $script:Scenarios.Keys) {
-        if ($scenario -in $Skip) { continue }
-        $offer = $state.Offers[$scenario]
-        $expected = $script:Scenarios[$scenario].Expected
-        while ($true) {
-            $result = if ($offer -and $offer.Job) { Get-SuE2EDeviceResult -Config $config -JobName $offer.Job -RegistrationId $RegistrationId }
-            $actual = if ($result -and $result.PSObject.Properties['status']) { $result.status } else { '<none>' }
-            if ($actual -notin '<none>', 'InProgress' -or (Get-Date) -gt $deadline) { break }
-            Start-Sleep -Seconds 15
+        # The suites check their regular-route offer themselves; samples, theirs.
+        if ($scenario -in $Skip -or (Test-SuE2ERegularScenario $scenario) -or $script:Scenarios[$scenario]['Sample']) { continue }
+        $left = [math]::Max(0, ($deadline - (Get-Date)).TotalMinutes)
+        if (-not (Test-SuE2EOffer -StatePath $StatePath -Scenario $scenario -RegistrationId $RegistrationId -Minutes $left -Config $config)) {
+            $failures += $scenario
         }
-        Write-Host "$scenario`: job result $actual (expected $expected)"
-        if ($actual -ne $expected) { $failures += $scenario }
     }
     if ($failures) { throw "Unexpected job results: $($failures -join ', ')" }
 }
 
 <#
 .SYNOPSIS
-    Makes room for the offers of -RunId under the provider's update name limit
-    by deleting other runs' offer sets (jobs, updates, blobs), least recently
-    imported first. Deletes nothing while the offers fit.
+    Makes room for the offers of -RunId under each provider's update name
+    limit by deleting other runs' offer sets (jobs, updates, blobs), least
+    recently used first. Deletes nothing while the offers fit.
 
 .DESCRIPTION
     Standing offer sets are kept for reuse, so each fixture change leaves one
-    behind; the provider holds at most $script:MaxUpdateNamesPerProvider names.
+    behind; a provider holds at most $script:MaxUpdateNamesPerProvider names.
     A run still using an evicted set fails; the next run stages it again.
 #>
 function Remove-SuE2EOfferSetsToFit {
@@ -835,19 +1124,27 @@ function Remove-SuE2EOfferSetsToFit {
         [Parameter(Mandatory)][hashtable]$Config,
         [Parameter(Mandatory)][string]$RunId
     )
-    $wanted = @((Get-SuE2EOfferNames -RunId $RunId).Offers.Values | ForEach-Object { $_.Model })
+    $offerNames = (Get-SuE2EOfferNames -RunId $RunId).Offers
+    $wanted = @($offerNames.Values | ForEach-Object { $_.Model })
+    $providers = @($script:Scenarios.Keys | ForEach-Object { Get-SuE2EScenarioProvider $_ } | Sort-Object -Unique)
     $base = "https://$($Config.ADU_ENDPOINT)"
     $updates = @()
     $uri = "$base/updates?api-version=$script:ApiVersion"
     while ($uri) {
         $page = (Invoke-SuE2ERest -Method Get -Uri $uri -Resource $script:AduScope).Body
-        $updates += @($page.value | Where-Object { $_.updateId.provider -eq 'sdke2e' })
+        $updates += @($page.value | Where-Object { $_.updateId.provider -in $providers })
         $uri = if ($page.PSObject.Properties['nextLink'] -and $page.nextLink) { $page.nextLink } else { $null }
         if ($uri -and $uri -notmatch '^https?://') { $uri = "$base$uri" }
     }
-    $names = @($updates | ForEach-Object { $_.updateId.name } | Sort-Object -Unique)
-    $excess = $names.Count + @($wanted | Where-Object { $_ -notin $names }).Count - $script:MaxUpdateNamesPerProvider
-    if ($excess -le 0) { return }
+    # Per provider: names it would hold with -RunId's offers, past the limit.
+    $excess = @{}
+    foreach ($provider in $providers) {
+        $names = @($updates | Where-Object { $_.updateId.provider -eq $provider } | ForEach-Object { $_.updateId.name } | Sort-Object -Unique)
+        $mine = @($offerNames.Keys | Where-Object { (Get-SuE2EScenarioProvider $_) -eq $provider } | ForEach-Object { $offerNames[$_].Model })
+        $excess[$provider] = $names.Count + @($mine | Where-Object { $_ -notin $names }).Count - $script:MaxUpdateNamesPerProvider
+    }
+    $over = { @($excess.Keys | Where-Object { $excess[$_] -gt 0 }) }
+    if (-not (& $over)) { return }
 
     $lastUse = @{}
     $markers = az storage blob list --auth-mode login --account-name $Config.STORAGE_ACCOUNT --container-name $Config.STORAGE_CONTAINER `
@@ -856,8 +1153,9 @@ function Remove-SuE2EOfferSetsToFit {
     foreach ($marker in @($markers | ConvertFrom-Json)) {
         $lastUse[$marker.name.Substring($script:OfferSetUseMarkerPrefix.Length)] = ([datetime]$marker.modified).ToUniversalTime()
     }
-    # Other sets: models e2e-<tag>-<short> (Get-SuE2EOfferNames) of another tag, last used (use
-    # marker, else import) before a run that may still use them began; least recently used first.
+    # Other sets: models e2e-<tag>-<short> (Get-SuE2EOfferNames) of another tag, in any provider,
+    # last used (use marker, else import) before a run that may still use them began; least
+    # recently used first.
     $idleBefore = (Get-Date).ToUniversalTime().AddHours(-$script:OfferSetInUseHours)
     $sets = @($updates | Where-Object { $_.updateId.name -notin $wanted -and $_.updateId.name -match '^e2e-[a-z0-9]+-[a-z]+$' } |
             Group-Object { ($_.updateId.name -split '-')[1] } | ForEach-Object {
@@ -869,21 +1167,28 @@ function Remove-SuE2EOfferSetsToFit {
                 $_ | Add-Member -NotePropertyName LastUse -NotePropertyValue $used -PassThru
             } | Where-Object { $_.LastUse -lt $idleBefore } | Sort-Object LastUse)
     foreach ($set in $sets) {
-        if ($excess -le 0) { break }
+        $overNow = & $over
+        if (-not $overNow) { break }
+        # Only a set that holds names of a provider over its limit makes room.
+        if (-not @($set.Group | Where-Object { $_.updateId.provider -in $overNow })) { continue }
         $offers = @($set.Group | ForEach-Object {
                 $id = $_.updateId
                 $blobs = @(az storage blob list --auth-mode login --account-name $Config.STORAGE_ACCOUNT `
-                        --container-name $Config.STORAGE_CONTAINER --prefix "sdke2e/$($id.name)/" --query '[].name' -o tsv)
+                        --container-name $Config.STORAGE_CONTAINER --prefix "$($id.provider)/$($id.name)/" --query '[].name' -o tsv)
                 if ($LASTEXITCODE -ne 0) { throw "Listing the blobs of $($id.name) failed" }
-                @{ Job = "su-$($id.name)"; Update = "updates/providers/sdke2e/names/$($id.name)/versions/$($id.version)"; Blobs = $blobs }
+                # A regular-route offer has no standing job: its deletion finds none.
+                @{ Job = "su-$($id.name)"; Update = "updates/providers/$($id.provider)/names/$($id.name)/versions/$($id.version)"; Blobs = $blobs }
             })
         $offers[0].Blobs = @($offers[0].Blobs) + "$script:OfferSetUseMarkerPrefix$($set.Name)"
-        $setNames = @($set.Group | ForEach-Object { $_.updateId.name } | Sort-Object -Unique)
-        Write-Warning "Provider sdke2e is $excess update name(s) over its limit: deleting offer set '$($set.Name)' ($($setNames -join ', '))"
+        $setNames = @($set.Group | ForEach-Object { "$($_.updateId.provider)/$($_.updateId.name)" } | Sort-Object -Unique)
+        Write-Warning "Provider(s) $($overNow -join ', ') over the update name limit: deleting offer set '$($set.Name)' ($($setNames -join ', '))"
         Remove-SuE2EOfferItems -Config $Config -Offers $offers
-        $excess -= $setNames.Count
+        foreach ($name in $setNames) { $excess[($name -split '/')[0]]-- }
     }
-    if ($excess -gt 0) { throw "Provider sdke2e is $excess update name(s) over its limit of $script:MaxUpdateNamesPerProvider after deleting the offer sets unused for $script:OfferSetInUseHours h" }
+    $overNow = & $over
+    if ($overNow) {
+        throw "Provider(s) $($overNow -join ', ') over the limit of $script:MaxUpdateNamesPerProvider update names after deleting the offer sets unused for $script:OfferSetInUseHours h"
+    }
 }
 
 <#
@@ -900,7 +1205,8 @@ function Remove-SuE2EOffers {
 
 <#
 .SYNOPSIS
-    Deletes each offer's job, update and blobs (-Offers: @{ Job; Update; Blobs }).
+    Deletes each offer's job, group, update and blobs (-Offers: @{ Job; Group; Update; Blobs },
+    each optional).
     Best effort, as Remove-SuE2EOffers.
 #>
 function Remove-SuE2EOfferItems {
@@ -912,9 +1218,11 @@ function Remove-SuE2EOfferItems {
     foreach ($offer in $Offers) {
         # Each item separately, so one failure does not strand the others.
         $items = @()
-        if ($offer.Job) { $items += , @('Job', $offer.Job) }
-        if ($offer.Update) { $items += , @('Update', $offer.Update) }
-        foreach ($blob in @($offer.Blobs)) { $items += , @('Blob', $blob) }
+        if ($offer['Job']) { $items += , @('Job', $offer['Job']) }
+        # After its job: a group with an active run cannot be deleted.
+        if ($offer['Group']) { $items += , @('Group', $offer['Group']) }
+        if ($offer['Update']) { $items += , @('Update', $offer['Update']) }
+        foreach ($blob in @($offer['Blobs'] | Where-Object { $_ })) { $items += , @('Blob', $blob) }
         foreach ($item in $items) {
             $kind, $name = $item
             try {
@@ -923,6 +1231,11 @@ function Remove-SuE2EOfferItems {
                         # Awaited: the update it references is deleted next.
                         $r = Invoke-SuE2ERest -Method Delete -Resource $script:ArmScope `
                             -Uri "$(Get-SuE2EJobsUri $config)/$($name)?api-version=$script:ApiVersion"
+                        Wait-SuE2EOperation -Response $r -Resource $script:ArmScope -BaseUri $config.ARM_ENDPOINT
+                    }
+                    'Group' {
+                        $r = Invoke-SuE2ERest -Method Delete -Resource $script:ArmScope `
+                            -Uri "$(Get-SuE2EGroupsUri $config)/$($name)?api-version=$script:ApiVersion"
                         Wait-SuE2EOperation -Response $r -Resource $script:ArmScope -BaseUri $config.ARM_ENDPOINT
                     }
                     'Update' {
@@ -954,6 +1267,6 @@ function Remove-SuE2EOfferItems {
     if ($firstError) { throw $firstError }
 }
 
-Export-ModuleMember -Function New-SuE2EOffers, Test-SuE2EOffers, Remove-SuE2EOffers, Import-SuE2EUpdate,
-New-SuE2EOnboardingJob, New-SuE2EJobRun, Wait-SuE2EJobRuns, Get-SuE2EDeviceResult, Get-SuE2EOfferNames,
-Export-SuE2EOfferVariables, Get-SuE2EFixtureTag
+Export-ModuleMember -Function New-SuE2EOffers, Test-SuE2EOffers, Test-SuE2EOffer, Remove-SuE2EOffers, Import-SuE2EUpdate,
+New-SuE2EJob, New-SuE2EJobRun, Wait-SuE2EJobRuns, Get-SuE2EDeviceResult, Get-SuE2EOfferNames,
+Export-SuE2EOfferVariables, Get-SuE2EFixtureTag, New-SuE2EDeviceGroup, New-SuE2ERegularOffer, Remove-SuE2ERegularOffer

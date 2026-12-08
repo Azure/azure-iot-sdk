@@ -61,12 +61,23 @@ function(az_iot_add_e2e_suite name)
     endforeach()
 endfunction()
 
+# az_iot_e2e_su_offer_script (tests/e2e_su_offer_script.h): service-side steps of a software
+# updates offer, scripts/su-e2e-offer.ps1 run with pwsh, for the offer suite and the samples.
+add_library(az_iot_e2e_su_offer_script STATIC tests/e2e_su_offer_script.c)
+target_include_directories(az_iot_e2e_su_offer_script PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_compile_definitions(az_iot_e2e_su_offer_script PRIVATE
+    AZ_IOT_E2E_SU_OFFER_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/scripts/su-e2e-offer.ps1")
+target_link_libraries(az_iot_e2e_su_offer_script PUBLIC az_iot_e2e_process)
+az_iot_apply_warnings(az_iot_e2e_su_offer_script)
+
 # The software updates e2e suites. Both use the shipping MQTT adapters and X.509
 # against the real service; see docs/eng/end-to-end-tests.md.
 #
 #   az_iot_tests_e2e_su        the DPS channel, with no update offered
 #   az_iot_tests_e2e_su_offer  offered updates through the whole client:
-#                              real crypto, real download (libcurl)
+#                              real crypto, real download (libcurl); its
+#                              regular-route offer is staged once the device
+#                              has registered (az_iot_e2e_su_offer_script)
 #
 # Requires AZ_IOT_BUILD_E2E as well; this option only
 # selects the suites once the e2e directory is being built at all. Every
@@ -97,7 +108,8 @@ if(AZ_IOT_BUILD_E2E_SU)
     endif()
     az_iot_add_e2e_suite(az_iot_tests_e2e_su_offer
         SOURCES tests/e2e_su_offer_test.c tests/e2e_su_env.c tests/e2e_su_test_roots.c
-        LIBS az_iot_core az_iot_crypto_openssl ${_su_offer_delta_libs} CURL::libcurl)
+        LIBS az_iot_core az_iot_crypto_openssl ${_su_offer_delta_libs} CURL::libcurl
+            az_iot_e2e_su_offer_script)
     # The suites assert on the channel and the codecs, and the offer suite's spy
     # wraps the channel: all internal.
     foreach(_t az_iot_tests_e2e_su az_iot_tests_e2e_su_az_mqtt

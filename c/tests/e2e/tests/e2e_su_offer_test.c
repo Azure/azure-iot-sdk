@@ -34,6 +34,14 @@
  *   AZ_IOT_E2E_SU_OFFER_MODEL_DETACHED           offered as a mini manifest (managed client)
  *   AZ_IOT_E2E_SU_OFFER_MODEL_DETACHED_LIBRARY_MODE  alike, library mode
  *   AZ_IOT_E2E_SU_OFFER_MODEL_DETACHED_DELTA     alike DETACHED, its full manifest a delta update
+ *   AZ_IOT_E2E_SU_OFFER_MODEL_REGULAR            the regular route, once registered
+ *
+ * Every offer but REGULAR is on the onboarding route (an OnboardingUpdate job): the device asks
+ * with az_iot_su_client_request_onboarding_update() and never registers. REGULAR is on the regular
+ * route: the last scenario registers the device, then the service offers it the update through a
+ * SoftwareUpdate job on a group of that device alone, staged, checked and deleted by
+ * tests/e2e/scripts/su-e2e-offer.ps1 (e2e_su_offer_script.h), and the device asks with
+ * az_iot_su_client_request_update().
  *
  * The DETACHED offers' update manifest is over 4,096 bytes, so the service sends a signed mini
  * manifest naming it as a detached file (`detachedManifestFileId`). The managed client fetches that
@@ -51,8 +59,6 @@
  * A missing variable fails the scenario that needs it.
  *
  * E2E-PLACEHOLDER: scenarios not written yet:
- *   - operational route (az_iot_su_client_request_update() after registration);
- *     the client supports it, the e2e scripts stage only onboarding jobs
  *   - multi-step update (reports with more than one step are unmeasured)
  *   - reboot and resume() mid-workflow (reboot-safe reporting)
  */
@@ -107,6 +113,7 @@
 #endif
 
 #include "e2e_su_env.h"
+#include "e2e_su_offer_script.h"
 #include "support/test_env.h"
 #include "e2e_su_test_roots.h"
 
@@ -117,6 +124,12 @@
 #define E2E_SU_WORKFLOW_BUDGET_S 300 /* offer -> terminal report acknowledged */
 #define E2E_SU_VERDICT_BUDGET_S 60 /* one report acknowledged */
 #define E2E_SU_REQUEST_TIMEOUT_MS 60000u
+/* Regular route. */
+#define E2E_SU_REGISTER_BUDGET_S 180 /* registered, hub connected (SAMPLE_CONNECT_TIMEOUT_MS) */
+#define E2E_SU_STAGE_BUDGET_S 900 /* group, job and run Active (su-e2e-offer.ps1) */
+#define E2E_SU_REGULAR_OFFER_BUDGET_S 600 /* checks refused or empty while the run propagates */
+#define E2E_SU_RECHECK_PAUSE_S 15 /* between two checks that found nothing */
+#define E2E_SU_SERVICE_CHECK_BUDGET_S 720 /* the job result, projected asynchronously */
 #define E2E_SU_DOWNLOAD_TIMEOUT_S 120L
 
 #define E2E_SU_MAX_FILES AZ_IOT_SU_MAX_FILE_COUNT
@@ -1133,6 +1146,8 @@ typedef struct
 #endif
 
   bool faulted;
+  bool hub_connected;
+  size_t no_updates;
   size_t abandoned;
   az_iot_su_operation abandoned_op;
   az_iot_result abandoned_reason;
@@ -1164,6 +1179,11 @@ static void on_conn_state(const az_iot_connection_state_event* event, void* ctx)
   if (event != NULL && event->state == AZ_IOT_CONN_STATE_FAULTED)
   {
     ((fixture*)ctx)->faulted = true;
+  }
+  if (event != NULL && event->scope == AZ_IOT_CONN_SCOPE_HUB
+      && event->state == AZ_IOT_CONN_STATE_CONNECTED)
+  {
+    ((fixture*)ctx)->hub_connected = true;
   }
 }
 
@@ -1238,6 +1258,10 @@ static void on_su_event(const az_iot_su_event* event, void* ctx)
         (int)event->service_error.code,
         event->service_error.message);
   }
+  else if (event->kind == AZ_IOT_SU_EVENT_NO_UPDATE)
+  {
+    fx->no_updates++;
+  }
   else if (event->kind == AZ_IOT_SU_EVENT_UPDATE_AVAILABLE)
   {
     fx->updates_available++;
@@ -1264,6 +1288,8 @@ typedef struct
   const az_iot_su_root_key* roots;
   size_t root_count;
   bool request_onboarding_update;
+  /* Register and connect to the hub, which creates the device record the regular route needs. */
+  bool register_device;
   int32_t fail_install_step;
   bool already_installed;
   /* No platform hooks: the verified update is handed to the test. */
@@ -1282,6 +1308,7 @@ static fixture_options fixture_options_default(const char* model)
     .roots = g_trusted,
     .root_count = g_trusted_count,
     .request_onboarding_update = true,
+    .register_device = false,
     .fail_install_step = -1,
     .already_installed = false,
     .library_mode = false,
@@ -1422,8 +1449,8 @@ static void fixture_open(fixture* fx, const fixture_options* o)
   az_iot_certificate_provider_pem_options pem = az_iot_certificate_provider_pem_options_default();
   az_iot_connection_client_options opts = az_iot_connection_client_options_default();
   e2e_su_env_apply(&g_env, &opts, &pem);
-  /* Every operation here runs on the provisioning session; no hub is needed. */
-  opts.dps.provision_only = true;
+  /* Every operation here runs on the provisioning session; a hub is needed only to register. */
+  opts.dps.provision_only = !o->register_device;
   assert_int_equal(az_iot_certificate_provider_pem_init(&fx->certs, &pem), AZ_IOT_OK);
   fx->have_certs = true;
   opts.certificate_provider = &fx->certs.base;
@@ -2208,6 +2235,96 @@ static void reference_delta_update_is_built_by_the_delta_processor_and_cached(vo
 }
 #endif
 
+/* --- regular route -------------------------------------------------------- */
+
+/* The record of the regular-route offer staged for the device (su-e2e-offer.ps1 -OfferPath); empty
+ * when none was staged. Deleted, with what it records, after the scenario. */
+static char g_regular_offer_path[E2E_SU_PATH_MAX];
+
+/** @brief e2e_su_offer_script_pump: keeps the fixture's clients going. */
+static void pump_fixture(void* context)
+{
+  fixture* fx = (fixture*)context;
+  (void)az_iot_connection_client_do_work(&fx->conn, 50);
+  (void)az_iot_su_client_do_work(&fx->su);
+}
+
+/** @brief Asks on the regular route until an update is offered, or the budget runs out. Checks
+ * may be refused, or find nothing, for a few minutes after the job's run turns Active. */
+static void request_update_until_offered(fixture* fx)
+{
+  time_t const deadline = time(NULL) + E2E_SU_REGULAR_OFFER_BUDGET_S;
+  while (fx->spy.offers == 0 && !fx->faulted && time(NULL) < deadline)
+  {
+    size_t const verdicts = fx->no_updates + fx->abandoned;
+    if (az_iot_su_client_request_update(&fx->su, E2E_SU_REQUEST_TIMEOUT_MS) == AZ_IOT_OK)
+    {
+      PUMP_UNTIL(
+          fx,
+          fx->spy.offers > 0 || fx->no_updates + fx->abandoned > verdicts,
+          E2E_SU_FETCH_BUDGET_S);
+    }
+    if (fx->spy.offers == 0)
+    {
+      PUMP_UNTIL(fx, fx->spy.offers > 0, E2E_SU_RECHECK_PAUSE_S);
+    }
+  }
+  assert_false(fx->faulted);
+  if (fx->spy.offers == 0)
+  {
+    fail_msg(
+        "no update was offered on the regular route for model \"%s\" (%zu empty, %zu refused)",
+        fx->model,
+        fx->no_updates,
+        fx->abandoned);
+  }
+  /* Refused checks before the offer are not the workflow's. */
+  fx->abandoned = 0;
+}
+
+/* The regular route: a registered device asks with az_iot_su_client_request_update(), and is
+ * offered the update a SoftwareUpdate job deploys to a group of that device alone. */
+static void regular_route_update_is_offered_once_registered_and_reported(void** state)
+{
+  (void)state;
+  fixture* fx = &g_fx;
+  fixture_options o = fixture_options_default(require_model("AZ_IOT_E2E_SU_OFFER_MODEL_REGULAR"));
+  o.request_onboarding_update = false;
+  o.register_device = true;
+  fixture_open(fx, &o);
+
+  PUMP_UNTIL(fx, fx->hub_connected, E2E_SU_REGISTER_BUDGET_S);
+  assert_false(fx->faulted);
+  assert_true(fx->hub_connected);
+
+  char name[160];
+  int const n = snprintf(name, sizeof(name), "az_iot_e2e_su_offer-%s.json", g_env.registration_id);
+  assert_true(n > 0 && (size_t)n < sizeof(name));
+  assert_true(az_iot_test_temp_path(g_regular_offer_path, sizeof(g_regular_offer_path), name));
+  assert_true(e2e_su_offer_script_run(
+      "StageRegular",
+      "REGULAR",
+      g_env.registration_id,
+      g_regular_offer_path,
+      E2E_SU_STAGE_BUDGET_S,
+      pump_fixture,
+      fx));
+
+  request_update_until_offered(fx);
+  const spy_report* r = run_offered_workflow(fx);
+  assert_installed_and_reported_succeeded(fx, r);
+
+  /* What the service recorded for the device on the job. */
+  assert_true(e2e_su_offer_script_run(
+      "Check",
+      "REGULAR",
+      g_env.registration_id,
+      g_regular_offer_path,
+      E2E_SU_SERVICE_CHECK_BUDGET_S,
+      pump_fixture,
+      fx));
+}
+
 /* --- main ---------------------------------------------------------------- */
 
 static int group_setup(void** state)
@@ -2263,6 +2380,15 @@ static int group_setup(void** state)
 static int scenario_teardown(void** state)
 {
   (void)state;
+  if (g_regular_offer_path[0] != '\0')
+  {
+    if (!e2e_su_offer_script_run(
+            "RemoveRegular", NULL, NULL, g_regular_offer_path, E2E_SU_STAGE_BUDGET_S, NULL, NULL))
+    {
+      printf("  the regular-route offer in %s was not deleted\n", g_regular_offer_path);
+    }
+    g_regular_offer_path[0] = '\0';
+  }
   fixture_close(&g_fx);
   free(g_scenario_model);
   g_scenario_model = NULL;
@@ -2313,6 +2439,9 @@ int main(void)
     cmocka_unit_test_teardown(
         reference_delta_update_is_built_by_the_delta_processor_and_cached, scenario_teardown),
 #endif
+    /* Last: it registers the device, which every other scenario keeps unregistered. */
+    cmocka_unit_test_teardown(
+        regular_route_update_is_offered_once_registered_and_reported, scenario_teardown),
   };
   return cmocka_run_group_tests(tests, group_setup, group_teardown);
 }

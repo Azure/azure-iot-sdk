@@ -6,15 +6,16 @@
 One step of the C software updates e2e pipeline (ci-c-e2e-adu.yml), on the shared MQTTv5 environment.
 
 .DESCRIPTION
-The service side is c/tests/e2e/scripts/SuE2E.psm1. Every step but RunTests runs in an AzureCLI@2
-task: it reads the environment from the E2E-MQTTV5-SHARED-* secrets of Key Vault
-E2E_SHARED_KEY_VAULT and calls Azure as the service connection's principal.
+The service side is c/tests/e2e/scripts/SuE2E.psm1. Every step runs in an AzureCLI@2 task: it
+reads the environment from the E2E-MQTTV5-SHARED-* secrets of Key Vault E2E_SHARED_KEY_VAULT and
+calls Azure as the service connection's principal.
   StageOffers   stages (or reuses) the standing offers into SU_OFFERS_STATE.
   IssueDevices  issues the leg's four devices (c/eng/e2e-shared-device.ps1) into E2E_SU_DEVICES and
                 sets the pipeline variables the later steps read.
   RunTests      runs each adapter's two suites, each on its own device, with JUnit results in
-                E2E_RESULTS_DIRECTORY. No Azure call.
-  CheckResults  checks what the service recorded for each offer suite's device.
+                E2E_RESULTS_DIRECTORY. The offer suite stages, checks and deletes its regular-route
+                offer itself (c/tests/e2e/scripts/su-e2e-offer.ps1), with SU_OFFERS_STATE.
+  CheckResults  checks what the service recorded for each offer suite's device (onboarding route).
 #>
 param(
     [Parameter(Mandatory)][ValidateSet('StageOffers', 'IssueDevices', 'RunTests', 'CheckResults')][string]$Step
@@ -88,11 +89,15 @@ switch ($Step) {
         Write-Host "##vso[task.setvariable variable=AZ_IOT_E2E_SU_DPS_HOST]$($env:E2E_MQTTV5_SHARED_DPS_HOST)"
     }
     'RunTests' {
+        # For su-e2e-offer.ps1, which the offer suite runs.
+        Set-SuE2EServiceConfiguration
+        $env:AZ_IOT_E2E_SU_OFFERS_STATE = $env:SU_OFFERS_STATE
         Export-SuE2EOfferVariables -RunId $runId
         New-Item -ItemType Directory -Force -Path $env:E2E_RESULTS_DIRECTORY | Out-Null
-        # e2e_su: 10 min. e2e_su_offer: 84.5 min, 11 offers x (90 s check + 300 s workflow), plus
-        # the scenarios without an offer and setup.
-        $timeouts = @{ su = 600; su_offer = 5070 }
+        # e2e_su: 10 min. e2e_su_offer: 84.5 min, 11 onboarding offers x (90 s check + 300 s
+        # workflow), plus the scenarios without an offer and setup; and 30 min for the regular
+        # route (register, stage, ask until offered, workflow, service check, delete).
+        $timeouts = @{ su = 600; su_offer = 6870 }
         $failed = @()
         foreach ($device in $devices.Keys) {
             $suite = $devices[$device]
