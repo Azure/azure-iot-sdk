@@ -34,6 +34,9 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
 
         public static string MQTTv5IotHubHostName => GetRequiredEnvironmentVariable("IOTHUB_HOSTNAME_MQTTV5");
 
+        // A DPS without shared access keys has IOT_DPS_SERVICE_HOSTNAME instead of IOT_DPS_CONNECTION_STRING.
+        public static string? DpsServiceHostName => Environment.GetEnvironmentVariable("IOT_DPS_SERVICE_HOSTNAME");
+
         public static string DpsConnectionString => GetRequiredEnvironmentVariable("IOT_DPS_CONNECTION_STRING");
 
         public static string DpsIdScope => GetRequiredEnvironmentVariable("IOT_DPS_ID_SCOPE");
@@ -57,9 +60,9 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
                 : value;
         }
 
-        // IoT hub service calls use Microsoft Entra ID: the test hubs accept no shared access policy keys. The Azure CLI
-        // sign-in (in CI, the AzureCLI@2 task's) issues and renews the tokens.
-        private static readonly TokenCredential s_iotHubServiceCredential = new CachedTokenCredential(
+        // IoT hub service calls use Microsoft Entra ID: the test hubs accept no shared access policy keys. So do DPS service
+        // calls when the DPS has none. The Azure CLI sign-in (in CI, the AzureCLI@2 task's) issues and renews the tokens.
+        private static readonly TokenCredential s_serviceCredential = new CachedTokenCredential(
             new AzureCliCredential(new AzureCliCredentialOptions { ProcessTimeout = TimeSpan.FromMinutes(1) }));
 
         // The scope the IoT hub service clients request their tokens for.
@@ -70,7 +73,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
         /// </summary>
         public static async ValueTask CacheIotHubServiceTokenAsync(CancellationToken cancellationToken)
         {
-            await s_iotHubServiceCredential.GetTokenAsync(s_iotHubServiceTokenRequest, cancellationToken);
+            await s_serviceCredential.GetTokenAsync(s_iotHubServiceTokenRequest, cancellationToken);
         }
 
         /// <summary>
@@ -127,16 +130,25 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
             }
         }
 
-        public static ServiceClient GetMQTTv3IotHubServiceClient() => ServiceClient.Create(MQTTv3IotHubHostName, s_iotHubServiceCredential);
+        public static ServiceClient GetMQTTv3IotHubServiceClient() => ServiceClient.Create(MQTTv3IotHubHostName, s_serviceCredential);
 
-        public static RegistryManager GetMQTTv3IotHubRegistryManager() => RegistryManager.Create(MQTTv3IotHubHostName, s_iotHubServiceCredential);
+        public static RegistryManager GetMQTTv3IotHubRegistryManager() => RegistryManager.Create(MQTTv3IotHubHostName, s_serviceCredential);
 
-        public static ServiceClient GetMQTTv5IotHubServiceClient() => ServiceClient.Create(MQTTv5IotHubHostName, s_iotHubServiceCredential);
+        public static ServiceClient GetMQTTv5IotHubServiceClient() => ServiceClient.Create(MQTTv5IotHubHostName, s_serviceCredential);
 
-        public static RegistryManager GetMQTTv5IotHubRegistryManager() => RegistryManager.Create(MQTTv5IotHubHostName, s_iotHubServiceCredential);
+        public static RegistryManager GetMQTTv5IotHubRegistryManager() => RegistryManager.Create(MQTTv5IotHubHostName, s_serviceCredential);
 
-        public static ProvisioningServiceClient GetDpsHubServiceClient(bool testAgainstClassicHub = true) =>
-            ProvisioningServiceClient.CreateFromConnectionString(testAgainstClassicHub ? DpsConnectionString : MQTTv5DpsConnectionString);
+        /// <summary>
+        /// Creates the DPS enrollment client. For the MQTTv3 hub's DPS: with Microsoft Entra ID when IOT_DPS_SERVICE_HOSTNAME
+        /// is set, else with the shared access key of IOT_DPS_CONNECTION_STRING. For the MQTTv5 hub's DPS: with the shared
+        /// access key of IOT_DPS_CONNECTION_STRING_MQTTV5.
+        /// </summary>
+        internal static DeviceProvisioningServiceEnrollmentClient CreateDpsEnrollmentClient(bool testAgainstClassicHub = true) =>
+            !testAgainstClassicHub
+                ? DeviceProvisioningServiceEnrollmentClient.CreateFromConnectionString(MQTTv5DpsConnectionString)
+                : string.IsNullOrWhiteSpace(DpsServiceHostName)
+                    ? DeviceProvisioningServiceEnrollmentClient.CreateFromConnectionString(DpsConnectionString)
+                    : DeviceProvisioningServiceEnrollmentClient.CreateWithCredential(DpsServiceHostName, s_serviceCredential);
 
         public static string GetDpsIdScope(bool testAgainstClassicHub) => testAgainstClassicHub ? DpsIdScope : MQTTv5DpsIdScope;
 
@@ -170,7 +182,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
 
         public static async Task<MQTTv5DeviceTestContext> CreateProvisionableMQTTv5DeviceAsync(DeviceTwin? initialTwin, Device.MQTTv5.Models.ConnectionClientOptions? options = null, CancellationToken cancellationToken = default)
         {
-            using ProvisioningServiceClient provisioningServiceClient = GetDpsHubServiceClient(testAgainstClassicHub: false);
+            DeviceProvisioningServiceEnrollmentClient provisioningServiceClient = CreateDpsEnrollmentClient(testAgainstClassicHub: false);
 
             string deviceId = Guid.NewGuid().ToString();
             string registrationId = deviceId;
@@ -249,7 +261,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
 
         public static async Task<MQTTv5DeviceTestContext> CreateConnectedMQTTv5ConnectionClientAsync(DeviceTwin? initialTwin, Device.MQTTv5.Models.ConnectionClientOptions? options = null, TimeSpan? certificateValidity = null, CancellationToken cancellationToken = default)
         {
-            using ProvisioningServiceClient provisioningServiceClient = GetDpsHubServiceClient(testAgainstClassicHub: false);
+            DeviceProvisioningServiceEnrollmentClient provisioningServiceClient = CreateDpsEnrollmentClient(testAgainstClassicHub: false);
 
             string deviceId = Guid.NewGuid().ToString();
             string registrationId = deviceId;
@@ -304,7 +316,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
 
         public static async Task<UnifiedDeviceTestContext> CreateConnectedUnifiedConnectionClientAsync(bool testAgainstClassicHub, ConnectionClientOptions? options = null, TimeSpan? certificateValidity = null, CancellationToken cancellationToken = default)
         {
-            using ProvisioningServiceClient provisioningServiceClient = GetDpsHubServiceClient(testAgainstClassicHub);
+            DeviceProvisioningServiceEnrollmentClient provisioningServiceClient = CreateDpsEnrollmentClient(testAgainstClassicHub);
 
             string deviceId = Guid.NewGuid().ToString();
             string registrationId = deviceId;
@@ -356,7 +368,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
 
         public static async Task<UnifiedDeviceTestContext> CreateConnectedUnifiedConnectionClientWithCertificateSigningAsync(bool testAgainstClassicHub, ConnectionClientOptions? options = null, CancellationToken cancellationToken = default)
         {
-            using ProvisioningServiceClient provisioningServiceClient = GetDpsHubServiceClient(testAgainstClassicHub);
+            DeviceProvisioningServiceEnrollmentClient provisioningServiceClient = CreateDpsEnrollmentClient(testAgainstClassicHub);
 
             string registrationId = Environment.GetEnvironmentVariable("IOT_DPS_INDIVIDUAL_REGISTRATION_ID") ?? throw new Exception("TODO");
             string deviceId = registrationId;
@@ -443,7 +455,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
             }
             else
             {
-                using ProvisioningServiceClient provisioningServiceClient = GetDpsHubServiceClient(testAgainstClassicHub);
+                DeviceProvisioningServiceEnrollmentClient provisioningServiceClient = CreateDpsEnrollmentClient(testAgainstClassicHub);
                 symmetricKey = RandomNumberGenerator.GetBytes(32);
                 string encodedSymmetricKey = Convert.ToBase64String(symmetricKey);
                 Attestation attestation = new SymmetricKeyAttestation(encodedSymmetricKey, encodedSymmetricKey);
