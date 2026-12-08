@@ -97,6 +97,7 @@ steps:
       ${{ if not(parameters.csr) }}:
         IOTHUB_SERVICE_ACCESS_TOKEN: $(hubAccessToken)
         IOTHUB_EVENTHUB_ACCESS_TOKEN: $(eventHubsAccessToken)
+        IOT_DPS_SERVICE_ACCESS_TOKEN: $(dpsAccessToken)
         E2E_TESTS_EXCLUDE: $(testsExclude)
       E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/test-config
       E2E_OPENSSL: $(openssl)
