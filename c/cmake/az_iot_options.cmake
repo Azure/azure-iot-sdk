@@ -82,9 +82,10 @@ option(AZ_IOT_BUILD_PKCS11_TESTS "Register the Paho key-custody tests that need 
 # the same build-it-when-it-will-run rule as AZ_IOT_BUILD_E2E_CSR. With
 # AZ_IOT_BUILD_E2E_MQTTV5 it also builds the mqttv5 custody suite.
 option(AZ_IOT_BUILD_E2E_PKCS11 "Build the PKCS#11 custody e2e tests (need a token + e2e resources)" OFF)
-# The ESP32 e2e test runs the ESP32 IoT Hub sample's firmware in QEMU against the e2e resources;
-# only the e2e workflow's esp32-qemu legs build that firmware. Same build-it-when-it-will-run rule.
-option(AZ_IOT_BUILD_E2E_ESP32_QEMU "Build the ESP32 QEMU e2e test (needs E2E_ESP32_QEMU_COMMAND + e2e resources)" OFF)
+# The ESP32 e2e tests run the ESP32 samples' firmware in QEMU against the e2e resources (the IoT
+# Hub sample, and a software update of the software updates sample); only the pipelines' ESP32 QEMU
+# jobs build that firmware. Same build-it-when-it-will-run rule.
+option(AZ_IOT_BUILD_E2E_ESP32_QEMU "Build the ESP32 QEMU e2e tests (need E2E_ESP32_QEMU_COMMAND + e2e resources)" OFF)
 # One e2e test per connecting sample and adapter (tests/e2e/tests/e2e_samples_test.c): the sample,
 # built with its pipeline hooks, runs against the e2e hub. Only the ci-c-e2e pipeline's samples jobs
 # have the resources (a proxy, a PKCS#11 token, swtpm) they need. Same build-it-when-it-will-run rule.

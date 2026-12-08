@@ -143,6 +143,26 @@ static const char* su_state_name(az_iot_su_state s)
   }
 }
 
+/** @brief Name of a workflow outcome, for the log. */
+static const char* su_outcome_name(az_iot_su_outcome o)
+{
+  switch (o)
+  {
+    case AZ_IOT_SU_OUTCOME_IN_PROGRESS:
+      return "InProgress";
+    case AZ_IOT_SU_OUTCOME_SUCCEEDED:
+      return "Succeeded";
+    case AZ_IOT_SU_OUTCOME_FAILED:
+      return "Failed";
+    case AZ_IOT_SU_OUTCOME_CANCELED:
+      return "Canceled";
+    case AZ_IOT_SU_OUTCOME_SKIPPED:
+      return "Skipped";
+    default:
+      return "?";
+  }
+}
+
 /* ------------------------------------------------------------------------- */
 /* update-check route                                                        */
 /* ------------------------------------------------------------------------- */
@@ -243,6 +263,14 @@ static void on_su_event(const az_iot_su_event* event, void* ctx)
         "new update deferred until %s",
         event->state == AZ_IOT_SU_STATE_IDLE ? "the device reboots" : "the current one ends");
   }
+  else if (event->kind == AZ_IOT_SU_EVENT_WORKFLOW_COMPLETED)
+  {
+    ESP_LOGI(
+        TAG,
+        "update workflow completed: %s, final report %s",
+        event->report != NULL ? su_outcome_name(event->report->outcome) : "?",
+        event->reason == AZ_IOT_OK ? "accepted" : "rejected");
+  }
 }
 
 /**
@@ -311,6 +339,8 @@ void app_main(void)
   copts.workspace_size = sizeof(connection_workspace);
   copts.dps.id_scope = CONFIG_SU_DPS_ID_SCOPE;
   copts.dps.registration_id = CONFIG_SU_DPS_REGISTRATION_ID;
+  copts.dps.global_endpoint
+      = CONFIG_SU_DPS_GLOBAL_ENDPOINT[0] != '\0' ? CONFIG_SU_DPS_GLOBAL_ENDPOINT : NULL;
   copts.certificate_provider = &certs.base;
   copts.crypto = az_iot_crypto_mbedtls();
   /* The az_mqtt adapter builds each session's MQTT client in this workspace, one at a time:
@@ -350,8 +380,8 @@ void app_main(void)
   const az_iot_su_root_key* root_keys = az_iot_su_microsoft_root_keys(&root_key_count);
 
   az_iot_su_device_properties device_properties = { 0 };
-  device_properties.manufacturer = "Espressif";
-  device_properties.model = "ESP32-WROOM";
+  device_properties.manufacturer = CONFIG_SU_DEVICE_MANUFACTURER;
+  device_properties.model = CONFIG_SU_DEVICE_MODEL;
   device_properties.installed_update_id.provider = SU_UPDATE_PROVIDER;
   device_properties.installed_update_id.name = SU_UPDATE_NAME;
   device_properties.installed_update_id.version = SU_UPDATE_VERSION;
@@ -521,7 +551,11 @@ void app_main(void)
   }
 
   ESP_LOGI(
-      TAG, "connected; reporting Espressif/ESP32-WROOM installedUpdateId=%s", SU_UPDATE_VERSION);
+      TAG,
+      "connected; reporting %s/%s installedUpdateId=%s",
+      CONFIG_SU_DEVICE_MANUFACTURER,
+      CONFIG_SU_DEVICE_MODEL,
+      SU_UPDATE_VERSION);
   ESP_LOGI(TAG, "checking for updates every %d s", CONFIG_SU_POLL_INTERVAL_S);
 
   /* Poll on the regular route while no deployment is in flight. Tick
