@@ -4,8 +4,9 @@
 parameters:
   - name: revision
     type: string
-    # Azure/iot-sdks-e2e-fx#485: Remove-LeftoverAzureResourceGroups -Wait.
-    default: 160f9bbaeac64aff51d1b5a3fa60b9b532b8e329
+    # Azure/iot-sdks-e2e-fx#485: Remove-LeftoverAzureResourceGroups -Wait; #486: it empties ADR
+    # namespaces (devices, certificate policies and authorities) before deleting their groups.
+    default: 56f757e99a46cfccf843b9919c96b94d33a20e24
 
 steps:
   - bash: |
