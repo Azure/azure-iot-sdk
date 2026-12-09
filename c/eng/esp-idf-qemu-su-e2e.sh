@@ -7,7 +7,7 @@
 #
 #   eng/esp-idf-qemu-su-e2e.sh build <target> <work-dir>
 #       builds the sample's qemu firmware for <target> twice, with the device's DPS settings and
-#       compatibility: at the sample's version (1.0.0), and at E2E_ESP32_SU_UPDATE_VERSION, whose
+#       compatibility, trusting the test root keys too: at the sample's version (1.0.0), and at E2E_ESP32_SU_UPDATE_VERSION, whose
 #       app image it copies to <work-dir>/update.bin for the offer.
 #   eng/esp-idf-qemu-su-e2e.sh run <target> <cert.pem> <key.pem> <work-dir>
 #       runs the test on the first build (eng/esp-idf-qemu-test.sh), once the update is offered.
@@ -47,6 +47,8 @@ case "$1" in
       fi
       printf 'CONFIG_SU_DEVICE_MANUFACTURER="%s"\n' "$E2E_ESP32_SU_MANUFACTURER"
       printf 'CONFIG_SU_DEVICE_MODEL="%s"\n' "$E2E_ESP32_SU_MODEL"
+      # As the offer suite: the service may sign with a test root.
+      echo 'CONFIG_SU_TRUST_TEST_ROOT_KEYS=y'
     } > "${work}/sdkconfig.e2e"
     SDKCONFIG_EXTRA="${work}/sdkconfig.e2e" bash "${here}/esp-idf-build.sh" \
       "$sample" "$target" qemu "${work}/installed"

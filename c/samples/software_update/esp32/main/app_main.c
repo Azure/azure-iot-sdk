@@ -50,6 +50,9 @@
 #include "az_iot_certificate_provider_esp_secure_cert.h"
 #include "az_iot_crypto_mbedtls.h"
 #include "az_iot_su_esp32_ota.h"
+#ifdef CONFIG_SU_TRUST_TEST_ROOT_KEYS
+#include "e2e_su_test_roots.h"
+#endif
 
 static const char* TAG = "su_esp32";
 
@@ -378,6 +381,25 @@ void app_main(void)
 
   size_t root_key_count = 0;
   const az_iot_su_root_key* root_keys = az_iot_su_microsoft_root_keys(&root_key_count);
+#ifdef CONFIG_SU_TRUST_TEST_ROOT_KEYS
+  /* e2e tests only: the Microsoft roots, then the Device Update test roots. */
+  static az_iot_su_root_key trusted_root_keys[AZ_IOT_SU_DEFAULT_MAX_ROOT_KEYS];
+  size_t test_root_key_count = 0;
+  const az_iot_su_root_key* test_root_keys = e2e_su_test_roots(&test_root_key_count);
+  if (root_key_count + test_root_key_count > AZ_IOT_SU_DEFAULT_MAX_ROOT_KEYS)
+  {
+    ESP_LOGE(TAG, "too many root keys");
+    esp_restart();
+  }
+  memcpy(trusted_root_keys, root_keys, root_key_count * sizeof(*root_keys));
+  memcpy(
+      trusted_root_keys + root_key_count,
+      test_root_keys,
+      test_root_key_count * sizeof(*test_root_keys));
+  root_keys = trusted_root_keys;
+  root_key_count += test_root_key_count;
+  ESP_LOGW(TAG, "also trusting the Device Update test root keys: never on a production device");
+#endif
 
   az_iot_su_device_properties device_properties = { 0 };
   device_properties.manufacturer = CONFIG_SU_DEVICE_MANUFACTURER;

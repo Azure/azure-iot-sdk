@@ -183,6 +183,7 @@ Values land in the git-ignored `sdkconfig`.
 | `SU_DEVICE_MANUFACTURER` | no | Compatibility manufacturer (below). Default `Espressif`. |
 | `SU_DEVICE_MODEL` | no | Compatibility model (below). Default `ESP32-WROOM`. |
 | `SU_UPDATE_VERSION` | no | Version of this firmware (below). Default `1.0.0`. |
+| `SU_TRUST_TEST_ROOT_KEYS` | no | e2e tests only: also trust the Device Update test root keys. Default off; never on a production device. |
 
 **Matched against a deployed update.** `SU_DEVICE_MANUFACTURER` and `SU_DEVICE_MODEL` are the
 compatibility a deployed update must name. A value that does not match the imported update is

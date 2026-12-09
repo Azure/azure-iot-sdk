@@ -156,8 +156,9 @@ static void the_update_is_reported_succeeded(void** state)
   (void)state;
   begin_step();
   assert_true(wait_for_firmware(E2E_COMPLETED, NULL, E2E_REPORT_TIMEOUT_S));
-  // The rest of the line.
-  assert_true(wait_for_firmware(", final report ", NULL, E2E_LINE_TIMEOUT_S));
+  // The rest of the line, which ends with the verdict.
+  assert_true(
+      wait_for_firmware(", final report accepted", ", final report rejected", E2E_LINE_TIMEOUT_S));
   assert_true(az_iot_e2e_process_has_printed(
       &s_firmware, E2E_COMPLETED "Succeeded, final report accepted"));
   s_broken = false;

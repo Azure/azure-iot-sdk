@@ -494,7 +494,8 @@ chip; a new image that crashes or never connects is rolled back.
 [`eng/esp-idf-qemu-su-e2e.sh`](../../eng/esp-idf-qemu-su-e2e.sh) runs it in two steps around the
 offer, which needs the image: `build <target> <work-dir>` builds the sample's `qemu` firmware twice
 with the device's DPS settings (`SU_DPS_*`) and compatibility (`SU_DEVICE_MANUFACTURER`,
-`SU_DEVICE_MODEL`), at 1.0.0 and at the update's version (`SU_UPDATE_VERSION`), and copies the
+`SU_DEVICE_MODEL`), trusting the test root keys too as the offer suite does
+(`SU_TRUST_TEST_ROOT_KEYS`), at 1.0.0 and at the update's version (`SU_UPDATE_VERSION`), and copies the
 update's app image to `<work-dir>/update.bin`; `run <target> <cert.pem> <key.pem> <work-dir>` runs
 the test on the 1.0.0 build.
 
