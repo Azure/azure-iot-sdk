@@ -3062,7 +3062,7 @@ static void a_refused_report_keeps_the_pending_one(void** state)
 
 /* The largest installed update id the client accepts (its three parts and their
  * terminators fill AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE) reaches the accepted-report
- * event whole, whichever part is long; one byte more is refused up front. */
+ * event whole, whichever parts are long; one byte more is refused up front. */
 static void the_largest_installed_id_reaches_the_accepted_report(void** state)
 {
   fixture* fx = (fixture*)*state;
@@ -3071,31 +3071,45 @@ static void the_largest_installed_id_reaches_the_accepted_report(void** state)
   fx->chan.report_verdict_deferred = true;
   fx->log.install_result = AZ_IOT_SU_RESULT_FAILURE;
 
+  /* Provider and name take at most 64 characters; the version takes the rest. */
+  static char long_provider[65];
+  static char long_name[65];
+  memset(long_provider, 'p', 64);
+  memset(long_name, 'n', 64);
   enum
   {
-    LONG = AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE - 5 /* two 1-byte parts, three NULs */
+    LONG_VERSION = AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE - 5, /* two 1-byte parts, three NULs */
+    MID_VERSION = AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE - 65 - 2 - 1, /* a 64-byte and a 1-byte part */
+    SHORT_VERSION = AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE - 2 * 65 - 1 /* two 64-byte parts */
   };
-  static char long_part[LONG + 2];
-  memset(long_part, 'p', LONG + 1);
-  long_part[LONG + 1] = '\0';
+  static char long_version[LONG_VERSION + 2];
+  memset(long_version, '1', LONG_VERSION + 1);
+  long_version[1] = '.';
+  long_version[LONG_VERSION + 1] = '\0';
+  static char mid_version[MID_VERSION + 1];
+  memcpy(mid_version, long_version, MID_VERSION);
+  static char short_version[SHORT_VERSION + 1];
+  memcpy(short_version, long_version, SHORT_VERSION);
 
   az_iot_su_device_properties device_properties = { 0 };
   device_properties.manufacturer = "Contoso";
   device_properties.model = "Foobar";
   device_properties.installed_update_id.provider = "a";
   device_properties.installed_update_id.name = "b";
-  device_properties.installed_update_id.version = long_part; /* one byte too many */
+  device_properties.installed_update_id.version = long_version; /* one byte too many */
   assert_int_not_equal(
       az_iot_su_client_update_device_properties(&fx->su, &device_properties), AZ_IOT_OK);
-  long_part[LONG] = '\0';
+  long_version[LONG_VERSION] = '\0';
 
   const char* workflows[3] = { "aaaaaaaa-0000-0000-0000-00000000000a",
                                "bbbbbbbb-0000-0000-0000-00000000000b",
                                "cccccccc-0000-0000-0000-00000000000c" };
+  const char* ids[3][3] = { { "a", "b", long_version },
+                            { long_provider, "b", mid_version },
+                            { long_provider, long_name, short_version } };
   for (int i = 0; i < 3; ++i)
   {
-    const char* parts[3] = { "a", "b", "c" };
-    parts[i] = long_part;
+    const char* parts[3] = { ids[i][0], ids[i][1], ids[i][2] };
     device_properties.installed_update_id.provider = parts[0];
     device_properties.installed_update_id.name = parts[1];
     device_properties.installed_update_id.version = parts[2];
@@ -3494,21 +3508,32 @@ static void property_copies_survive_mutation_and_aliasing(void** state)
   assert_string_equal(cached->custom_properties[0].value, "revision-2");
 }
 
-/* Compatibility strings are bounded only by az_iot_su_limits::device_properties_size, and the
+/* Compatibility strings are bounded by az_iot_su_limits::device_properties_size, and the
  * installed update ID by AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE. An exact fit is accepted; one byte
  * more is refused with the client unchanged. The workspace needs no alignment. */
 static void properties_fit_device_properties_size_exactly(void** state)
 {
   fixture* fx = (fixture*)*state;
-  static char manufacturer[602];
-  memset(manufacturer, 'm', sizeof(manufacturer));
-  manufacturer[600] = '\0';
-  char provider[AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE - 4 + 1]; /* with "n" and "v": the whole ID */
-  memset(provider, 'p', sizeof(provider));
-  provider[sizeof(provider) - 2] = '\0';
-  az_iot_su_device_properties device_properties
-      = { .manufacturer = manufacturer, .installed_update_id = { provider, "n", "v" } };
-  const size_t need = 601u + AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE;
+  /* Five properties at the service's 32-character name and 64-character value limits, the
+   * last value one character short. */
+  static char names[5][33];
+  static char values[5][65];
+  az_iot_su_custom_property custom[5];
+  for (int i = 0; i < 5; ++i)
+  {
+    memset(names[i], 'a' + i, 32);
+    memset(values[i], 'v', 64);
+    custom[i] = (az_iot_su_custom_property){ names[i], values[i] };
+  }
+  values[4][63] = '\0';
+  char version[AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE - 4 + 1]; /* with "p" and "n": the whole ID */
+  memset(version, '1', sizeof(version));
+  version[1] = '.';
+  version[sizeof(version) - 2] = '\0';
+  az_iot_su_device_properties device_properties = { .custom_properties = custom,
+                                                    .custom_properties_count = 5,
+                                                    .installed_update_id = { "p", "n", version } };
+  const size_t need = 5u * 98u - 1u + AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE;
   assert_int_equal(az_iot_su_device_properties_buffer_size(&device_properties), need);
 
   az_iot_su_client_config_options opts = az_iot_su_client_config_options_default();
@@ -3525,29 +3550,28 @@ static void properties_fit_device_properties_size_exactly(void** state)
   assert_int_equal(
       az_iot_su_client__initialize_with_channel(&client, &channel, fx->su._internal.crypto, &opts),
       AZ_IOT_OK);
-  assert_string_equal(client._internal.device_properties.manufacturer, manufacturer);
-  assert_string_equal(client._internal.device_properties.installed_update_id.provider, provider);
+  assert_string_equal(client._internal.device_properties.custom_properties[4].value, values[4]);
+  assert_string_equal(client._internal.device_properties.installed_update_id.version, version);
   assert_int_equal(
       az_iot_su_client_update_device_properties(&client, &device_properties), AZ_IOT_OK);
-  assert_string_equal(client._internal.device_properties.manufacturer, manufacturer);
+  assert_string_equal(client._internal.device_properties.custom_properties[4].value, values[4]);
 
   static az_iot_su_client before;
   memcpy(&before, &client, sizeof(before));
   su_error_log_capture cap
-      = { "need 794 bytes; az_iot_su_limits::device_properties_size is 793", 0 };
+      = { "need 682 bytes; az_iot_su_limits::device_properties_size is 681", 0 };
   az_iot_log_sink sink
       = { .sink = su_error_log_sink, .user_ctx = &cap, .min_level = AZ_IOT_LOG_LEVEL_ERROR };
   az_iot_log_set_global_sink(&sink);
-  manufacturer[600] = 'm';
-  manufacturer[601] = '\0';
+  values[4][63] = 'v';
   assert_int_equal(
       az_iot_su_client_update_device_properties(&client, &device_properties),
       AZ_IOT_ERR_NOT_ENOUGH_SPACE);
   assert_memory_equal(&client, &before, sizeof(before));
   assert_int_equal(cap.count, 1);
-  manufacturer[600] = '\0';
-  provider[sizeof(provider) - 2] = 'p';
-  provider[sizeof(provider) - 1] = '\0';
+  values[4][63] = '\0';
+  version[sizeof(version) - 2] = '1';
+  version[sizeof(version) - 1] = '\0';
   cap = (su_error_log_capture){
     "installed update ID needs 193 bytes; AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE is 192", 0
   };
@@ -3559,6 +3583,67 @@ static void properties_fit_device_properties_size_exactly(void** state)
   az_iot_log_set_global_sink(NULL);
   assert_int_equal(az_iot_su_device_properties_buffer_size(&device_properties), 0);
   az_iot_su_client_deinit(&client);
+}
+
+/* Device properties the service refuses fail locally, at initialization and on replacement,
+ * leaving the client unchanged; installed update IDs at the service limits are accepted. */
+static void properties_the_service_refuses_are_rejected_before_sending(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  char part_64[65];
+  char part_65[66];
+  memset(part_64, 'p', sizeof(part_64) - 1);
+  part_64[sizeof(part_64) - 1] = '\0';
+  memset(part_65, 'p', sizeof(part_65) - 1);
+  part_65[sizeof(part_65) - 1] = '\0';
+  az_iot_su_custom_property case_duplicate[] = { { "MANUFACTURER", "other" } };
+
+  const az_iot_su_device_properties accepted[] = {
+    { .manufacturer = "m", .installed_update_id = { part_64, part_64, "1.0" } },
+    { .manufacturer = "m", .installed_update_id = { "Contoso.Inc-2", "Foo.bar-1", "0.1.2.3" } },
+  };
+  const az_iot_su_device_properties refused[] = {
+    { .manufacturer = "m", .installed_update_id = { part_65, "n", "1.0" } },
+    { .manufacturer = "m", .installed_update_id = { "p", part_65, "1.0" } },
+    { .manufacturer = "m", .installed_update_id = { "Contoso_Inc", "n", "1.0" } },
+    { .manufacturer = "m", .installed_update_id = { "p", "Foo bar", "1.0" } },
+    { .manufacturer = "m", .installed_update_id = { "p", "n", "1" } },
+    { .manufacturer = "m", .installed_update_id = { "p", "n", "1.2.3.4.5" } },
+    { .manufacturer = "m", .installed_update_id = { "p", "n", "1..2" } },
+    { .manufacturer = "m", .installed_update_id = { "p", "n", "1.2." } },
+    { .manufacturer = "m", .installed_update_id = { "p", "n", "v1.0" } },
+    { .manufacturer = "Contoso",
+      .custom_properties = case_duplicate,
+      .custom_properties_count = 1 },
+  };
+
+  for (size_t i = 0; i < sizeof(accepted) / sizeof(accepted[0]); ++i)
+  {
+    assert_int_equal(az_iot_su_client_update_device_properties(&fx->su, &accepted[i]), AZ_IOT_OK);
+  }
+
+  static az_iot_su_client before;
+  memcpy(&before, &fx->su, sizeof(before));
+  az_iot_su_client_config_options opts = az_iot_su_client_config_options_default();
+  opts.hooks = &fx->su._internal.hooks;
+  opts.workspace = g_second_workspace;
+  opts.workspace_size = sizeof(g_second_workspace);
+  for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i)
+  {
+    assert_int_equal(
+        az_iot_su_client_update_device_properties(&fx->su, &refused[i]), AZ_IOT_ERR_INVALID_ARG);
+    assert_memory_equal(&fx->su, &before, sizeof(before));
+    assert_int_equal(az_iot_su_device_properties_buffer_size(&refused[i]), 0);
+
+    opts.device_properties = &refused[i];
+    static az_iot_su_client client;
+    fake_channel fc = { 0 };
+    az_iot_su_channel channel = { &k_fake_channel_vtable, &fc };
+    assert_int_equal(
+        az_iot_su_client__initialize_with_channel(
+            &client, &channel, fx->su._internal.crypto, &opts),
+        AZ_IOT_ERR_INVALID_ARG);
+  }
 }
 
 static void properties_validate_initialization_before_opening_the_channel(void** state)
@@ -5958,8 +6043,8 @@ static void the_applied_id_is_adopted_with_an_exact_sized_cache(void** state)
   device_properties.manufacturer = "Contoso";
   device_properties.model = "Foobar";
   device_properties.installed_update_id.provider = "Contoso";
-  device_properties.installed_update_id.name = "Foobar";
-  device_properties.installed_update_id.version = "1"; /* shorter than the applied "1.1" */
+  device_properties.installed_update_id.name = "Foo"; /* shorter than the applied "Foobar" */
+  device_properties.installed_update_id.version = "1.0";
   az_iot_su_platform_hooks hooks = fx->su._internal.hooks;
   az_iot_su_client_deinit(&fx->su);
   az_iot_su_client_config_options o = az_iot_su_client_config_options_default();
@@ -13268,6 +13353,8 @@ int main(void)
         a_channel_rejection_does_not_replace_the_engine_cache, setup, teardown),
     cmocka_unit_test_setup_teardown(property_copies_survive_mutation_and_aliasing, setup, teardown),
     cmocka_unit_test_setup_teardown(properties_fit_device_properties_size_exactly, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        properties_the_service_refuses_are_rejected_before_sending, setup, teardown),
     cmocka_unit_test_setup_teardown(
         properties_validate_initialization_before_opening_the_channel, setup, teardown),
     cmocka_unit_test_setup_teardown(
