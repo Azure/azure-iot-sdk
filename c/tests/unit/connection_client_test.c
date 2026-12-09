@@ -1007,7 +1007,10 @@ static void hub_mqtt_v5_connect_nonce_falls_back_when_random_bytes_fails(void** 
   assert_int_equal(birth->correlation_data_len, 16);
   assert_int_equal(birth->correlation_data[6] & 0xF0, 0x40);
   assert_int_equal(birth->correlation_data[8] & 0xC0, 0x80);
-  assert_int_not_equal(birth->correlation_data[0], 0xAA);
+  uint8_t scribbled[16];
+  memset(scribbled, 0xAA, sizeof(scribbled));
+  scribbled[6] = 0x4A;
+  assert_memory_not_equal(birth->correlation_data, scribbled, sizeof(scribbled));
 
   uint8_t next[16];
   az_iot_connection_client__gen_uuid(fx->client, next);
