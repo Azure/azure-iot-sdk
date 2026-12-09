@@ -64,12 +64,12 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
                 {
                     if (individualEnrollment != null)
                     {
-                        using var provisioningServiceClient = Setup.GetDpsHubServiceClient(testAgainstClassicHub: false);
+                        DeviceProvisioningServiceEnrollmentClient provisioningServiceClient = Setup.CreateDpsEnrollmentClient(testAgainstClassicHub: false);
                         try
                         {
                             await provisioningServiceClient.DeleteIndividualEnrollmentAsync(individualEnrollment.RegistrationId);
                         }
-                        catch (ProvisioningServiceClientHttpException exception) when (exception.StatusCode == HttpStatusCode.NotFound)
+                        catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.NotFound)
                         {
                             // The enrollment may still be absent if recovery failed before it was restored.
                         }
