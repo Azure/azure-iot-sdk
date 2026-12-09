@@ -2,9 +2,9 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 # Runs in an AzureCLI@2 task of a C e2e or mqttv5 e2e job (steps-c-e2e-access.yml). Sets the
-# secret variables hubAccessToken, eventHubsAccessToken and dpsAccessToken: the service connection's
-# Microsoft Entra tokens for https://iothubs.azure.net, https://eventhubs.azure.net and
-# https://azure-devices-provisioning.net. Not with E2E_CSR but for the CSR samples
+# secret variables hubAccessToken, eventHubsAccessToken and dpsAccessToken: the service
+# connection's Microsoft Entra tokens for https://iothubs.azure.net, https://eventhubs.azure.net
+# and https://azure-devices-provisioning.net. Not with E2E_CSR but for the CSR samples
 # (E2E_SAMPLES_SLOT): the CSR suites make no hub or DPS service calls.
 #
 # With E2E_SHARED_KEY_VAULT, the job runs on the shared environment: this reads its E2E-SHARED-*
@@ -24,7 +24,12 @@ $samples = [bool]$env:E2E_SAMPLES_SLOT
 $dotnet = $env:E2E_DOTNET -eq 'true'
 
 if (-not $csr -or $samples) {
-    foreach ($resource in @{ hubAccessToken = 'https://iothubs.azure.net'; eventHubsAccessToken = 'https://eventhubs.azure.net'; dpsAccessToken = 'https://azure-devices-provisioning.net' }.GetEnumerator()) {
+    $resources = @{
+        hubAccessToken = 'https://iothubs.azure.net'
+        eventHubsAccessToken = 'https://eventhubs.azure.net'
+        dpsAccessToken = 'https://azure-devices-provisioning.net'
+    }
+    foreach ($resource in $resources.GetEnumerator()) {
         $token = az account get-access-token --resource $resource.Value --query accessToken -o tsv --only-show-errors
         if ($LASTEXITCODE -ne 0 -or -not $token) { throw "Could not get an access token for $($resource.Value)." }
         Write-Host "##vso[task.setvariable variable=$($resource.Key);issecret=true]$token"
