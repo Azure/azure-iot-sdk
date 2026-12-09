@@ -3736,6 +3736,24 @@ static void a_section_changed_since_the_announced_version_is_waited_for(void** s
   assert_false(az_iot_mqttv5_twin_client__twin_push_remaining(&fx->twin, NULL));
 }
 
+/* A birth-ack reported version of 0 means the reported section was reset: the version held
+ * before is not announced again, and a later reported section is waited for. */
+static void a_reported_reset_to_zero_is_not_announced_again(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record des = { 0 };
+  reported_record rep = { 0 };
+  connect_and_deliver_desired_5_reported_3(fx, &des, &rep);
+
+  reconnect_with_versions(fx, 5, 0);
+  reconnect_with_versions(fx, 5, 3);
+
+  /* Birth { desired_version 5, push_desired, push_reported } */
+  const uint8_t expected[] = { 0x58, 0x05, 0x60, 0x01, 0x68, 0x01 };
+  assert_birth_payload(fx, expected, sizeof(expected));
+  assert_twin_push_wait_for_attempt(fx, 1);
+}
+
 /* What DPS does on an assignment to another hub or device id. */
 static void announce_identity_change(az_iot_connection_client* conn)
 {
@@ -4086,6 +4104,8 @@ int main(void)
         a_reconnect_announces_the_delivered_versions, setup_push_both, teardown),
     cmocka_unit_test_setup_teardown(
         a_section_changed_since_the_announced_version_is_waited_for, setup_push_both, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_reported_reset_to_zero_is_not_announced_again, setup_push_both, teardown),
     cmocka_unit_test_setup_teardown(
         an_identity_change_announces_no_versions, setup_push_both, teardown),
     cmocka_unit_test_setup_teardown(

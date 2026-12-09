@@ -1130,8 +1130,8 @@ static void on_twin_inbound(void* user_ctx, const az_iot_mqtt_message* msg)
  * a twin-push can arrive before hub CONNECTED is announced, and must be applied
  * on top of the baseline, not overwritten by it. A desired version below what
  * the handler holds means the twin was replaced; patches cannot follow it. A
- * reported version below what the handler holds is no longer held. Neither is
- * announced again.
+ * reported version below what the handler holds (0 included: the section was
+ * reset) is no longer held. Neither is announced again.
  */
 static void adopt_session(az_iot_mqttv5_twin_client* t)
 {
@@ -1150,7 +1150,7 @@ static void adopt_session(az_iot_mqttv5_twin_client* t)
   TI(t).birth_nonce_valid = true;
 
   TI(t).reported_properties_service_version = reported;
-  if (reported != 0 && reported < TI(t).reported_properties_device_version)
+  if (reported < TI(t).reported_properties_device_version)
   {
     TI(t).reported_properties_device_version = 0;
   }
