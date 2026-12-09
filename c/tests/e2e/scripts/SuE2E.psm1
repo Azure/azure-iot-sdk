@@ -727,35 +727,55 @@ $script:RegularOfferStaleHours = 8
 
 <#
 .SYNOPSIS
-    Deletes the regular-route offers (jobs, then groups) created over
-    $script:RegularOfferStaleHours ago: a test killed before its cleanup
-    leaves its offer, and an Active run counts toward the namespace's limit.
-    Best effort, as Remove-SuE2EOffers.
+    Deletes the regular-route offers (each one's job, then its group) left
+    behind: a test killed before its cleanup leaves its offer, and an Active
+    run counts toward the namespace's limit.
+
+.DESCRIPTION
+    An offer is deleted only when each of its job and group that exists has a
+    known creation time over $script:RegularOfferStaleHours ago, so an offer of
+    unknown age, or whose job was created later, is kept. A failure is a
+    warning: staging goes on, and the next staging tries again.
 #>
 function Remove-SuE2EStaleRegularOffers {
     param([Parameter(Mandatory)][hashtable]$Config)
     $before = (Get-Date).ToUniversalTime().AddHours(-$script:RegularOfferStaleHours)
-    $stale = @{}
-    foreach ($kind in 'Job', 'Group') {
-        $uri = "$($kind -eq 'Job' ? (Get-SuE2EJobsUri $Config) : (Get-SuE2EGroupsUri $Config))?api-version=$script:ApiVersion"
-        while ($uri) {
-            $page = (Invoke-SuE2ERest -Method Get -Uri $uri -Resource $script:ArmScope).Body
-            foreach ($item in @($page.value)) {
-                if (-not $item.name.StartsWith($script:RegularOfferPrefix)) { continue }
-                $created = if ($item.PSObject.Properties['systemData'] -and $item.systemData.PSObject.Properties['createdAt']) {
-                    ([datetime]$item.systemData.createdAt).ToUniversalTime()
-                } else { [datetime]::MinValue }
-                if ($created -lt $before) {
-                    if (-not $stale.ContainsKey($item.name)) { $stale[$item.name] = @{} }
-                    $stale[$item.name][$kind] = $item.name
+    try {
+        # Offer name -> its Job and Group creation times; $null when unknown.
+        $offers = @{}
+        foreach ($kind in 'Job', 'Group') {
+            $uri = "$($kind -eq 'Job' ? (Get-SuE2EJobsUri $Config) : (Get-SuE2EGroupsUri $Config))?api-version=$script:ApiVersion"
+            while ($uri) {
+                $page = (Invoke-SuE2ERest -Method Get -Uri $uri -Resource $script:ArmScope).Body
+                foreach ($item in @($page.value)) {
+                    if (-not $item.name.StartsWith($script:RegularOfferPrefix)) { continue }
+                    $created = $null
+                    if ($item.PSObject.Properties['systemData'] -and $item.systemData.PSObject.Properties['createdAt'] -and $item.systemData.createdAt) {
+                        $created = ([datetime]$item.systemData.createdAt).ToUniversalTime()
+                    }
+                    if (-not $offers.ContainsKey($item.name)) { $offers[$item.name] = @{} }
+                    $offers[$item.name][$kind] = $created
                 }
+                $uri = if ($page.PSObject.Properties['nextLink'] -and $page.nextLink) { $page.nextLink } else { $null }
             }
-            $uri = if ($page.PSObject.Properties['nextLink'] -and $page.nextLink) { $page.nextLink } else { $null }
         }
+        $stale = @($offers.Keys | Where-Object {
+                $isStale = $true
+                foreach ($created in $offers[$_].Values) { $isStale = $isStale -and $null -ne $created -and $created -lt $before }
+                $isStale
+            } | Sort-Object)
+        if (-not $stale) { return }
+        Write-Warning "Deleting $($stale.Count) regular-route offer(s) left behind: $($stale -join ', ')"
+        # Remove-SuE2EOfferItems deletes each offer's job before its group.
+        Remove-SuE2EOfferItems -Config $Config -Offers @($stale | ForEach-Object {
+                $o = @{}
+                foreach ($kind in $offers[$_].Keys) { $o[$kind] = $_ }
+                $o
+            })
     }
-    if (-not $stale.Count) { return }
-    Write-Warning "Deleting $($stale.Count) regular-route offer(s) left behind: $($stale.Keys -join ', ')"
-    Remove-SuE2EOfferItems -Config $Config -Offers @($stale.Values)
+    catch {
+        Write-Warning "Regular-route offers left behind were not all deleted: $_"
+    }
 }
 
 # Name of the group and job of -RegistrationId's regular-route offer: a valid ADR name of 3-63
