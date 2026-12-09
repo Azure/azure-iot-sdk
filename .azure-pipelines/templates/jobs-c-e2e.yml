@@ -155,6 +155,7 @@ jobs:
             - templates/steps-c-samples-test.yml
             - templates/steps-c-toolchain.yml
             - templates/steps-e2e-framework.yml
+            - templates/steps-free-disk-space.yml
             - templates/variables-e2e-resource-group.yml
             - scripts/get-c-e2e-access.ps1
             - scripts/import-test-config.ps1
