@@ -4,7 +4,8 @@
 # Runs one C e2e job (jobs-c-e2e.yml): one device of the provisioned or the shared environment and
 # one group of suites, then, for the core group on Linux, the PKCS#11 custody suite. The tests use
 # Microsoft Entra tokens: IOTHUB_SERVICE_ACCESS_TOKEN for hub service calls,
-# IOTHUB_EVENTHUB_ACCESS_TOKEN to read the Event Hub that telemetry is routed to.
+# IOTHUB_EVENTHUB_ACCESS_TOKEN to read the Event Hub that telemetry is routed to, and
+# IOT_DPS_SERVICE_ACCESS_TOKEN for DPS service calls to a DPS without shared access keys.
 #
 # Group csr runs the certificate-management (CSR) suites, which make no hub service calls: its
 # device is a bootstrap identity under the certificate-management X.509 enrollment group
