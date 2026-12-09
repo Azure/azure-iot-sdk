@@ -3083,7 +3083,7 @@ static void the_largest_installed_id_reaches_the_accepted_report(void** state)
     SHORT_VERSION = AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE - 2 * 65 - 1 /* two 64-byte parts */
   };
   static char long_version[LONG_VERSION + 2];
-  memset(long_version, '1', LONG_VERSION + 1);
+  memset(long_version, '0', LONG_VERSION + 1);
   long_version[1] = '.';
   long_version[LONG_VERSION + 1] = '\0';
   static char mid_version[MID_VERSION + 1];
@@ -3527,7 +3527,7 @@ static void properties_fit_device_properties_size_exactly(void** state)
   }
   values[4][63] = '\0';
   char version[AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE - 4 + 1]; /* with "p" and "n": the whole ID */
-  memset(version, '1', sizeof(version));
+  memset(version, '0', sizeof(version));
   version[1] = '.';
   version[sizeof(version) - 2] = '\0';
   az_iot_su_device_properties device_properties = { .custom_properties = custom,
@@ -3601,6 +3601,8 @@ static void properties_the_service_refuses_are_rejected_before_sending(void** st
   const az_iot_su_device_properties accepted[] = {
     { .manufacturer = "m", .installed_update_id = { part_64, part_64, "1.0" } },
     { .manufacturer = "m", .installed_update_id = { "Contoso.Inc-2", "Foo.bar-1", "0.1.2.3" } },
+    { .manufacturer = "m",
+      .installed_update_id = { "p", "n", "2147483647.000000000002147483647" } },
   };
   const az_iot_su_device_properties refused[] = {
     { .manufacturer = "m", .installed_update_id = { part_65, "n", "1.0" } },
@@ -3612,6 +3614,8 @@ static void properties_the_service_refuses_are_rejected_before_sending(void** st
     { .manufacturer = "m", .installed_update_id = { "p", "n", "1..2" } },
     { .manufacturer = "m", .installed_update_id = { "p", "n", "1.2." } },
     { .manufacturer = "m", .installed_update_id = { "p", "n", "v1.0" } },
+    { .manufacturer = "m", .installed_update_id = { "p", "n", "1.2147483648" } },
+    { .manufacturer = "m", .installed_update_id = { "p", "n", "99999999999.0" } },
     { .manufacturer = "Contoso",
       .custom_properties = case_duplicate,
       .custom_properties_count = 1 },

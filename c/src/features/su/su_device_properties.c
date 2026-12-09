@@ -90,21 +90,32 @@ static bool is_update_id_name(const char* text)
   return length > 0;
 }
 
-/** @brief Whether @p text is 2 to 4 dot-separated decimal numbers. */
+/** @brief Largest numeric part of an update ID version the service accepts. */
+#define AZ_IOT_SU_MAX_UPDATE_ID_VERSION_PART 2147483647u
+
+/** @brief Whether @p text is 2 to 4 dot-separated decimal numbers, each at most 2147483647. */
 static bool is_update_id_version(const char* text)
 {
   size_t parts = 1;
   bool part_has_digit = false;
+  uint32_t part_value = 0;
   for (; *text != '\0'; ++text)
   {
     if (*text >= '0' && *text <= '9')
     {
+      uint32_t digit = (uint32_t)(*text - '0');
+      if (part_value > (AZ_IOT_SU_MAX_UPDATE_ID_VERSION_PART - digit) / 10u)
+      {
+        return false;
+      }
+      part_value = part_value * 10u + digit;
       part_has_digit = true;
     }
     else if (*text == '.' && part_has_digit && parts < 4)
     {
       ++parts;
       part_has_digit = false;
+      part_value = 0;
     }
     else
     {

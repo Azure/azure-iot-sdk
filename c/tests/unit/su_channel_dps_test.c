@@ -1230,7 +1230,7 @@ static void accepted_properties_leave_room_for_the_longest_installed_id(void** s
   memset(long_part, 'p', sizeof(long_part) - 1);
   long_part[sizeof(long_part) - 1] = '\0';
   char long_version[AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE - 2 * sizeof(long_part)];
-  memset(long_version, '1', sizeof(long_version) - 1);
+  memset(long_version, '0', sizeof(long_version) - 1);
   long_version[1] = '.';
   long_version[sizeof(long_version) - 1] = '\0';
   properties.installed_update_id = (az_iot_su_update_id_info){ long_part, long_part, long_version };

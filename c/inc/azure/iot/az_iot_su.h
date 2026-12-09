@@ -759,7 +759,7 @@ extern "C"
     const char* model; /**< Compatibility property; NULL to omit. */
     /**
      * All NULL (nothing installed), or a complete triple: provider and name of 1 to 64
-     * characters from [a-zA-Z0-9.-], version of 2 to 4 dot-separated groups of digits.
+     * characters from [a-zA-Z0-9.-], version of 2 to 4 dot-separated numbers up to 2147483647.
      */
     az_iot_su_update_id_info installed_update_id;
     const az_iot_su_custom_property* custom_properties; /**< May be NULL if count is 0. */

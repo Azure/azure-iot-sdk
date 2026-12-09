@@ -63,7 +63,7 @@ extern "C"
    *
    * Also rejects an installed update ID the service refuses on an update check: provider and
    * name must be 1 to AZ_IOT_SU_MAX_UPDATE_ID_NAME_LENGTH of `[a-zA-Z0-9.-]`, version 2 to 4
-   * dot-separated decimal numbers.
+   * dot-separated decimal numbers up to 2147483647.
    *
    * @param[in] properties Properties to check.
    * @param[out] out_strings_size Bytes az_iot_su__copy_device_properties() writes, NUL

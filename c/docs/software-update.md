@@ -418,7 +418,7 @@ Sent on every check, so the service offers the right update:
 | Property | Notes |
 |---|---|
 | `manufacturer`, `model`, `custom_properties` | **Compatibility properties**: 1 to 5 in total; each must match the deployed update. A mismatch looks exactly like "no update". Names up to 32 and values up to 64 characters. The service ignores case, so names must differ in more than case. |
-| `installed_update_id` | What is installed (provider, name, version), or all NULL. The service does not offer that update again. Provider and name: 1 to 64 characters from `a-z`, `A-Z`, `0-9`, `.` and `-`. Version: 2 to 4 dot-separated numbers, such as `1.0` or `1.2.3.4`. |
+| `installed_update_id` | What is installed (provider, name, version), or all NULL. The service does not offer that update again. Provider and name: 1 to 64 characters from `a-z`, `A-Z`, `0-9`, `.` and `-`. Version: 2 to 4 dot-separated numbers up to 2147483647, such as `1.0` or `1.2.3.4`. |
 
 - They are copied at `init()`; change them with `az_iot_su_client_update_device_properties()`.
 - Size: `az_iot_su_device_properties_buffer_size()` gives the bytes needed; keep it within
