@@ -212,7 +212,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             Birth[] births = mockMqttClient.SentMqttTrafficInOrder
                 .Select(traffic => traffic.Publish).OfType<MqttPublish>()
-                .Where(publish => publish.Topic.EndsWith("/srv/presence", StringComparison.Ordinal))
+                .Where(IsBirthPublish)
                 .Select(publish => Birth.Parser.ParseFrom(publish.Payload))
                 .ToArray();
             Assert.Equal(2, births.Length);
@@ -252,7 +252,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             Birth[] births = mockMqttClient.SentMqttTrafficInOrder
                 .Select(traffic => traffic.Publish).OfType<MqttPublish>()
-                .Where(publish => publish.Topic.EndsWith("/srv/presence", StringComparison.Ordinal))
+                .Where(IsBirthPublish)
                 .Select(publish => Birth.Parser.ParseFrom(publish.Payload))
                 .ToArray();
             Assert.Equal(2, births.Length);
@@ -311,7 +311,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             using MockConnectionMqttClient mockMqttClient = new();
             mockMqttClient.OnPublish = async publish =>
             {
-                if (publish.Topic.EndsWith("/srv/presence", StringComparison.Ordinal))
+                if (IsBirthPublish(publish))
                 {
                     // IoT hub usually sends the twin push before the birth ack.
                     MqttPublish push = new()
@@ -370,7 +370,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             using MockConnectionMqttClient mockMqttClient = new();
             mockMqttClient.OnPublish = async publish =>
             {
-                if (publish.Topic.EndsWith("/srv/presence", StringComparison.Ordinal))
+                if (IsBirthPublish(publish))
                 {
                     // The twin client ignores twin pushes that it can't apply, so they don't count as the expected push.
                     MqttPublish push = new()
@@ -430,7 +430,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             using MockConnectionMqttClient mockMqttClient = new();
             mockMqttClient.OnPublish = async publish =>
             {
-                if (publish.Topic.EndsWith("/srv/presence", StringComparison.Ordinal))
+                if (IsBirthPublish(publish))
                 {
                     // Only the second birth's versions match IoT hub's, so it is the only one that needs no twin push.
                     BirthAck ack = Interlocked.Increment(ref birthCount) == 2
@@ -556,7 +556,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             Birth[] births = mockMqttClient.SentMqttTrafficInOrder
                 .Select(traffic => traffic.Publish).OfType<MqttPublish>()
-                .Where(publish => publish.Topic.EndsWith("/srv/presence", StringComparison.Ordinal))
+                .Where(IsBirthPublish)
                 .Select(publish => Birth.Parser.ParseFrom(publish.Payload))
                 .ToArray();
             Assert.Equal(2, births.Length);
@@ -576,7 +576,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
                 lock (mockMqttClient.SentMqttTrafficInOrder)
                 {
                     if (mockMqttClient.SentMqttTrafficInOrder.Count(traffic =>
-                        traffic.Publish?.Topic.EndsWith("/srv/presence", StringComparison.Ordinal) == true) >= count)
+                        IsBirthPublish(traffic.Publish)) >= count)
                     {
                         return;
                     }
@@ -654,7 +654,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             Assert.Equal(0, Volatile.Read(ref disconnectCount));
             Assert.Equal(1, mockMqttClient.SentMqttTrafficInOrder.Count(traffic => traffic.Subscribe != null));
             Assert.Equal(1, mockMqttClient.SentMqttTrafficInOrder.Count(traffic =>
-                traffic.Publish?.Topic.EndsWith("/srv/presence", StringComparison.Ordinal) == true));
+                IsBirthPublish(traffic.Publish)));
         }
 
         [Fact]
@@ -873,7 +873,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             mockMqttClient.OnPublish = async (publish) =>
             {
                 // Only the birth message is published in this test, so every publish here is a device presence publish.
-                if (publish.Topic.EndsWith("/srv/presence", StringComparison.Ordinal) && birthPublishInjector != null)
+                if (IsBirthPublish(publish) && birthPublishInjector != null)
                 {
                     int attempt = Interlocked.Increment(ref birthPublishCount);
                     MqttPublishAck? injected = birthPublishInjector.Invoke(publish, attempt);
@@ -898,11 +898,17 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             // ...and the manager must have reconnected on its own for the initial connect to eventually succeed.
             Assert.True(connectCount >= 2, $"Expected at least two connects (the initial attempt plus a reconnect after the failed birth flow), but saw {connectCount}.");
 
-            // A successful birth flow ends by publishing the birth message on the presence topic, so that must be the
+            // A successful birth flow ends by publishing the birth message on the shared service topic, so that must be the
             // last traffic on the wire once device presence has been announced.
             var lastTraffic = mockMqttClient.SentMqttTrafficInOrder[^1];
             Assert.NotNull(lastTraffic.Publish);
-            Assert.EndsWith("/srv/presence", lastTraffic.Publish.Topic);
+            Assert.True(IsBirthPublish(lastTraffic.Publish));
         }
+
+        private static bool IsBirthPublish(MqttPublish? publish) =>
+            publish != null
+            && publish.Topic.EndsWith("/srv", StringComparison.Ordinal)
+            && publish.UserProperties.TryGetProperty("type", out string? type)
+            && type == "birth:1";
     }
 }
