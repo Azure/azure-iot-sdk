@@ -1578,7 +1578,9 @@ az_iot_result az_iot_mqttv5_twin_client_set_desired_handler(
   /* A new or resumed handler holds nothing yet. */
   TI(twin).desired_properties_device_version = 0;
   TI(twin).desired_snapshot_required = false;
-  memset(&TI(twin).desired_seen_on_birth, 0, sizeof(TI(twin).desired_seen_on_birth));
+  /* What the birth showed stays; what the handler held does not. */
+  TI(twin).desired_seen_on_birth.version_held_before = 0;
+  TI(twin).desired_seen_on_birth.snapshot_delivered = false;
   request_snapshot_if_behind(twin);
   return AZ_IOT_OK;
 }

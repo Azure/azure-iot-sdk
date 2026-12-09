@@ -1707,6 +1707,25 @@ static void a_probe_before_the_birth_ack_still_fetches(void** state)
   assert_int_equal(rec.version, 8);
 }
 
+/* A handler set before the birth-ack keeps the version a patch showed without one: the snapshot is
+ * fetched at CONNECTED. */
+static void a_handler_set_before_the_birth_ack_fetches_what_a_patch_showed(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_birth(fx);
+  inject_desired(fx, 1, "{\"p\":1}");
+
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  ack_birth(fx, 0, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+  assert_int_equal(count_gets(fx), 1);
+
+  answer_last_get(fx, 1, "{\"p\":1}");
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
+  assert_int_equal(rec.version, 1);
+}
+
 /* Before the birth is published, even this connection's nonce is not accepted. */
 static void a_push_before_the_birth_is_dropped(void** state)
 {
@@ -4234,6 +4253,10 @@ int main(void)
         a_service_version_from_an_earlier_birth_is_not_kept, setup_push_desired, teardown),
     cmocka_unit_test_setup_teardown(
         a_probe_before_the_birth_ack_still_fetches, setup_push_desired, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_handler_set_before_the_birth_ack_fetches_what_a_patch_showed,
+        setup_push_desired,
+        teardown),
     cmocka_unit_test_setup_teardown(
         a_push_before_the_birth_is_dropped, setup_push_desired, teardown),
     cmocka_unit_test_setup_teardown(
