@@ -393,11 +393,9 @@ static void fetch_rejects_compatibility_properties_the_service_refuses(void** st
   {
     if (i < 64)
     {
-      wide_64[2 * i] = (char)0xC3;
-      wide_64[2 * i + 1] = (char)0xA9;
+      memcpy(&wide_64[2 * i], "\xC3\xA9", 2);
     }
-    wide_65[2 * i] = (char)0xC3;
-    wide_65[2 * i + 1] = (char)0xA9;
+    memcpy(&wide_65[2 * i], "\xC3\xA9", 2);
   }
   wide_64[sizeof(wide_64) - 1] = '\0';
   wide_65[sizeof(wide_65) - 1] = '\0';
