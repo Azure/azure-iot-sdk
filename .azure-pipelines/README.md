@@ -117,11 +117,15 @@ connection string (`ci-dotnet-e2e-csr`: and a bootstrap identity of its CSR grou
 `ReprovisioningAfterHubDeviceDeletion`: DPS cannot register a device again after its identity is deleted
 from the shared hub, which is linked to Azure Device Registry. In `ci-c-e2e`, each test job
 passes the service connection's Microsoft Entra tokens to the tests: for
-`https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`) and for
-`https://eventhubs.azure.net` (`IOTHUB_EVENTHUB_ACCESS_TOKEN`). The built-in Event
+`https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`), for
+`https://eventhubs.azure.net` (`IOTHUB_EVENTHUB_ACCESS_TOKEN`) and for
+`https://azure-devices-provisioning.net` (`IOT_DPS_SERVICE_ACCESS_TOKEN`). The built-in Event
 Hub-compatible endpoint accepts only shared access keys, so device telemetry is
 routed to an Event Hub with local authentication disabled, read with that token.
-Devices and DPS keep their own credentials. The CSR e2e jobs make no hub service
+The provisioned DPS has local authentication disabled too (`-DisableDpsLocalAuth`): its
+configuration has its service host name (`IOT_DPS_SERVICE_HOSTNAME`) instead of a connection
+string, and the TPM tests and sample manage their enrollments with the DPS token.
+Devices keep their own credentials. The CSR e2e jobs make no hub or DPS service
 calls and take no tokens. The samples jobs run on their own hub, so that their
 file-upload watchers do not compete with the e2e tests'
 (`scripts/run-c-samples.ps1`). On pull requests, `ci-c-e2e` skips provisioning:
