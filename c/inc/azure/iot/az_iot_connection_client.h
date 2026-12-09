@@ -2094,6 +2094,13 @@ extern "C"
       uint32_t birth_ack_timeout_ms; /* timeout armed for the last birth */
       uint64_t desired_version; /* authoritative twin versions carried by the */
       uint64_t reported_version; /* last birth-ack (0 when the service omits them) */
+      /* Twin versions the application holds (set by the mqttv5 twin client; 0 for none),
+       * announced by the next birth. */
+      uint64_t held_desired_version;
+      uint64_t held_reported_version;
+      /* Twin versions the last birth announced. */
+      uint64_t announced_desired_version;
+      uint64_t announced_reported_version;
     } presence;
     /* Start of the current do_work() pass. Its waits end by the connection's and feature
      * clients' deadlines, so input it dispatches is late only if a deadline had passed by then. */

@@ -200,20 +200,10 @@
 #define PRESENCE_HI_NIBBLE(byte) (((byte) >> PRESENCE_NIBBLE_BITS) & PRESENCE_NIBBLE_MASK)
 #define PRESENCE_LO_NIBBLE(byte) ((byte) & PRESENCE_NIBBLE_MASK)
 
-/* proto3 field keys for the birth encoder. A record is a varint key -- field
- * number in the high bits, wire type in the low three. Decoding goes through
- * internal/proto3.h; the birth is three fixed bool fields, which is cheaper to
- * emit directly than to frame. */
-#define PROTO_WIRE_TYPE_VARINT 0u
-#define PROTO_WIRE_TYPE_BITS 3u
-/* Single-byte key for a varint field. Valid for field numbers 1..15, which is
- * every field this client encodes. */
-#define PROTO_KEY_VARINT(field) \
-  ((uint8_t)(((field) << PROTO_WIRE_TYPE_BITS) | PROTO_WIRE_TYPE_VARINT))
-#define PROTO_BOOL_TRUE 0x01u
-
 /* Field numbers from presence.proto. */
 #define PRESENCE_BIRTH_FIELD_SESSION_PRESENT 1u
+#define PRESENCE_BIRTH_FIELD_REPORTED_VERSION 10u
+#define PRESENCE_BIRTH_FIELD_DESIRED_VERSION 11u
 #define PRESENCE_BIRTH_FIELD_PUSH_DESIRED 12u
 #define PRESENCE_BIRTH_FIELD_PUSH_REPORTED 13u
 #define PRESENCE_BIRTH_ACK_FIELD_DESIRED_VERSION 10u
@@ -4927,37 +4917,50 @@ static bool presence_build_username(const az_iot_connection_client* c, char* buf
   return az_iot_span_writer_end_str(&writer, NULL) == AZ_IOT_OK;
 }
 
-/* Encode a proto3 Birth message (common/Protos/presence.proto) into `out`.
- * proto3 omits default-valued fields, matching Google.Protobuf on the .NET
- * side, so a false push bit is simply absent from the payload.
- * push_desired/push_reported advertise which twin traffic the application wants
- * dispatched on this connection (opts.twin_push); reported_version and
- * desired_version stay 0 (the device does not persist twin state yet) and are
- * omitted. Returns the encoded length. */
-static size_t presence_encode_birth(
+/**
+ * @brief Encode the proto3 Birth (common/Protos/presence.proto) of @p c into @p out.
+ *
+ * proto3 omits default-valued fields, matching Google.Protobuf on the .NET side, so a false bit
+ * or a 0 version is absent. The push bits say which twin traffic the application wants on this
+ * connection (opts.twin_push); the versions are those the twin client holds, so the service
+ * pushes only the requested sections whose version differs.
+ *
+ * @param[in] c The client.
+ * @param[out] out The buffer.
+ * @param[in] cap Size of @p out.
+ * @param[out] out_len The encoded length.
+ * @return Whether the Birth fits in @p cap.
+ */
+static bool presence_encode_birth(
+    const az_iot_connection_client* c,
     uint8_t* out,
     size_t cap,
-    bool session_present,
-    bool push_desired,
-    bool push_reported)
+    size_t* out_len)
 {
-  size_t n = 0;
-  if (session_present && n + 2u <= cap)
-  {
-    out[n++] = PROTO_KEY_VARINT(PRESENCE_BIRTH_FIELD_SESSION_PRESENT);
-    out[n++] = PROTO_BOOL_TRUE;
-  }
-  if (push_desired && n + 2u <= cap)
-  {
-    out[n++] = PROTO_KEY_VARINT(PRESENCE_BIRTH_FIELD_PUSH_DESIRED);
-    out[n++] = PROTO_BOOL_TRUE;
-  }
-  if (push_reported && n + 2u <= cap)
-  {
-    out[n++] = PROTO_KEY_VARINT(PRESENCE_BIRTH_FIELD_PUSH_REPORTED);
-    out[n++] = PROTO_BOOL_TRUE;
-  }
-  return n;
+  *out_len = 0;
+  return (!c->presence.session_present
+          || az_iot_proto3_write_varint_field(
+              out, cap, out_len, PRESENCE_BIRTH_FIELD_SESSION_PRESENT, 1u))
+      && (c->presence.announced_reported_version == 0u
+          || az_iot_proto3_write_varint_field(
+              out,
+              cap,
+              out_len,
+              PRESENCE_BIRTH_FIELD_REPORTED_VERSION,
+              c->presence.announced_reported_version))
+      && (c->presence.announced_desired_version == 0u
+          || az_iot_proto3_write_varint_field(
+              out,
+              cap,
+              out_len,
+              PRESENCE_BIRTH_FIELD_DESIRED_VERSION,
+              c->presence.announced_desired_version))
+      && (!c->opts.twin_push.push_desired
+          || az_iot_proto3_write_varint_field(
+              out, cap, out_len, PRESENCE_BIRTH_FIELD_PUSH_DESIRED, 1u))
+      && (!c->opts.twin_push.push_reported
+          || az_iot_proto3_write_varint_field(
+              out, cap, out_len, PRESENCE_BIRTH_FIELD_PUSH_REPORTED, 1u));
 }
 
 /* Decode the twin recovery state the service returns on the birth-ack
@@ -5337,13 +5340,17 @@ static az_iot_result presence_publish_birth(az_iot_connection_client* c)
     return AZ_IOT_ERR_NOT_ENOUGH_SPACE;
   }
 
-  uint8_t body[8];
-  size_t body_len = presence_encode_birth(
-      body,
-      sizeof(body),
-      c->presence.session_present,
-      c->opts.twin_push.push_desired,
-      c->opts.twin_push.push_reported);
+  /* Session Present, two 10-byte varint versions and two push bits, each with a 1-byte key. */
+  uint8_t body[32];
+  size_t body_len = 0;
+  c->presence.announced_desired_version = c->presence.held_desired_version;
+  c->presence.announced_reported_version = c->presence.held_reported_version;
+  if (!presence_encode_birth(c, body, sizeof(body), &body_len))
+  {
+    stage_local_error(
+        c, AZ_IOT_CONN_SCOPE_HUB, AZ_IOT_ERR_NOT_ENOUGH_SPACE, "presence birth does not fit");
+    return AZ_IOT_ERR_NOT_ENOUGH_SPACE;
+  }
 
   az_iot_mqtt_user_property type_prop = { PRESENCE_TYPE_KEY, PRESENCE_TYPE_BIRTH };
 
@@ -9096,6 +9103,33 @@ az_iot_result az_iot_connection_client__presence_twin_versions(
 
   *out_desired_version = client->presence.desired_version;
   *out_reported_version = client->presence.reported_version;
+  return AZ_IOT_OK;
+}
+
+void az_iot_connection_client__set_held_twin_versions(
+    az_iot_connection_client* client,
+    uint64_t desired_version,
+    uint64_t reported_version)
+{
+  if (client)
+  {
+    client->presence.held_desired_version = desired_version;
+    client->presence.held_reported_version = reported_version;
+  }
+}
+
+az_iot_result az_iot_connection_client__announced_twin_versions(
+    const az_iot_connection_client* client,
+    uint64_t* out_desired_version,
+    uint64_t* out_reported_version)
+{
+  if (!client || !out_desired_version || !out_reported_version)
+  {
+    return AZ_IOT_ERR_INVALID_ARG;
+  }
+
+  *out_desired_version = client->presence.announced_desired_version;
+  *out_reported_version = client->presence.announced_reported_version;
   return AZ_IOT_OK;
 }
 
