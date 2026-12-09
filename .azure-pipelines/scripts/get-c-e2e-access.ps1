@@ -56,7 +56,11 @@ $errorFile = New-TemporaryFile
 foreach ($name in @($names) + $optionalNames) {
     $secret = $name.Replace('_', '-')
     $value = az keyvault secret show --vault-name $env:E2E_SHARED_KEY_VAULT --name $secret --query value -o tsv --only-show-errors 2>$errorFile
-    if ($LASTEXITCODE -ne 0 -and $name -in $optionalNames -and (Get-Content -Raw $errorFile) -match 'SecretNotFound') { continue }
+    if ($LASTEXITCODE -ne 0 -and $name -in $optionalNames -and (Get-Content -Raw $errorFile) -match 'SecretNotFound') {
+        # AzureCLI@2 fails the task on a nonzero exit code left by the last command.
+        $global:LASTEXITCODE = 0
+        continue
+    }
     if ($LASTEXITCODE -ne 0 -or -not $value) { throw "Could not read $secret from $($env:E2E_SHARED_KEY_VAULT): $(Get-Content -Raw $errorFile)" }
     # Masked: the CA key signs devices that the shared enrollment group admits.
     if ($name -match '_(GROUP_CA|SAS_GROUP_KEY|DPS_CS)$') { Write-Host "##vso[task.setsecret]$value" }
