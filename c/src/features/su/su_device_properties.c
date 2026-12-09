@@ -2,25 +2,13 @@
 // Licensed under the MIT license. See LICENSE file in the project root for full license
 // information.
 
+#include <stdint.h>
 #include <string.h>
+#include <azure/core/az_span.h>
 
 #include "internal/su_device_properties_internal.h"
 #include "internal/span_writer.h"
 #include "internal/log_internal.h"
-
-/** @brief @p c in lower case if it is an ASCII upper-case letter, as an int to compare. */
-static int ascii_to_lower(char c) { return (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c; }
-
-/** @brief Whether @p a and @p b are equal once ASCII letters are lower-cased. */
-static bool names_equal_ignoring_case(const char* a, const char* b)
-{
-  while (*a != '\0' && ascii_to_lower(*a) == ascii_to_lower(*b))
-  {
-    ++a;
-    ++b;
-  }
-  return ascii_to_lower(*a) == ascii_to_lower(*b);
-}
 
 /**
  * @brief Whether @p text has at most @p max_length characters (UTF-8 code points).
@@ -64,7 +52,10 @@ az_iot_result az_iot_su__validate_compatibility_properties(
     }
     for (size_t j = 0; j < i; ++j)
     {
-      if (names_equal_ignoring_case(properties[i].name, properties[j].name))
+      /* Names are short: the length checks above bound them. */
+      if (az_span_is_content_equal_ignoring_case(
+              az_span_create_from_str((char*)(uintptr_t)properties[i].name),
+              az_span_create_from_str((char*)(uintptr_t)properties[j].name)))
       {
         return AZ_IOT_ERR_INVALID_ARG;
       }
