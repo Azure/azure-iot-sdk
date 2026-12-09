@@ -8,8 +8,8 @@
 #include "internal/span_writer.h"
 #include "internal/log_internal.h"
 
-/** @brief @p c in lower case if it is an ASCII upper-case letter. */
-static char ascii_to_lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
+/** @brief @p c in lower case if it is an ASCII upper-case letter, as an int to compare. */
+static int ascii_to_lower(char c) { return (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c; }
 
 /** @brief Whether @p a and @p b are equal once ASCII letters are lower-cased. */
 static bool names_equal_ignoring_case(const char* a, const char* b)
