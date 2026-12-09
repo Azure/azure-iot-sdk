@@ -92,10 +92,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             IndividualEnrollment individualEnrollment = new(
                 registrationId,
                 new SymmetricKeyAttestation(Convert.ToBase64String(enrolledPrimaryKey), Convert.ToBase64String(enrolledSecondaryKey)));
-            using (ProvisioningServiceClient provisioningServiceClient = Setup.GetDpsHubServiceClient())
-            {
-                await provisioningServiceClient.CreateOrUpdateIndividualEnrollmentAsync(individualEnrollment, TestContext.Current.CancellationToken);
-            }
+            await Setup.CreateDpsEnrollmentClient().CreateOrUpdateIndividualEnrollmentAsync(individualEnrollment, TestContext.Current.CancellationToken);
 
             // Neither DPS nor the IoT hub device that DPS creates knows this key, so they can only accept the secondary.
             SymmetricKeyAuthenticationProvider authentication = new(registrationId, Setup.DpsIdScope, RandomNumberGenerator.GetBytes(32), enrolledSecondaryKey);
@@ -118,10 +115,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             X509Certificate2 unenrolledCertificate = CreateCertificate(registrationId, out _);
 
             IndividualEnrollment individualEnrollment = new(registrationId, X509Attestation.CreateFromClientCertificates(enrolledPublicCertificate));
-            using (ProvisioningServiceClient provisioningServiceClient = Setup.GetDpsHubServiceClient())
-            {
-                await provisioningServiceClient.CreateOrUpdateIndividualEnrollmentAsync(individualEnrollment, TestContext.Current.CancellationToken);
-            }
+            await Setup.CreateDpsEnrollmentClient().CreateOrUpdateIndividualEnrollmentAsync(individualEnrollment, TestContext.Current.CancellationToken);
 
             X509AuthenticationProvider authentication = new(unenrolledCertificate, enrolledCertificate);
 

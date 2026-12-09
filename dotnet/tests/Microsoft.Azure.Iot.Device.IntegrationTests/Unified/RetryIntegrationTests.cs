@@ -26,7 +26,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
 
             using RegistryManager registryManager = Setup.GetMQTTv3IotHubRegistryManager();
-            using ProvisioningServiceClient provisioningServiceClient = Setup.GetDpsHubServiceClient();
+            DeviceProvisioningServiceEnrollmentClient provisioningServiceClient = Setup.CreateDpsEnrollmentClient();
 
             // Give the device a fast reconnect cadence and a low re-provision threshold so that, once it can no longer
             // reach its assigned hub, it falls back to DPS well within this test's time budget rather than retrying the
@@ -143,7 +143,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
 
             using RegistryManager registryManager = Setup.GetMQTTv3IotHubRegistryManager();
-            using ProvisioningServiceClient provisioningServiceClient = Setup.GetDpsHubServiceClient();
+            DeviceProvisioningServiceEnrollmentClient provisioningServiceClient = Setup.CreateDpsEnrollmentClient();
 
             // As above, a fast reconnect cadence and a low re-provision threshold keep the hub-retry-then-reprovision cycle
             // inside this test's time budget. The retry policy is wrapped so the test can count how many times the client
