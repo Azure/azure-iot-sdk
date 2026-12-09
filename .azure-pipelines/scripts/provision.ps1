@@ -56,11 +56,13 @@ if ($env:E2E_SUITE -eq 'csr') {
     $arguments.EnableCertificateManagement = $true
     $arguments.DpsSymmKeyGroupEnrollmentDevices = 1
 }
-# The .NET suites: local authentication is disabled, so the tests authorize hub service calls with
-# Microsoft Entra ID (the Azure CLI sign-in of the test step). No .NET test reads device telemetry.
+# The .NET suites: local authentication is disabled on the hub and the DPS, so the tests authorize hub
+# and DPS service calls with Microsoft Entra ID (the Azure CLI sign-in of the test step). No .NET test
+# reads device telemetry.
 $dotnetSuites = @('standard', 'csr', 'longhaul')
 if ($env:E2E_SUITE -in $dotnetSuites) {
     $arguments.DisableLocalAuth = $true
+    $arguments.DisableDpsLocalAuth = $true
     $arguments.EnableFileUpload = $env:E2E_SUITE -ne 'longhaul'
 }
 if ($env:E2E_SUITE -in @('c-e2e', 'c-samples')) {
