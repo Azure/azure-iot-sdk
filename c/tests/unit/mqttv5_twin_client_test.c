@@ -1683,6 +1683,30 @@ static void a_service_version_from_an_earlier_birth_is_not_kept(void** state)
   assert_int_equal(count_gets(fx), 1);
 }
 
+/* A probe before the birth-ack ahead of what a push and patch delivered is kept: the snapshot is
+ * fetched at CONNECTED. */
+static void a_probe_before_the_birth_ack_still_fetches(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x05, 0x12, 0x07, '{', '"', 's', '"', ':', '5', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  inject_desired(fx, 6, "{\"p\":6}");
+  inject_desired(fx, 8, NULL);
+  assert_int_equal(rec.version, 6);
+
+  ack_birth(fx, 5, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+  assert_int_equal(count_gets(fx), 1);
+
+  answer_last_get(fx, 8, "{\"s\":8}");
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
+  assert_int_equal(rec.version, 8);
+}
+
 /* Before the birth is published, even this connection's nonce is not accepted. */
 static void a_push_before_the_birth_is_dropped(void** state)
 {
@@ -4208,6 +4232,8 @@ int main(void)
         teardown),
     cmocka_unit_test_setup_teardown(
         a_service_version_from_an_earlier_birth_is_not_kept, setup_push_desired, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_probe_before_the_birth_ack_still_fetches, setup_push_desired, teardown),
     cmocka_unit_test_setup_teardown(
         a_push_before_the_birth_is_dropped, setup_push_desired, teardown),
     cmocka_unit_test_setup_teardown(
