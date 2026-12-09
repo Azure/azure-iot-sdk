@@ -76,7 +76,7 @@ jobs:
             # Nothing was asked for, so keep the VersionPrefix the csproj declares and mark the
             # build with the day it was produced. The separator is a hyphen rather than an
             # underscore because NuGet rejects a version containing an underscore.
-          suffix="${INPUT_SUFFIX:-$(date --utc +'%Y-%m-%d')}"
+            suffix="${INPUT_SUFFIX:-$(date --utc +'%Y-%m-%d').${GITHUB_RUN_NUMBER}}"
             if ! [[ "$suffix" =~ ^[0-9A-Za-z.-]+$ ]]; then
               echo "::error::'$suffix' is not a valid prerelease suffix."
               exit 1
