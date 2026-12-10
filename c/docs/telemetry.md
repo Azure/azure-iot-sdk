@@ -37,7 +37,7 @@ stateDiagram-v2
 
 | Property | Sent as |
 | --- | --- |
-| `$.ct` (`AZ_IOT_MSG_PROP_CONTENT_TYPE`) | Content Type, and a `content-type` user property. Default `application/json`. |
+| `$.ct` (`AZ_IOT_MSG_PROP_CONTENT_TYPE`) | Content Type, and a `content-type` user property. No default: without `$.ct`, neither is sent. |
 | `$.cid` (`AZ_IOT_MSG_PROP_CORRELATION_ID`) | Correlation Data, UTF-8, at most 65535 bytes. The hub reads the correlation id only from there. |
 | Others | User properties, verbatim. |
 
