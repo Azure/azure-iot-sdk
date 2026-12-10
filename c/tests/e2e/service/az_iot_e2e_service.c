@@ -35,8 +35,8 @@
 #define E2E_HTTPS_IDEMPOTENT_TIMEOUT_S 20
 #define E2E_HTTPS_ATTEMPTS 3
 #define E2E_HTTPS_RETRY_PAUSE_MS 2000u
-/* Fits a hub SAS token, or "Bearer " and a Microsoft Entra access token (~1.5-3 KB). */
-#define E2E_HUB_AUTHORIZATION_MAX 4096
+/* Fits a hub or DPS SAS token, or "Bearer " and a Microsoft Entra access token (~1.5-3 KB). */
+#define E2E_SERVICE_AUTHORIZATION_MAX 4096
 
 /** @brief A REST call in a slot, with what it takes to send it again. */
 typedef struct
@@ -44,7 +44,7 @@ typedef struct
   e2e_http_request* http; /**< Non-NULL while the call is in flight. */
   const char* method; /**< A string literal. */
   char path[256];
-  char authorization[E2E_HUB_AUTHORIZATION_MAX];
+  char authorization[E2E_SERVICE_AUTHORIZATION_MAX];
   char* body; /**< Heap copy; NULL for none. */
   bool idempotent;
   int attempt;
@@ -56,7 +56,7 @@ struct az_iot_e2e_service
 {
   e2e_conn_info hub_info; /* IoT Hub service endpoint (method/twin/c2d) */
   /* "Bearer <IOTHUB_SERVICE_ACCESS_TOKEN>"; empty when the hub is accessed with SAS tokens. */
-  char hub_bearer_authorization[E2E_HUB_AUTHORIZATION_MAX];
+  char hub_bearer_authorization[E2E_SERVICE_AUTHORIZATION_MAX];
   e2e_conn_info eh_info; /* Event Hub-compatible endpoint (telemetry)   */
   /* IOTHUB_EVENTHUB_ACCESS_TOKEN; empty when the Event Hub is read with SAS tokens. */
   char eh_access_token[E2E_AMQP_TOKEN_MAX];
@@ -216,7 +216,7 @@ az_iot_e2e_service* az_iot_e2e_service_create(const char** error_out)
 {
   char hub_cs[512];
   char eh_cs[512];
-  char access_token[E2E_HUB_AUTHORIZATION_MAX];
+  char access_token[E2E_SERVICE_AUTHORIZATION_MAX];
   if (!env_copy_optional("IOTHUB_SERVICE_ACCESS_TOKEN", access_token, sizeof(access_token)))
   {
     if (error_out != NULL)
@@ -642,7 +642,7 @@ bool az_iot_e2e_service_file_notification_watch_begin(
     return true; /* already watching */
   }
 
-  char authorization[E2E_HUB_AUTHORIZATION_MAX];
+  char authorization[E2E_SERVICE_AUTHORIZATION_MAX];
   if (!hub_authorization_create(svc, &svc->hub_info, authorization, sizeof(authorization)))
   {
     set_error(svc, "filenotify: failed to build the hub authorization");
@@ -749,7 +749,7 @@ bool az_iot_e2e_service_send_c2d_with_properties(
     size_t payload_len,
     const az_iot_e2e_c2d_properties* properties)
 {
-  char authorization[E2E_HUB_AUTHORIZATION_MAX];
+  char authorization[E2E_SERVICE_AUTHORIZATION_MAX];
   if (!hub_authorization_create(svc, &svc->hub_info, authorization, sizeof(authorization)))
   {
     set_error(svc, "c2d: failed to build the hub authorization");
@@ -867,7 +867,7 @@ static bool begin_method_invoke(
     int response_timeout_s,
     int connect_timeout_s)
 {
-  char authorization[E2E_HUB_AUTHORIZATION_MAX];
+  char authorization[E2E_SERVICE_AUTHORIZATION_MAX];
   if (!build_rest_authorization(svc, authorization, sizeof(authorization)))
   {
     return false;
@@ -944,7 +944,7 @@ int az_iot_e2e_service_method_invoke_start(
 
 bool az_iot_e2e_service_twin_get_begin(az_iot_e2e_service* svc, const char* device_id)
 {
-  char authorization[E2E_HUB_AUTHORIZATION_MAX];
+  char authorization[E2E_SERVICE_AUTHORIZATION_MAX];
   if (!build_rest_authorization(svc, authorization, sizeof(authorization)))
   {
     return false;
@@ -959,7 +959,7 @@ bool az_iot_e2e_service_twin_patch_desired_begin(
     const char* device_id,
     const char* desired_json)
 {
-  char authorization[E2E_HUB_AUTHORIZATION_MAX];
+  char authorization[E2E_SERVICE_AUTHORIZATION_MAX];
   if (!build_rest_authorization(svc, authorization, sizeof(authorization)))
   {
     return false;
@@ -1378,15 +1378,49 @@ bool az_iot_e2e_https_request_auth(
 
 /* ---- DPS service: individual enrollments -------------------------------------- */
 
-#define E2E_DPS_API_VERSION "2021-10-01"
+#define E2E_DPS_API_VERSION "2026-11-01"
 
-/** @brief The DPS service host and a SAS token from IOT_DPS_CONNECTION_STRING. */
-static bool dps_service_auth(e2e_conn_info* info, char* sas, size_t sas_size)
+/**
+ * @brief The DPS service host and the Authorization value of a DPS service request.
+ *
+ * A DPS without shared access keys: host IOT_DPS_SERVICE_HOSTNAME and the Microsoft Entra bearer
+ * token IOT_DPS_SERVICE_ACCESS_TOKEN. Else host and SAS token from IOT_DPS_CONNECTION_STRING.
+ */
+static bool dps_service_authorization_create(
+    e2e_conn_info* info,
+    char* authorization,
+    size_t authorization_size)
 {
-  char cs[512];
-  return env_copy("IOT_DPS_CONNECTION_STRING", cs, sizeof(cs)) && e2e_conn_info_parse(cs, info)
-      && e2e_sas_token_create(
-             info->host, info->key_name, info->key, true, sas_expiry(), sas, sas_size);
+  memset(info, 0, sizeof(*info));
+  if (!env_copy_optional("IOT_DPS_SERVICE_HOSTNAME", info->host, sizeof(info->host)))
+  {
+    (void)fprintf(stderr, "[e2e] IOT_DPS_SERVICE_HOSTNAME is too long\n");
+    return false;
+  }
+  if (info->host[0] == '\0')
+  {
+    char cs[512];
+    return env_copy("IOT_DPS_CONNECTION_STRING", cs, sizeof(cs)) && e2e_conn_info_parse(cs, info)
+        && e2e_sas_token_create(
+               info->host,
+               info->key_name,
+               info->key,
+               true,
+               sas_expiry(),
+               authorization,
+               authorization_size);
+  }
+  char access_token[E2E_SERVICE_AUTHORIZATION_MAX];
+  if (!env_copy("IOT_DPS_SERVICE_ACCESS_TOKEN", access_token, sizeof(access_token)))
+  {
+    (void)fprintf(
+        stderr,
+        "[e2e] IOT_DPS_SERVICE_HOSTNAME needs IOT_DPS_SERVICE_ACCESS_TOKEN (up to %d bytes)\n",
+        E2E_SERVICE_AUTHORIZATION_MAX - 1);
+    return false;
+  }
+  const int length = snprintf(authorization, authorization_size, "Bearer %s", access_token);
+  return length > 0 && (size_t)length < authorization_size;
 }
 
 /**
@@ -1404,8 +1438,8 @@ static bool dps_service_call(
     int* out_status)
 {
   e2e_conn_info info;
-  char sas[512];
-  if (!dps_service_auth(&info, sas, sizeof(sas)))
+  char authorization[E2E_SERVICE_AUTHORIZATION_MAX];
+  if (!dps_service_authorization_create(&info, authorization, sizeof(authorization)))
   {
     return false;
   }
@@ -1415,7 +1449,7 @@ static bool dps_service_call(
       info.host,
       method,
       path,
-      sas,
+      authorization,
       NULL,
       NULL,
       body != NULL ? "application/json" : NULL,
@@ -1450,8 +1484,8 @@ static bool dps_enrollment_assigns(
     const char* device_id)
 {
   e2e_conn_info info;
-  char sas[512];
-  if (!dps_service_auth(&info, sas, sizeof(sas)))
+  char authorization[E2E_SERVICE_AUTHORIZATION_MAX];
+  if (!dps_service_authorization_create(&info, authorization, sizeof(authorization)))
   {
     return false;
   }
@@ -1461,7 +1495,7 @@ static bool dps_enrollment_assigns(
       info.host,
       "GET",
       path,
-      sas,
+      authorization,
       NULL,
       NULL,
       NULL,
@@ -1553,7 +1587,7 @@ bool az_iot_e2e_service_device_delete(az_iot_e2e_service* svc, const char* devic
     memcpy(info.key_name, registry.key_name, sizeof(info.key_name));
     memcpy(info.key, registry.key, sizeof(info.key));
   }
-  char authorization[E2E_HUB_AUTHORIZATION_MAX];
+  char authorization[E2E_SERVICE_AUTHORIZATION_MAX];
   char path[256];
   int n = snprintf(path, sizeof(path), "/devices/%s?api-version=%s", device_id, E2E_API_VERSION);
   if (n <= 0 || (size_t)n >= sizeof(path)

@@ -136,6 +136,7 @@ steps:
       E2E_SAMPLES_CSR: ${{ parameters.csr }}
       IOTHUB_SERVICE_ACCESS_TOKEN: $(hubAccessToken)
       IOTHUB_EVENTHUB_ACCESS_TOKEN: $(eventHubsAccessToken)
+      IOT_DPS_SERVICE_ACCESS_TOKEN: $(dpsAccessToken)
       E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/test-config
       E2E_PRESET: $(preset)
       E2E_SAMPLES_ADAPTER: $(adapter)
