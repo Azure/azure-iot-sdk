@@ -361,7 +361,8 @@ function Get-SuE2ENamespaceUri([hashtable]$Config) {
       Microsoft  microsoft/delta:1; the file is target.swu, the related file
                  delta.bin, the source source.swu ($script:DeltaVectorsDir).
     Files are random, so the device's hash check is meaningful; with
-    -ZeroFilled, zero bytes, as the samples synthesize them. With -Detached,
+    -ZeroFilled, zero bytes, as the samples synthesize them, each file one
+    byte longer than the one before (distinct hashes). With -Detached,
     the first step's handler properties are padded until the update manifest
     the service generates is well over 4,096 bytes (about 6.5 KB), so the
     service offers a signed mini manifest that names it as a detached file.
@@ -396,7 +397,9 @@ function Import-SuE2EUpdate {
             $bytes = [System.IO.File]::ReadAllBytes((Join-Path $script:DeltaVectorsDir 'target.swu'))
         }
         else {
-            $bytes = [byte[]]::new(4096)
+            # One byte more per file: Device Update refuses an update whose files share a hash, as
+            # zero-filled files of one size would.
+            $bytes = [byte[]]::new(4096 + $files.Count)
             if (-not $ZeroFilled) { [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes) }
         }
         $files += Join-Path $WorkDir $fileName

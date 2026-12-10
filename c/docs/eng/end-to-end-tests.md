@@ -734,7 +734,8 @@ appended to a reused `-RunId`, a change to that code stages a new set. The set a
 `SAMPLE_*` offers of the [software updates samples](#samples), one per sample, under their own
 provider (`sdke2es`; the suites' is `sdke2e`): zero-filled files, as the samples synthesize them;
 `SAMPLE_SIMULATED_ONBOARDING` on the onboarding route, the others on the regular route, and
-`SAMPLE_MULTI_STEP` with three steps. Device Update allows 25 update names per provider, so before
+`SAMPLE_MULTI_STEP` with three steps, its files 4096, 4097 and 4098 bytes (Device Update refuses an
+update whose files share a hash). Device Update allows 25 update names per provider, so before
 importing, `New-SuE2EOffers` deletes other runs' sets (jobs, updates, blobs, in every provider),
 least recently used first, until the new set fits in each provider. Each staging run overwrites the blob
 `sdke2e/used/<tag>` (`Remove-SuE2EOffers` deletes it); a set without one counts as used when imported. A set used in the last 8 h
