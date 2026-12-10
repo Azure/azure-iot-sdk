@@ -202,7 +202,8 @@ endif()
 # DPS TPM attestation with a TPM simulated in software (samples/common): an
 # individual enrollment for a new EK (DPS service API), registration over
 # HTTPS, then the assigned mqttv3 hub with TPM-signed SAS tokens. Needs
-# IOT_DPS_CONNECTION_STRING to create the enrollment.
+# IOT_DPS_CONNECTION_STRING, or IOT_DPS_SERVICE_HOSTNAME and
+# IOT_DPS_SERVICE_ACCESS_TOKEN, to create the enrollment.
 # ---------------------------------------------------------------------------
 set(_e2e_sample_common ${PROJECT_SOURCE_DIR}/samples/common)
 az_iot_add_e2e_suite(az_iot_tests_e2e_tpm
