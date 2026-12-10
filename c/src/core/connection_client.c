@@ -5675,6 +5675,7 @@ static void on_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
             break;
           }
           c->presence.phase = PRESENCE_PHASE_DONE;
+          c->presence.birth_ack_accepted = true;
           /* Arrived in time: the next birth starts the schedule over. */
           c->presence.consecutive_birth_ack_timeouts = 0;
           begin_feature_subscriptions(c);
@@ -5841,6 +5842,8 @@ static az_iot_result start_connect_attempt(az_iot_connection_client* c)
   /* Nor a token yet: one an earlier session used must not bound this session's settle. */
   c->hub_session_token_expiry_ms = 0;
   c->hub_session_token_expiry_unix_seconds = 0;
+  /* Its birth, if any, gets a new nonce. */
+  c->presence.birth_ack_accepted = false;
   set_state_to(c, AZ_IOT_CONN_SCOPE_HUB, AZ_IOT_CONN_STATE_SETTING_UP, AZ_IOT_OK);
 
   az_iot_result br = run_feature_client_binds(c);
@@ -9152,7 +9155,7 @@ az_iot_result az_iot_connection_client__presence_nonce(
   {
     return AZ_IOT_ERR_INVALID_ARG;
   }
-  if (client->presence.phase != AZ_IOT_PRESENCE_PHASE_DONE)
+  if (!client->presence.birth_ack_accepted)
   {
     return AZ_IOT_ERR_NOT_CONNECTED;
   }

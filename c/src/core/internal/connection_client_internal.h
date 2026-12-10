@@ -167,11 +167,10 @@ extern "C"
       az_iot_connection_client* client,
       uint8_t out[AZ_IOT_CORRELATION_UUID_LEN]);
 
-  /* Copy the current connection's birth nonce into `out`. Backend-initiated
-   * dev-bound messages (twin-push, desired-patch) carry it as Correlation Data
-   * so the device can tell traffic for this connection from traffic left over
-   * from a defunct one. Returns AZ_IOT_ERR_NOT_CONNECTED when no presence
-   * handshake has completed on this connection (MQTTv3/DPS sessions included). */
+  /* Copy the nonce of the last accepted birth-ack into `out`, also after its session
+   * ended, so its versions (az_iot_connection_client__presence_twin_versions()) can be
+   * adopted once. Returns AZ_IOT_ERR_NOT_CONNECTED when the current connection attempt has
+   * no accepted birth-ack (MQTTv3/DPS sessions included). */
   az_iot_result az_iot_connection_client__presence_nonce(
       const az_iot_connection_client* client,
       uint8_t out[AZ_IOT_CORRELATION_UUID_LEN]);

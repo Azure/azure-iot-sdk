@@ -2094,6 +2094,9 @@ extern "C"
       uint32_t birth_ack_timeout_ms; /* timeout armed for the last birth */
       uint64_t desired_version; /* authoritative twin versions carried by the */
       uint64_t reported_version; /* last birth-ack (0 when the service omits them) */
+      /* The birth-ack for `nonce` was accepted; kept past the session so its versions can still
+       * be adopted. */
+      bool birth_ack_accepted;
       /* Twin versions the application holds (set by the mqttv5 twin client; 0 for none),
        * announced by the next birth. */
       uint64_t held_desired_version;

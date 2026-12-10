@@ -3754,6 +3754,84 @@ static void a_reported_reset_to_zero_is_not_announced_again(void** state)
   assert_twin_push_wait_for_attempt(fx, 1);
 }
 
+/* An application GET showing the reported section reset to 0 drops the held reported version. */
+static void a_get_showing_a_reported_reset_is_not_announced_again(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record des = { 0 };
+  reported_record rep = { 0 };
+  connect_and_deliver_desired_5_reported_3(fx, &des, &rep);
+  get_record got = { 0 };
+  assert_int_equal(az_iot_mqttv5_twin_client_get(&fx->twin, on_get, &got), AZ_IOT_OK);
+  answer_last_get(fx, 5, "{}");
+  assert_true(got.fired);
+
+  reconnect_with_versions(fx, 5, 3);
+
+  /* Birth { desired_version 5, push_desired, push_reported } */
+  const uint8_t expected[] = { 0x58, 0x05, 0x60, 0x01, 0x68, 0x01 };
+  assert_birth_payload(fx, expected, sizeof(expected));
+}
+
+/* A reset shown by a birth-ack whose session drops before hub CONNECTED is still adopted. */
+static void a_reported_reset_in_a_session_dropped_before_connected_is_adopted(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record des = { 0 };
+  reported_record rep = { 0 };
+  connect_and_deliver_desired_5_reported_3(fx, &des, &rep);
+  /* A gated subscription holds hub CONNECTED until its SUBACK. */
+  assert_int_equal(
+      az_iot_connection_client__add_subscription_on_connect(
+          &fx->conn, "ut/gated", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
+      AZ_IOT_OK);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+
+  drop_session(fx);
+  open_to_birth_ack_with_versions(fx, 5, 0);
+  assert_int_equal(
+      az_iot_connection_client_get_state(&fx->conn, AZ_IOT_CONN_SCOPE_HUB),
+      AZ_IOT_CONN_STATE_CONNECTING);
+  reconnect_with_versions(fx, 5, 3);
+
+  /* Birth { desired_version 5, push_desired, push_reported } */
+  const uint8_t expected[] = { 0x58, 0x05, 0x60, 0x01, 0x68, 0x01 };
+  assert_birth_payload(fx, expected, sizeof(expected));
+}
+
+static desired_record reattached_desired;
+
+/* Rebuild the twin client with a new desired handler, as an application may mid-handshake. */
+static void reattach_twin_client(fixture* fx)
+{
+  az_iot_mqttv5_twin_client_deinit(&fx->twin);
+  assert_int_equal(az_iot_mqttv5_twin_client_init(&fx->twin, &fx->conn, &fx->options), AZ_IOT_OK);
+  assert_int_equal(
+      az_iot_mqttv5_twin_client_set_encode_buffer(
+          &fx->twin, AZ_SPAN_FROM_BUFFER(fx->encode_buffer)),
+      AZ_IOT_OK);
+  memset(&reattached_desired, 0, sizeof(reattached_desired));
+  set_desired(fx, &reattached_desired);
+}
+
+/* A handler set after the birth announced a desired version it does not hold gets that version
+ * as a snapshot, though the service does not push it. */
+static void a_handler_set_during_the_birth_gets_the_announced_desired_snapshot(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record des = { 0 };
+  reported_record rep = { 0 };
+  connect_and_deliver_desired_5_reported_3(fx, &des, &rep);
+
+  drop_session(fx);
+  reopen_with_versions_hooked(fx, 5, 3, reattach_twin_client);
+
+  assert_non_null(last_get(fx));
+  answer_last_get(fx, 5, "{}");
+  assert_int_equal(reattached_desired.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
+  assert_int_equal(reattached_desired.version, 5);
+}
+
 /* What DPS does on an assignment to another hub or device id. */
 static void announce_identity_change(az_iot_connection_client* conn)
 {
@@ -4106,6 +4184,16 @@ int main(void)
         a_section_changed_since_the_announced_version_is_waited_for, setup_push_both, teardown),
     cmocka_unit_test_setup_teardown(
         a_reported_reset_to_zero_is_not_announced_again, setup_push_both, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_get_showing_a_reported_reset_is_not_announced_again, setup_push_both, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_reported_reset_in_a_session_dropped_before_connected_is_adopted,
+        setup_push_both,
+        teardown),
+    cmocka_unit_test_setup_teardown(
+        a_handler_set_during_the_birth_gets_the_announced_desired_snapshot,
+        setup_push_both,
+        teardown),
     cmocka_unit_test_setup_teardown(
         an_identity_change_announces_no_versions, setup_push_both, teardown),
     cmocka_unit_test_setup_teardown(
