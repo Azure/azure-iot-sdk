@@ -49,7 +49,7 @@
 #define E2E_PAYLOAD_HEADROOM (8 * 1024)
 #define E2E_PAYLOAD_AT_LIMIT (512 * 1000 - E2E_PAYLOAD_HEADROOM)
 #define E2E_PAYLOAD_PAST_LIMIT (1024 * 1024 + 4 * 1024)
-/* Not the SDK default (application/json), so a dropped $.ct cannot pass. */
+/* Not a common content type, so a dropped or replaced $.ct cannot pass. */
 #define E2E_CONTENT_TYPE "application/vnd.e2e+json"
 
 typedef struct
@@ -434,7 +434,7 @@ static void telemetry_is_routed(void** state)
 
 /* $.ct and $.cid travel as native Content Type and Correlation Data, and the service reads them
  * as the AMQP content-type and correlation-id (not as application properties). The content type
- * is not the SDK default, so it can only come from $.ct. */
+ * is not a common one, so it can only come from $.ct. */
 static void content_type_and_correlation_id_are_native(void** state)
 {
   fixture* fx = (fixture*)*state;
