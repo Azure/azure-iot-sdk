@@ -24,7 +24,12 @@ $samples = [bool]$env:E2E_SAMPLES_SLOT
 $dotnet = $env:E2E_DOTNET -eq 'true'
 
 if (-not $csr -or $samples) {
-    foreach ($resource in @{ hubAccessToken = 'https://iothubs.azure.net'; eventHubsAccessToken = 'https://eventhubs.azure.net'; dpsAccessToken = 'https://azure-devices-provisioning.net' }.GetEnumerator()) {
+    $resources = @{
+        hubAccessToken = 'https://iothubs.azure.net'
+        eventHubsAccessToken = 'https://eventhubs.azure.net'
+        dpsAccessToken = 'https://azure-devices-provisioning.net'
+    }
+    foreach ($resource in $resources.GetEnumerator()) {
         $token = az account get-access-token --resource $resource.Value --query accessToken -o tsv --only-show-errors
         if ($LASTEXITCODE -ne 0 -or -not $token) { throw "Could not get an access token for $($resource.Value)." }
         Write-Host "##vso[task.setvariable variable=$($resource.Key);issecret=true]$token"

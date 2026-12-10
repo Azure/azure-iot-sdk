@@ -68,12 +68,14 @@ if ($env:E2E_SUITE -in $dotnetSuites) {
 if ($env:E2E_SUITE -in @('c-e2e', 'c-samples')) {
     # One enrollment per job (c-e2e: test device index 0..11; c-samples: samples slot 0..7), a
     # symmetric-key group for the SAS suite and samples, and file upload. Local authentication is
-    # disabled, so the tests authorize hub service calls with a Microsoft Entra token.
+    # disabled on the hub and the DPS, so the tests authorize hub and DPS service calls with Microsoft
+    # Entra tokens.
     $arguments.DpsX509IndividualEnrollments = if ($env:E2E_SUITE -eq 'c-e2e') { 12 } else { 8 }
     $arguments.DpsX509GroupEnrollmentDevices = 0
     $arguments.DpsSymmKeyGroupEnrollmentDevices = 1
     $arguments.EnableFileUpload = $true
     $arguments.DisableLocalAuth = $true
+    $arguments.DisableDpsLocalAuth = $true
 }
 if ($env:E2E_SUITE -in @('c-e2e-csr', 'c-samples-csr')) {
     # A certificate-management (ADR) environment: one bootstrap identity under the X.509 group per
@@ -85,6 +87,7 @@ if ($env:E2E_SUITE -in @('c-e2e-csr', 'c-samples-csr')) {
     $arguments.DpsX509GroupEnrollmentDevices = if ($env:E2E_SUITE -eq 'c-e2e-csr') { 2 } else { 4 }
     $arguments.DpsSymmKeyGroupEnrollmentDevices = 1
     $arguments.DisableLocalAuth = $true
+    $arguments.DisableDpsLocalAuth = $true
 }
 # The suites whose tests read device telemetry: one consumer group per job, since Event Hubs allows
 # 5 readers per partition per consumer group.

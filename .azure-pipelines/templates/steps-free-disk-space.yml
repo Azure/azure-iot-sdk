@@ -1,0 +1,14 @@
+# Copyright (c) Microsoft. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+# Frees space on / of a Microsoft-hosted Linux agent (77G, about 13G free) by removing preinstalled
+# toolsets no e2e job uses: the Android SDK, Haskell (GHCup) and the CodeQL tool cache (the
+# auto-injected CodeQL tasks download their own bundle). .NET, Python, Conda and Node stay for the
+# auto-injected Component Detection and CodeQL tasks. Logs `df -h /` before and after.
+
+steps:
+  - bash: |
+      df -h /
+      sudo rm -rf /usr/local/lib/android /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      df -h /
+    displayName: Free disk space
