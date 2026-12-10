@@ -561,6 +561,53 @@ function New-SuE2EJobRun {
     return $run
 }
 
+# Longest wait for a job's run to be accepted (New-SuE2EJobRunWhenUnblocked).
+$script:RunCreationBlockMaxMinutes = 120
+
+<#
+.SYNOPSIS
+    When -ErrorRecord is ADR's JobRunCreationTemporarilyBlocked, the time it
+    names ("retry run creation at or after ..."); otherwise $null.
+
+.DESCRIPTION
+    ADR refuses a run of a job modified, or created, within about the last
+    hour (measured: 60 to 80 minutes).
+#>
+function Get-SuE2EJobRunBlockedUntil([System.Management.Automation.ErrorRecord]$ErrorRecord) {
+    $details = if ($ErrorRecord.ErrorDetails) { $ErrorRecord.ErrorDetails.Message } else { $null }
+    $serviceError = try { ($details | ConvertFrom-Json -AsHashtable).error } catch { $null }
+    if (-not $serviceError -or $serviceError['code'] -ne 'JobRunCreationTemporarilyBlocked') { return $null }
+    $until = [DateTimeOffset]::MinValue
+    if ("$($serviceError['message'])" -match 'at or after (\S+?)\.?$' -and [DateTimeOffset]::TryParse($Matches[1], [ref]$until)) {
+        return $until.UtcDateTime
+    }
+    # No time given: try again in a minute.
+    return (Get-Date).ToUniversalTime().AddMinutes(1)
+}
+
+<#
+.SYNOPSIS
+    New-SuE2EJobRun, waiting out JobRunCreationTemporarilyBlocked (up to
+    $script:RunCreationBlockMaxMinutes in all). Returns the run name.
+#>
+function New-SuE2EJobRunWhenUnblocked {
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [Parameter(Mandatory)][string]$JobName
+    )
+    $deadline = (Get-Date).ToUniversalTime().AddMinutes($script:RunCreationBlockMaxMinutes)
+    while ($true) {
+        try { return New-SuE2EJobRun -Config $Config -JobName $JobName }
+        catch {
+            $until = Get-SuE2EJobRunBlockedUntil $_
+            if (-not $until -or $until -gt $deadline) { throw }
+            $seconds = [math]::Max(5, [math]::Ceiling(($until - (Get-Date).ToUniversalTime()).TotalSeconds) + 15)
+            Write-Host "Job $JobName`: run creation blocked until $($until.ToString('o')); waiting $seconds s"
+            Start-Sleep -Seconds $seconds
+        }
+    }
+}
+
 # StrictMode-safe read of a run's properties.<Name>, or $null.
 function Get-SuE2ERunProperty([object]$Run, [string]$Name) {
     if (-not $Run.PSObject.Properties['properties']) { return $null }
@@ -833,8 +880,15 @@ function New-SuE2ERegularOffer {
     & $save
     # The group's ARM resource ID: its URI without the endpoint.
     $group = "$(Get-SuE2EGroupsUri $config)/$name" -replace '^https?://[^/]+', ''
-    $offer.Run = New-SuE2EJob -Config $config -JobName $name -UpdateResourceId $update -JobType SoftwareUpdate `
-        -TargetResourceId $group
+    try {
+        $offer.Run = New-SuE2EJob -Config $config -JobName $name -UpdateResourceId $update -JobType SoftwareUpdate `
+            -TargetResourceId $group
+    }
+    catch {
+        if (-not (Get-SuE2EJobRunBlockedUntil $_)) { throw }
+        # A new job's run is refused for about an hour.
+        $offer.Run = New-SuE2EJobRunWhenUnblocked -Config $config -JobName $name
+    }
     & $save
     Wait-SuE2EJobRuns -Config $config -Runs @(@{ Job = $name; Run = $offer.Run }) -GraceSeconds 0
     Write-Host "$Scenario`: $update offered to $RegistrationId (job $name, run $($offer.Run))"
@@ -944,8 +998,22 @@ function New-SuE2EOffers {
     $names = Get-SuE2EOfferNames -RunId $RunId
     $manufacturer = $names.Manufacturer
     $runs = @()
+    # Scenarios whose job exists but whose run ADR refused for now: scheduled after every job.
+    $blocked = @()
     $graceUntil = [datetime]::MinValue
     $state = [ordered]@{ Manufacturer = $manufacturer; Offers = [ordered]@{} }
+
+    # A concurrent stager of the same job scheduled a run after our lookup (JobRunAlreadyActive):
+    # that run, waited for like ours. Rethrows any other error.
+    $runOfAnotherStager = {
+        param([System.Management.Automation.ErrorRecord]$ErrorRecord, [string]$Job)
+        if (-not $Reuse -or "$ErrorRecord" -notmatch 'JobRunAlreadyActive') { throw $ErrorRecord }
+        $other = Get-SuE2EJobRuns $config $Job |
+            Where-Object { (Get-SuE2ERunProperty $_ 'status') -notin 'Failed', 'Canceled', 'Completed' } |
+            Select-Object -First 1
+        if (-not $other) { throw $ErrorRecord }
+        $other.name
+    }
 
     # Saved before every remote call, so a run killed mid-step still leaves
     # Remove-SuE2EOffers everything it may have created.
@@ -1041,16 +1109,26 @@ function New-SuE2EOffers {
             }
         }
         catch {
-            # A concurrent stager of the same job scheduled a run after our lookup: wait for that run.
-            if (-not $Reuse -or "$_" -notmatch 'JobRunAlreadyActive') { throw }
-            $other = Get-SuE2EJobRuns $config $n.Job |
-                Where-Object { (Get-SuE2ERunProperty $_ 'status') -notin 'Failed', 'Canceled', 'Completed' } |
-                Select-Object -First 1
-            if (-not $other) { throw }
-            $offer.Run = $other.name
-            Write-Host "$scenario`: job $($n.Job) run $($offer.Run) scheduled by another run"
-            $runs += @{ Job = $n.Job; Run = $offer.Run }
+            if (Get-SuE2EJobRunBlockedUntil $_) {
+                Write-Host "$scenario`: job $($n.Job) has no run yet: ADR refuses one for now"
+                $blocked += $scenario
+            }
+            else {
+                $offer.Run = & $runOfAnotherStager $_ $n.Job
+                Write-Host "$scenario`: job $($n.Job) run $($offer.Run) scheduled by another run"
+                $runs += @{ Job = $n.Job; Run = $offer.Run }
+            }
         }
+        & $save
+    }
+    foreach ($scenario in $blocked) {
+        $offer = $state.Offers[$scenario]
+        try { $offer.Run = New-SuE2EJobRunWhenUnblocked -Config $config -JobName $offer.Job }
+        catch {
+            $offer.Run = & $runOfAnotherStager $_ $offer.Job
+            Write-Host "$scenario`: job $($offer.Job) run $($offer.Run) scheduled by another run"
+        }
+        $runs += @{ Job = $offer.Job; Run = $offer.Run }
         & $save
     }
     if ($runs.Count) { Wait-SuE2EJobRuns -Config $config -Runs $runs -GraceSeconds $GraceSeconds }
