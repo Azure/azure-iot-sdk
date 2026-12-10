@@ -18,8 +18,9 @@
 $ErrorActionPreference = 'Stop'
 
 $csr = $env:E2E_SAMPLES_CSR -eq 'true'
-$required = @('IOTHUB_SERVICE_ACCESS_TOKEN', 'IOTHUB_EVENTHUB_ACCESS_TOKEN', 'E2E_CONFIG_DIRECTORY', 'E2E_PRESET',
-              'E2E_SAMPLES_ADAPTER', 'E2E_SAMPLES_SLOT', 'E2E_RESULTS_DIRECTORY', 'E2E_LOGS_DIRECTORY')
+$required = @('IOTHUB_SERVICE_ACCESS_TOKEN', 'IOTHUB_EVENTHUB_ACCESS_TOKEN', 'IOT_DPS_SERVICE_ACCESS_TOKEN',
+              'E2E_CONFIG_DIRECTORY', 'E2E_PRESET', 'E2E_SAMPLES_ADAPTER', 'E2E_SAMPLES_SLOT', 'E2E_RESULTS_DIRECTORY',
+              'E2E_LOGS_DIRECTORY')
 if (-not $csr) { $required += @('E2E_SAMPLES_SHARD', 'E2E_PROXY_VENV') }
 foreach ($name in $required) {
     if (-not (Get-Item "env:$name" -ErrorAction SilentlyContinue).Value) { throw "$name is not set." }
