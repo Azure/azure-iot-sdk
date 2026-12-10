@@ -299,7 +299,8 @@ Hub-compatible endpoint accepts only shared access keys, so device messages are 
 Hub (`telemetry`, 4 partitions, consumer groups `e2e-0`..`e2e-11`) in a namespace with local
 authentication disabled; the hub sends with its system-assigned identity (**Azure Event Hubs Data
 Sender**). Devices keep their X.509 and SAS credentials. A provisioned DPS has local authentication
-disabled too; the shared one keeps its connection string.
+disabled too; the shared one is called with the token once `E2E-SHARED-DPS-SERVICE-HOSTNAME`
+is set, and with its connection string otherwise.
 
 **Provisioned environment (scheduled and manual runs).** `setup` creates the hub with
 `disableLocalAuth=true` (`iot-sdks-e2e-fx` `-DisableLocalAuth`) and the DPS likewise
@@ -328,10 +329,11 @@ symmetric-key enrollment group. Its secrets:
 | `E2E-SHARED-EVENTHUB-PARTITION-COUNT` | that Event Hub's partition count |
 | `E2E-SHARED-ID-SCOPE` | DPS ID scope |
 | `E2E-SHARED-SAS-GROUP-KEY` | primary key of the DPS symmetric-key enrollment group |
-| `E2E-SHARED-DPS-CS` | DPS policy with EnrollmentWrite and RegistrationStatusWrite, for the TPM suite |
+| `E2E-SHARED-DPS-SERVICE-HOSTNAME` | optional: DPS service host name (`<name>.azure-devices-provisioning.net`); with it, the TPM suite calls DPS with its token |
+| `E2E-SHARED-DPS-CS` | DPS policy with EnrollmentWrite and RegistrationStatusWrite, for the .NET suite and, without `E2E-SHARED-DPS-SERVICE-HOSTNAME`, the TPM suite; optional with it |
 
 The principal needs **Key Vault Secrets User** on the vault, **IoT Hub Data Contributor** on the
-hub and **Azure Event Hubs Data Receiver** on the Event Hub, which needs consumer groups
+hub, **Device Provisioning Service Data Contributor** on the DPS and **Azure Event Hubs Data Receiver** on the Event Hub, which needs consumer groups
 `e2e-0`..`e2e-11` and, for the samples, `samples-0`..`samples-7`. Jobs pick consumer groups from the build ID and device index, so a run uses
 each at most twice. The hub routes device messages to that Event Hub and to the built-in
 endpoint, and needs file upload with notifications. The TPM suite deletes its enrollment and
