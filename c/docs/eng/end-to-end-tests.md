@@ -757,8 +757,9 @@ handler is POSIX only: on Windows the offer suite skips the `MICROSOFT_DELTA` sc
 check skips its result (`Test-SuE2EOffers -Skip`). The tests run in an Azure CLI task, for the offer
 suite's regular-route steps, with `AZ_IOT_E2E_SU_OFFERS_STATE` the staged offers' state.
 `Test-SuE2EOffers` checks the onboarding-route offers only. The long Azure CLI tasks renew their
-sign-in (`keepAzSessionActive`). Staging also deletes regular-route groups and jobs (`su-e2e-r-*`)
-created over 8 h ago, which a test killed before its cleanup leaves behind
+sign-in (`keepAzSessionActive`). Staging also deletes regular-route offers (`su-e2e-r-*`: the job, then
+the group) whose job and group were both created over 8 h ago, which a test killed before its cleanup
+leaves behind; a failure there is a warning, not a staging failure
 (`Remove-SuE2EStaleRegularOffers`): each holds an `Active` run, and a namespace allows 50.
 Nothing else is deleted per run but the regular-route groups and jobs; offer sets staged by older fixture code are left in place. Inputs: the
 Key Vault secrets `E2E-MQTTV5-SHARED-SUBSCRIPTION-ID`, `-RESOURCE-GROUP`, `-LOCATION`,

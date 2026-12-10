@@ -665,6 +665,10 @@ function Get-SuE2EDeviceResult {
     return $null
 }
 
+# ADR limits: a resource name, and a group's query filter.
+$script:MaxAdrNameLength = 63
+$script:MaxGroupFilterLength = 255
+
 <#
 .SYNOPSIS
     Creates a RegistryDevice group whose only member is the registered device
@@ -673,7 +677,9 @@ function Get-SuE2EDeviceResult {
 
 .DESCRIPTION
     The filter selects the device by name or external device ID, both its
-    registration ID. Membership is computed when the group is created (manual
+    registration ID; by external device ID only when the ID is longer than an
+    ADR name can be (63), which keeps the filter within ADR's 255 characters.
+    Membership is computed when the group is created (manual
     refreshes are at least an hour apart), so a group created before the
     device's ADR record exists stays empty: it is deleted and created again
     until the device is a member, for at most -Minutes.
@@ -682,16 +688,20 @@ function New-SuE2EDeviceGroup {
     param(
         [Parameter(Mandatory)][hashtable]$Config,
         [Parameter(Mandatory)][string]$GroupName,
-        [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9._:-]+$')][string]$RegistrationId,
+        [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9._:-]{1,128}$')][string]$RegistrationId,
         [int]$Minutes = 10
     )
     $uri = "$(Get-SuE2EGroupsUri $Config)/$GroupName"
+    # At most 40 + 2 x 63 or 27 + 128 characters.
+    $filter = "WHERE externalDeviceId = '$RegistrationId'"
+    if ($RegistrationId.Length -le $script:MaxAdrNameLength) { $filter = "WHERE name = '$RegistrationId' OR externalDeviceId = '$RegistrationId'" }
+    if ($filter.Length -gt $script:MaxGroupFilterLength) { throw "The group filter for $RegistrationId is over $script:MaxGroupFilterLength characters" }
     $body = @{
         location   = $Config.LOCATION
         properties = [ordered]@{
             description = 'Software updates e2e regular-route offer.'
             groupType   = 'RegistryDevice'
-            queryFilter = "WHERE name = '$RegistrationId' OR externalDeviceId = '$RegistrationId'"
+            queryFilter = $filter
         }
     }
     $deadline = (Get-Date).AddMinutes($Minutes)
@@ -727,45 +737,68 @@ $script:RegularOfferStaleHours = 8
 
 <#
 .SYNOPSIS
-    Deletes the regular-route offers (jobs, then groups) created over
-    $script:RegularOfferStaleHours ago: a test killed before its cleanup
-    leaves its offer, and an Active run counts toward the namespace's limit.
-    Best effort, as Remove-SuE2EOffers.
+    Deletes the regular-route offers (each one's job, then its group) left
+    behind: a test killed before its cleanup leaves its offer, and an Active
+    run counts toward the namespace's limit.
+
+.DESCRIPTION
+    An offer is deleted only when each of its job and group that exists has a
+    known creation time over $script:RegularOfferStaleHours ago, so an offer of
+    unknown age, or whose job was created later, is kept. A failure is a
+    warning: staging goes on, and the next staging tries again.
 #>
 function Remove-SuE2EStaleRegularOffers {
     param([Parameter(Mandatory)][hashtable]$Config)
     $before = (Get-Date).ToUniversalTime().AddHours(-$script:RegularOfferStaleHours)
-    $stale = @{}
-    foreach ($kind in 'Job', 'Group') {
-        $uri = "$($kind -eq 'Job' ? (Get-SuE2EJobsUri $Config) : (Get-SuE2EGroupsUri $Config))?api-version=$script:ApiVersion"
-        while ($uri) {
-            $page = (Invoke-SuE2ERest -Method Get -Uri $uri -Resource $script:ArmScope).Body
-            foreach ($item in @($page.value)) {
-                if (-not $item.name.StartsWith($script:RegularOfferPrefix)) { continue }
-                $created = if ($item.PSObject.Properties['systemData'] -and $item.systemData.PSObject.Properties['createdAt']) {
-                    ([datetime]$item.systemData.createdAt).ToUniversalTime()
-                } else { [datetime]::MinValue }
-                if ($created -lt $before) {
-                    if (-not $stale.ContainsKey($item.name)) { $stale[$item.name] = @{} }
-                    $stale[$item.name][$kind] = $item.name
+    try {
+        # Offer name -> its Job and Group creation times; $null when unknown.
+        $offers = @{}
+        foreach ($kind in 'Job', 'Group') {
+            $uri = "$($kind -eq 'Job' ? (Get-SuE2EJobsUri $Config) : (Get-SuE2EGroupsUri $Config))?api-version=$script:ApiVersion"
+            while ($uri) {
+                $page = (Invoke-SuE2ERest -Method Get -Uri $uri -Resource $script:ArmScope).Body
+                foreach ($item in @($page.value)) {
+                    if (-not $item.name.StartsWith($script:RegularOfferPrefix)) { continue }
+                    $created = $null
+                    if ($item.PSObject.Properties['systemData'] -and $item.systemData.PSObject.Properties['createdAt'] -and $item.systemData.createdAt) {
+                        $created = ([datetime]$item.systemData.createdAt).ToUniversalTime()
+                    }
+                    if (-not $offers.ContainsKey($item.name)) { $offers[$item.name] = @{} }
+                    $offers[$item.name][$kind] = $created
                 }
+                $uri = if ($page.PSObject.Properties['nextLink'] -and $page.nextLink) { $page.nextLink } else { $null }
             }
-            $uri = if ($page.PSObject.Properties['nextLink'] -and $page.nextLink) { $page.nextLink } else { $null }
         }
+        $stale = @($offers.Keys | Where-Object {
+                $isStale = $true
+                foreach ($created in $offers[$_].Values) { $isStale = $isStale -and $null -ne $created -and $created -lt $before }
+                $isStale
+            } | Sort-Object)
+        if (-not $stale) { return }
+        Write-Warning "Deleting $($stale.Count) regular-route offer(s) left behind: $($stale -join ', ')"
+        # Remove-SuE2EOfferItems deletes each offer's job before its group.
+        Remove-SuE2EOfferItems -Config $Config -Offers @($stale | ForEach-Object {
+                $o = @{}
+                foreach ($kind in $offers[$_].Keys) { $o[$kind] = $_ }
+                $o
+            })
     }
-    if (-not $stale.Count) { return }
-    Write-Warning "Deleting $($stale.Count) regular-route offer(s) left behind: $($stale.Keys -join ', ')"
-    Remove-SuE2EOfferItems -Config $Config -Offers @($stale.Values)
+    catch {
+        Write-Warning "Regular-route offers left behind were not all deleted: $_"
+    }
 }
 
 # Name of the group and job of -RegistrationId's regular-route offer: a valid ADR name of 3-63
-# characters, unique to the device.
+# characters, unique to the device. The readable part is the registration ID with the characters
+# ADR names refuse replaced, so it can be shared by two IDs; the hash of the ID tells them apart.
 function Get-SuE2ERegularOfferName([string]$RegistrationId) {
-    $name = $script:RegularOfferPrefix + ($RegistrationId.ToLowerInvariant() -replace '[^a-z0-9-]', '-')
-    if ($name.Length -le 63) { return $name }
     $hash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData(
             [Text.Encoding]::UTF8.GetBytes($RegistrationId))).Substring(0, 12).ToLowerInvariant()
-    return "$($name.Substring(0, 50))-$hash"
+    $readable = $RegistrationId.ToLowerInvariant() -replace '[^a-z0-9-]', '-'
+    # Prefix, readable part, '-', hash: at most 63.
+    $room = 63 - $script:RegularOfferPrefix.Length - 1 - $hash.Length
+    if ($readable.Length -gt $room) { $readable = $readable.Substring(0, $room) }
+    return "$script:RegularOfferPrefix$readable-$hash"
 }
 
 <#
