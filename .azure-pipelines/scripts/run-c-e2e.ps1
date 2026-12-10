@@ -16,7 +16,8 @@ $ErrorActionPreference = 'Stop'
 $csr = $env:E2E_GROUP -eq 'csr'
 $required = @('E2E_PRESET', 'E2E_GROUP', 'E2E_DEVICE_INDEX_OS', 'E2E_DEVICE_INDEX_GROUP', 'E2E_TESTS', 'E2E_RUN_ID',
               'E2E_RESULTS_DIRECTORY')
-if (-not $csr) { $required += @('IOTHUB_SERVICE_ACCESS_TOKEN', 'IOTHUB_EVENTHUB_ACCESS_TOKEN', 'E2E_TESTS_EXCLUDE') }
+if (-not $csr) { $required += @('IOTHUB_SERVICE_ACCESS_TOKEN', 'IOTHUB_EVENTHUB_ACCESS_TOKEN', 'IOT_DPS_SERVICE_ACCESS_TOKEN',
+                               'E2E_TESTS_EXCLUDE') }
 foreach ($name in $required) {
     if (-not (Get-Item "env:$name" -ErrorAction SilentlyContinue).Value) { throw "$name is not set." }
 }
