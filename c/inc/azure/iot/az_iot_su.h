@@ -727,7 +727,10 @@ extern "C"
    */
   typedef struct az_iot_su_custom_property
   {
-    /** Nonempty, at most 32 characters; unique, ignoring case, across the emitted properties. */
+    /**
+     * Nonempty, at most 32 characters; unique across the emitted properties. The SDK compares
+     * names ignoring ASCII case only: names differing only in non-ASCII case are not detected.
+     */
     const char* name;
     const char* value; /**< May be empty, not NULL; at most 64 characters. */
   } az_iot_su_custom_property;
