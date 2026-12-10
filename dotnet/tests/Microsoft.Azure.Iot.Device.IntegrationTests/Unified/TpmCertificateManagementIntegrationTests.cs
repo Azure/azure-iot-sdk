@@ -7,12 +7,8 @@ using Microsoft.Azure.Iot.Device.Models;
 using Microsoft.Azure.Iot.Device.Models.Telemetry;
 using Microsoft.Azure.Iot.Device.Unified.Connection;
 using Microsoft.Azure.Iot.Device.Unified.Telemetry;
-using System.Globalization;
-using System.Net;
-using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Text;
 using System.Text.Json.Nodes;
 using TpmAuthenticationSample;
 using Xunit;
@@ -32,9 +28,6 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
     [Trait("Category", "CertificateManagement")]
     public class TpmCertificateManagementIntegrationTests
     {
-        // The DPS service API version that can link an enrollment to an ADR certificate policy.
-        private const string EnrollmentApiVersion = "2026-11-01";
-
         private readonly TpmSimulatorFixture _simulator;
 
         public TpmCertificateManagementIntegrationTests(TpmSimulatorFixture simulator)
@@ -119,29 +112,8 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
                 ["certificatePolicyName"] = certificatePolicyName,
             };
 
-            Dictionary<string, string> connectionString = Setup.DpsConnectionString
-                .Split(';', StringSplitOptions.RemoveEmptyEntries)
-                .Select(part => part.Split('=', 2))
-                .ToDictionary(part => part[0], part => part[1], StringComparer.OrdinalIgnoreCase);
-            string hostName = connectionString["HostName"];
-
-            using HttpClient httpClient = new();
-            using HttpRequestMessage request = new(HttpMethod.Put, $"https://{hostName}/enrollments/{Uri.EscapeDataString(registrationId)}?api-version={EnrollmentApiVersion}")
-            {
-                Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
-            };
-            request.Headers.TryAddWithoutValidation(
-                "Authorization",
-                BuildServiceSasToken(hostName, connectionString["SharedAccessKeyName"], connectionString["SharedAccessKey"]));
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-
-            using HttpResponseMessage response = await httpClient.SendAsync(request, cancellationToken);
-            if (!response.IsSuccessStatusCode)
-            {
-                string error = await response.Content.ReadAsStringAsync(cancellationToken);
-                throw new InvalidOperationException($"Creating the TPM enrollment failed with {(int)response.StatusCode}: {error}");
-            }
-
+            // IndividualEnrollment has no certificate policy properties, so the enrollment is sent as JSON.
+            await Setup.CreateDpsEnrollmentClient().CreateOrUpdateIndividualEnrollmentAsync(registrationId, body.ToJsonString(), cancellationToken);
             return new IndividualEnrollment(registrationId, new TpmAttestation(endorsementKey));
         }
 
@@ -154,15 +126,6 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             }
 
             return value;
-        }
-
-        private static string BuildServiceSasToken(string hostName, string keyName, string key)
-        {
-            string expiresOn = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
-            string audience = WebUtility.UrlEncode(hostName);
-            using HMACSHA256 hmac = new(Convert.FromBase64String(key));
-            string signature = Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes($"{audience}\n{expiresOn}")));
-            return $"SharedAccessSignature sr={audience}&sig={WebUtility.UrlEncode(signature)}&se={expiresOn}&skn={WebUtility.UrlEncode(keyName)}";
         }
     }
 }
