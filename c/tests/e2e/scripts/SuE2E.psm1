@@ -122,8 +122,9 @@ $script:TransientStatusCodes = 408, 429, 500, 502, 503, 504
 $script:TransientErrorCodes = 'BadGateway', 'BadGatewayConnection', 'GatewayTimeout', 'InternalServerError',
 'RequestTimeout', 'ServerBusy', 'ServerTimeout', 'ServiceUnavailable', 'TooManyRequests'
 # Error code of a run created too soon after its job was modified, retried at the time its message
-# names ("Retry run creation at or after <time>").
+# names ("Retry run creation at or after <time>"), however far, up to $script:RetryAtMaxSeconds.
 $script:RetryAtErrorCode = 'JobRunCreationTemporarilyBlocked'
+$script:RetryAtMaxSeconds = 900
 
 <#
 .SYNOPSIS
@@ -132,7 +133,7 @@ $script:RetryAtErrorCode = 'JobRunCreationTemporarilyBlocked'
 
 .DESCRIPTION
     Transient: $script:RetryAtErrorCode (waits until the time its message
-    names), no response (the connection failed, was reset while the
+    names, up to $script:RetryAtMaxSeconds, not capped at -MaxDelaySeconds), no response (the connection failed, was reset while the
     response was read, or timed out), a status in
     $script:TransientStatusCodes, or another 5xx whose error.code is in
     $script:TransientErrorCodes. Other 4xx are not. The wait is Retry-After
@@ -154,7 +155,8 @@ function Get-SuE2ETransientRetryDelay {
         if ("$($serviceError.message)" -match 'at or after (\S+?)\.?$') {
             $delay = ([DateTimeOffset]::Parse($Matches[1]) - [DateTimeOffset]::UtcNow).TotalSeconds + 1
         }
-        return [int][math]::Ceiling([math]::Min([math]::Max($delay, 1), $MaxDelaySeconds))
+        # Not capped at -MaxDelaySeconds: no attempt before that time can succeed.
+        return [int][math]::Ceiling([math]::Min([math]::Max($delay, 1), $script:RetryAtMaxSeconds))
     }
     if (-not $r) {
         # A connection failure, a connection reset while reading the body (IOException), or a

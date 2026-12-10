@@ -723,7 +723,8 @@ Each REST request is retried on a transient failure (no response; HTTP 408, 429,
 504; another 5xx with a transient error code such as `BadGatewayConnection`), up to 5 attempts,
 after `Retry-After` or 2, 4, 8, 16 s (at most 60 s), with a warning per retry; a `401` with
 `invalid_token` is retried once with a new token, a job run created too soon after its job
-(`JobRunCreationTemporarilyBlocked`) is retried at the time the service names, and other `4xx` are
+(`JobRunCreationTemporarilyBlocked`) is retried at the time the service names (at most 15 min
+ahead), and other `4xx` are
 not retried.
 
 CI (Azure Pipelines [`ci-c-e2e-adu.yml`](../../../.azure-pipelines/ci-c-e2e-adu.yml), each step in
