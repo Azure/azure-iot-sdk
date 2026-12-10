@@ -226,6 +226,6 @@ SIGINT, SIGTERM and (Windows) CTRL_BREAK as a stop request for a loop that check
 software updates samples, which otherwise run until interrupted, call it once an update's final
 report is settled.
 
-CI runs the connecting samples against a real hub this way, and the software updates samples
-against Device Update: see
+CI runs the connecting samples against real mqttv3 and mqttv5 hubs this way, and the software
+updates samples against Device Update: see
 [Samples in the end-to-end tests](../docs/eng/end-to-end-tests.md#samples).
