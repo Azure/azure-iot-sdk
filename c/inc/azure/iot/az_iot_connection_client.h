@@ -1618,6 +1618,9 @@ extern "C"
     /** Before a SAS renewal or a pause for a provisioning session ends the hub session: set
      *  *unsettled if a delivery awaits its PUBACK or response. */
     AZ_IOT_CONNECTION_FEATURE_EVENT_UNSETTLED_QUERY = 64,
+    /** Before each mqttv5 birth: set *twin_versions to the twin versions the
+     *  application holds, which the birth announces. */
+    AZ_IOT_CONNECTION_FEATURE_EVENT_TWIN_VERSIONS_QUERY = 128,
   } az_iot_connection_feature_event_kind;
   /** @brief Why an MQTT session ended. */
   typedef enum az_iot_connection_session_end_reason
@@ -1626,6 +1629,12 @@ extern "C"
     /** @brief close(), a reconnect to renew a SAS token, or a pause for a provisioning session. */
     AZ_IOT_CONNECTION_SESSION_END_PLANNED = 1,
   } az_iot_connection_session_end_reason;
+  /** @brief Desired and reported twin versions; 0 for none. */
+  typedef struct az_iot_connection_twin_versions
+  {
+    uint64_t desired_version;
+    uint64_t reported_version;
+  } az_iot_connection_twin_versions;
   /** @brief One event for a feature observer; valid only during the call. */
   typedef struct az_iot_connection_feature_event
   {
@@ -1637,6 +1646,8 @@ extern "C"
     uint64_t* remaining_ms;
     /** UNSETTLED_QUERY only (NULL otherwise): set it true, never false. */
     bool* unsettled;
+    /** TWIN_VERSIONS_QUERY only (NULL otherwise): set it to the versions held, 0 for none. */
+    az_iot_connection_twin_versions* twin_versions;
   } az_iot_connection_feature_event;
   typedef void (*az_iot_connection_feature_observer_callback)(
       const az_iot_connection_feature_event* event,
@@ -2097,13 +2108,7 @@ extern "C"
       /* The birth-ack for `nonce` was accepted; kept past the session so its versions can still
        * be adopted. */
       bool birth_ack_accepted;
-      /* Twin versions the application holds (set by the mqttv5 twin client; 0 for none),
-       * announced by the next birth. */
-      uint64_t held_desired_version;
-      uint64_t held_reported_version;
-      /* Twin versions the last birth announced. */
-      uint64_t announced_desired_version;
-      uint64_t announced_reported_version;
+      az_iot_connection_twin_versions announced_twin_versions; /* what the last birth announced */
     } presence;
     /* Start of the current do_work() pass. Its waits end by the connection's and feature
      * clients' deadlines, so input it dispatches is late only if a deadline had passed by then. */

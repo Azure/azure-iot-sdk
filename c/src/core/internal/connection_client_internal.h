@@ -129,21 +129,6 @@ extern "C"
       uint64_t* out_reported_version);
 
   /**
-   * @brief Set the twin versions the application holds, which each later mqttv5 birth announces.
-   *
-   * The service pushes a requested section only when its version differs from the announced one.
-   * Kept for the process lifetime; the mqttv5 twin client updates it as it delivers.
-   *
-   * @param[in,out] client The client; NULL is ignored.
-   * @param[in] desired_version Desired version last delivered to the application; 0 for none.
-   * @param[in] reported_version Reported version last delivered to the application; 0 for none.
-   */
-  void az_iot_connection_client__set_held_twin_versions(
-      az_iot_connection_client* client,
-      uint64_t desired_version,
-      uint64_t reported_version);
-
-  /**
    * @brief Twin versions the most recent mqttv5 birth announced; 0 before the first birth.
    *
    * @param[in] client The client.

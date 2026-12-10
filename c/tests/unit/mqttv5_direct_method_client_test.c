@@ -3085,6 +3085,7 @@ static void announce_identity_change(az_iot_connection_client* conn)
                                                   NULL,
                                                   AZ_IOT_CONNECTION_SESSION_END_LOST,
                                                   NULL,
+                                                  NULL,
                                                   NULL };
   for (size_t i = 0; i < conn->opts.limits.max_feature_observers; ++i)
   {

@@ -282,7 +282,7 @@ static void notify_feature_observers_of(
     az_iot_connection_feature_event_kind kind)
 {
   az_iot_connection_feature_event const event
-      = { kind, NULL, AZ_IOT_CONNECTION_SESSION_END_LOST, NULL, NULL };
+      = { kind, NULL, AZ_IOT_CONNECTION_SESSION_END_LOST, NULL, NULL, NULL };
   notify_feature_observers(c, &event);
 }
 
@@ -292,9 +292,12 @@ static void dispatch_state_event(
 {
   bool was_dispatching = c->dispatching_state;
   c->dispatching_state = true;
-  az_iot_connection_feature_event const feature_event = {
-    AZ_IOT_CONNECTION_FEATURE_EVENT_STATE, event, AZ_IOT_CONNECTION_SESSION_END_LOST, NULL, NULL
-  };
+  az_iot_connection_feature_event const feature_event = { AZ_IOT_CONNECTION_FEATURE_EVENT_STATE,
+                                                          event,
+                                                          AZ_IOT_CONNECTION_SESSION_END_LOST,
+                                                          NULL,
+                                                          NULL,
+                                                          NULL };
   notify_feature_observers(c, &feature_event);
   for (size_t i = 0; i < c->opts.limits.max_application_state_observers; ++i)
   {
@@ -1229,7 +1232,7 @@ static void end_session(az_iot_connection_client* c, az_iot_connection_session_e
    * torn-down session and gets a clean NOT_CONNECTED rather than publishing
    * into a half-freed adapter. */
   az_iot_connection_feature_event const event
-      = { AZ_IOT_CONNECTION_FEATURE_EVENT_SESSION_END, NULL, reason, NULL, NULL };
+      = { AZ_IOT_CONNECTION_FEATURE_EVENT_SESSION_END, NULL, reason, NULL, NULL, NULL };
   notify_feature_observers(c, &event);
 }
 
@@ -4941,20 +4944,20 @@ static bool presence_encode_birth(
   return (!c->presence.session_present
           || az_iot_proto3_write_varint_field(
               out, cap, out_len, PRESENCE_BIRTH_FIELD_SESSION_PRESENT, 1u))
-      && (c->presence.announced_reported_version == 0u
+      && (c->presence.announced_twin_versions.reported_version == 0u
           || az_iot_proto3_write_varint_field(
               out,
               cap,
               out_len,
               PRESENCE_BIRTH_FIELD_REPORTED_VERSION,
-              c->presence.announced_reported_version))
-      && (c->presence.announced_desired_version == 0u
+              c->presence.announced_twin_versions.reported_version))
+      && (c->presence.announced_twin_versions.desired_version == 0u
           || az_iot_proto3_write_varint_field(
               out,
               cap,
               out_len,
               PRESENCE_BIRTH_FIELD_DESIRED_VERSION,
-              c->presence.announced_desired_version))
+              c->presence.announced_twin_versions.desired_version))
       && (!c->opts.twin_push.push_desired
           || az_iot_proto3_write_varint_field(
               out, cap, out_len, PRESENCE_BIRTH_FIELD_PUSH_DESIRED, 1u))
@@ -5343,8 +5346,15 @@ static az_iot_result presence_publish_birth(az_iot_connection_client* c)
   /* Session Present, two 10-byte varint versions and two push bits, each with a 1-byte key. */
   uint8_t body[32];
   size_t body_len = 0;
-  c->presence.announced_desired_version = c->presence.held_desired_version;
-  c->presence.announced_reported_version = c->presence.held_reported_version;
+  memset(&c->presence.announced_twin_versions, 0, sizeof(c->presence.announced_twin_versions));
+  az_iot_connection_feature_event const query
+      = { AZ_IOT_CONNECTION_FEATURE_EVENT_TWIN_VERSIONS_QUERY,
+          NULL,
+          AZ_IOT_CONNECTION_SESSION_END_LOST,
+          NULL,
+          NULL,
+          &c->presence.announced_twin_versions };
+  notify_feature_observers(c, &query);
   if (!presence_encode_birth(c, body, sizeof(body), &body_len))
   {
     stage_local_error(
@@ -6184,7 +6194,8 @@ static bool hub_session_has_unsettled_deliveries(az_iot_connection_client* c)
                                                   NULL,
                                                   AZ_IOT_CONNECTION_SESSION_END_PLANNED,
                                                   NULL,
-                                                  &unsettled };
+                                                  &unsettled,
+                                                  NULL };
   notify_feature_observers(c, &query);
   return unsettled;
 }
@@ -6891,6 +6902,7 @@ static uint32_t limit_wait_to_connection_deadlines(az_iot_connection_client* c, 
           NULL,
           AZ_IOT_CONNECTION_SESSION_END_LOST,
           &remaining,
+          NULL,
           NULL };
   notify_feature_observers(c, &deadline_query);
   return (uint64_t)timeout_ms > remaining ? (uint32_t)remaining : timeout_ms;
@@ -9109,18 +9121,6 @@ az_iot_result az_iot_connection_client__presence_twin_versions(
   return AZ_IOT_OK;
 }
 
-void az_iot_connection_client__set_held_twin_versions(
-    az_iot_connection_client* client,
-    uint64_t desired_version,
-    uint64_t reported_version)
-{
-  if (client)
-  {
-    client->presence.held_desired_version = desired_version;
-    client->presence.held_reported_version = reported_version;
-  }
-}
-
 az_iot_result az_iot_connection_client__announced_twin_versions(
     const az_iot_connection_client* client,
     uint64_t* out_desired_version,
@@ -9131,8 +9131,8 @@ az_iot_result az_iot_connection_client__announced_twin_versions(
     return AZ_IOT_ERR_INVALID_ARG;
   }
 
-  *out_desired_version = client->presence.announced_desired_version;
-  *out_reported_version = client->presence.announced_reported_version;
+  *out_desired_version = client->presence.announced_twin_versions.desired_version;
+  *out_reported_version = client->presence.announced_twin_versions.reported_version;
   return AZ_IOT_OK;
 }
 
