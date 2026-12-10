@@ -110,7 +110,10 @@ upload. The .NET test configuration names the hub by host name
 (`IOTHUB_HOSTNAME`), with no connection string; the tests run in an `AzureCLI@2`
 step on the service connection, and its sign-in issues and renews the
 Microsoft Entra tokens of their hub service calls (Azure.Identity
-`AzureCliCredential`). No .NET test reads device telemetry. On pull requests, `ci-dotnet` and
+`AzureCliCredential`). Their DPS is created with `-DisableDpsLocalAuth`: its configuration has its
+service host name (`IOT_DPS_SERVICE_HOSTNAME`) instead of a connection string, and the tests
+manage enrollments with the same credential, at DPS service API version 2026-11-01.
+No .NET test reads device telemetry. On pull requests, `ci-dotnet` and
 `ci-dotnet-e2e-csr` skip provisioning and take the shared environment's hub, DPS ID scope and DPS
 connection string (`ci-dotnet-e2e-csr`: and a bootstrap identity of its CSR groups) from
 `scripts/get-c-e2e-access.ps1`, like a `ci-c-e2e` job; `ci-dotnet` skips the tests in category
