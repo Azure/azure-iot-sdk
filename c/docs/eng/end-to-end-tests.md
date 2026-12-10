@@ -680,7 +680,11 @@ for the device's result on that job, matched by its ADR resource ID; `-Action Re
 group. A group or job per device means a regular-route offer reaches no other device or run. Checks
 may be refused or answered empty for a few minutes after the run turns `Active`, so the device asks
 every 15 s until offered. A job offers nothing until it has a run, so
-each gets one run that starts at once; staging waits until every run is `Active`, then 5 more
+each gets one run that starts at once. ADR refuses a run of a job created or modified within about
+the last hour (`JobRunCreationTemporarilyBlocked`, measured 60 to 80 minutes, with the time to retry
+at), so `New-SuE2EOffers` creates every missing job first, then the runs, waiting until that time
+(`New-SuE2EJobRunWhenUnblocked`, at most 120 minutes in all): staging a new set takes about 90
+minutes, once. Staging waits until every run is `Active`, then 5 more
 minutes (devices got `401000` for about 3 minutes after a run turned `Active`). An onboarding offer
 reaches a device once: a device that reported it is not offered it again, so every execution of the
 offer suite (one per MQTT adapter) needs its own new device.

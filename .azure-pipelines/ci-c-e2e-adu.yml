@@ -60,8 +60,8 @@ jobs:
             - templates/steps-c-toolchain.yml
             - scripts/run-c-e2e-adu.ps1
 
-  # Seconds when the offers are staged. Otherwise typically about 11 min; at most 11 x (10 min
-  # import + 5 min job) + 10 min to Active + 5 min grace, + 15 min to delete older offer sets.
+  # Seconds when the offers are staged. Otherwise typically about 90 min: the imports and jobs, then
+  # ADR refuses a new job's run for 60 to 80 min, waited out once for all jobs (at most 120 min).
   - job: offers
     displayName: Software updates offers
     dependsOn: changes
