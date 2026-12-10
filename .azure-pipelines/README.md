@@ -24,7 +24,7 @@ each entry point below. All pipelines also support **Run pipeline**.
 | `longhaul-dotnet.yml` | Manual longhaul with duration, OS, success-rate and memory-growth parameters: the MQTTv3 scenario (stage `mqttv3`) and the MQTTv5 scenarios (stage `mqttv5`, one job each), in parallel, each stage on hubs it provisions per run with local authentication disabled |
 | `ci-c-e2e.yml` | C end-to-end tests (Linux on OpenSSL 3.0 and 4.1.0, Windows on 4.1.0, four groups each; the certificate-management (CSR) suites on Linux and Windows; the connecting samples and the CSR samples on Linux and Windows; the ESP32 sample in QEMU; merged Linux coverage and, outside pull requests, the coverage combined with the unit tests') against IoT Hubs with local authentication disabled: on pull requests the shared environments, daily at 11:00 UTC on `main` and 14:00 UTC on `releases/public-preview` its own |
 | `ci-c-e2e-adu.yml` | C software updates e2e tests (Linux and Windows, each adapter) on the shared MQTTv5 environment's Device Update instance (`c/docs/eng/end-to-end-tests.md`); pull requests to `releases/public-preview`, and daily at 15:00 UTC on it. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault`, **Device Update Administrator** on the Device Update account, **Storage Blob Data Contributor** on the update storage account and **Contributor** on the environment's resource group |
-| `ci-c-e2e-mqttv5.yml` | C MQTTv5 e2e suites (custom topics, twin, connection, telemetry, direct methods, transport, key custody) on Linux and Windows, each adapter, on the shared MQTTv5 environment (`c/docs/eng/end-to-end-tests.md`); pull requests to `releases/public-preview`, and daily at 14:30 UTC on it. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault`, **IoT Hub Data Contributor** on the hub and **Azure Event Hubs Data Receiver** on the telemetry Event Hub |
+| `ci-c-e2e-mqttv5.yml` | C MQTTv5 e2e suites (custom topics, twin, connection, telemetry, direct methods, transport, key custody) and the connecting mqttv5 and unified samples on Linux and Windows, each adapter, on the shared MQTTv5 environment (`c/docs/eng/end-to-end-tests.md`); pull requests to `releases/public-preview`, and daily at 14:30 UTC on it. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault`, **IoT Hub Data Contributor** on the hub and **Azure Event Hubs Data Receiver** on the telemetry Event Hub |
 | `cleanup-e2e-resources.yml` | Age-gated cleanup of leaked Azure Pipelines e2e resources; also daily at 02:00 UTC |
 | `e2e-mqttv5-adr-namespace.yml` | Keeps the shared MQTTv5 environment's ADR namespace present and linked (`c/docs/eng/end-to-end-tests.md`); every 15 minutes on `releases/public-preview`. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault` and **Contributor** on the environment's resource group |
 
@@ -110,18 +110,25 @@ upload. The .NET test configuration names the hub by host name
 (`IOTHUB_HOSTNAME`), with no connection string; the tests run in an `AzureCLI@2`
 step on the service connection, and its sign-in issues and renews the
 Microsoft Entra tokens of their hub service calls (Azure.Identity
-`AzureCliCredential`). No .NET test reads device telemetry. On pull requests, `ci-dotnet` and
+`AzureCliCredential`). Their DPS is created with `-DisableDpsLocalAuth`: its configuration has its
+service host name (`IOT_DPS_SERVICE_HOSTNAME`) instead of a connection string, and the tests
+manage enrollments with the same credential, at DPS service API version 2026-11-01.
+No .NET test reads device telemetry. On pull requests, `ci-dotnet` and
 `ci-dotnet-e2e-csr` skip provisioning and take the shared environment's hub, DPS ID scope and DPS
 connection string (`ci-dotnet-e2e-csr`: and a bootstrap identity of its CSR groups) from
 `scripts/get-c-e2e-access.ps1`, like a `ci-c-e2e` job; `ci-dotnet` skips the tests in category
 `ReprovisioningAfterHubDeviceDeletion`: DPS cannot register a device again after its identity is deleted
 from the shared hub, which is linked to Azure Device Registry. In `ci-c-e2e`, each test job
 passes the service connection's Microsoft Entra tokens to the tests: for
-`https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`) and for
-`https://eventhubs.azure.net` (`IOTHUB_EVENTHUB_ACCESS_TOKEN`). The built-in Event
+`https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`), for
+`https://eventhubs.azure.net` (`IOTHUB_EVENTHUB_ACCESS_TOKEN`) and for
+`https://azure-devices-provisioning.net` (`IOT_DPS_SERVICE_ACCESS_TOKEN`). The built-in Event
 Hub-compatible endpoint accepts only shared access keys, so device telemetry is
 routed to an Event Hub with local authentication disabled, read with that token.
-Devices and DPS keep their own credentials. The CSR e2e jobs make no hub service
+The provisioned DPS has local authentication disabled too (`-DisableDpsLocalAuth`): its
+configuration has its service host name (`IOT_DPS_SERVICE_HOSTNAME`) instead of a connection
+string, and the TPM tests and sample manage their enrollments with the DPS token.
+Devices keep their own credentials. The CSR e2e jobs make no hub or DPS service
 calls and take no tokens. The samples jobs run on their own hub, so that their
 file-upload watchers do not compete with the e2e tests'
 (`scripts/run-c-samples.ps1`). On pull requests, `ci-c-e2e` skips provisioning:
