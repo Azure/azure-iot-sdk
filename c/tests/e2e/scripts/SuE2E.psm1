@@ -600,7 +600,8 @@ function New-SuE2EJobRunWhenUnblocked {
         try { return New-SuE2EJobRun -Config $Config -JobName $JobName }
         catch {
             $until = Get-SuE2EJobRunBlockedUntil $_
-            if (-not $until -or $until -gt $deadline) { throw }
+            # Also when ADR keeps refusing past the time it named.
+            if (-not $until -or $until -gt $deadline -or (Get-Date).ToUniversalTime() -ge $deadline) { throw }
             $seconds = [math]::Max(5, [math]::Ceiling(($until - (Get-Date).ToUniversalTime()).TotalSeconds) + 15)
             Write-Host "Job $JobName`: run creation blocked until $($until.ToString('o')); waiting $seconds s"
             Start-Sleep -Seconds $seconds
