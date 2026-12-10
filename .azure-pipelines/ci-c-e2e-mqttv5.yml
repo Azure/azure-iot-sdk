@@ -62,30 +62,12 @@ jobs:
             - scripts/get-c-e2e-access.ps1
             - scripts/run-c-e2e-mqttv5.ps1
 
-  # Builds the Windows legs' OpenSSL into the pipeline cache once per run, so the legs restore it
-  # instead of each building it on a cache miss.
-  - job: openssl
-    displayName: OpenSSL (Windows)
-    dependsOn: changes
-    condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
-    timeoutInMinutes: 60
-    pool:
-      vmImage: windows-latest
-    variables:
-      # Read by steps-c-toolchain.yml (cache key); as the e2e legs' Windows image.
-      vmImage: windows-latest
-      openssl: 4.1.0
-    steps:
-      - checkout: self
-        fetchDepth: '1'
-        persistCredentials: false
-      - template: templates/steps-c-toolchain.yml
-
   # One leg per suite, OS, and for the sharded suites, adapter and shard (shard "0/1": every test).
   # adapter "both": the suite's Paho and az_mqtt tests on one device.
   - job: e2e
     displayName: mqttv5 e2e
-    dependsOn: openssl
+    dependsOn: changes
+    condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
     timeoutInMinutes: 90
     strategy:
       matrix:
@@ -180,7 +162,8 @@ jobs:
   # the service saw. c/docs/eng/end-to-end-tests.md, "Samples".
   - job: samples
     displayName: mqttv5 samples
-    dependsOn: openssl
+    dependsOn: changes
+    condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
     timeoutInMinutes: 90
     strategy:
       matrix:
@@ -261,5 +244,5 @@ jobs:
   - template: templates/jobs-e2e-gate.yml
     parameters:
       displayName: C mqttv5 e2e gate
-      jobs: [openssl, e2e, samples]
+      jobs: [e2e, samples]
       teardownJobs: []

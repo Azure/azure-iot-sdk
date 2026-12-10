@@ -90,8 +90,8 @@ the shared MQTTv5 environment has no symmetric-key enrollment group for them.
 
 The .NET pipelines install .NET 10 explicitly and call the existing .NET build
 and test commands. `ci-c-e2e` builds the C e2e tests with
-the existing CMake presets; OpenSSL 4.1.0 is built once per image by
-`c/eng/install-openssl.sh` and cached. Relevant-change detection skips expensive
+the existing CMake presets; each test job restores OpenSSL 4.1.0 from the pipeline
+cache and, on a miss, builds it with `c/eng/install-openssl.sh`. Relevant-change detection skips expensive
 checks, provisioning and tests only on unrelated PRs; main, manual and scheduled runs execute them.
 A PR is relevant to a pipeline when it changes its source directory (`c/` or
 `dotnet/`, except Markdown), `common/` where used, its GitHub workflow, or one of
