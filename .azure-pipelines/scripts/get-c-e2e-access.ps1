@@ -14,8 +14,9 @@
 # E2E_DEVICE_INDEX_OS * 4 + E2E_DEVICE_INDEX_GROUP or, for a samples job, at index E2E_SAMPLES_SLOT
 # with consumer group samples-<slot>. The CSR samples take both: a CSR bootstrap device, and the
 # hub and Event Hub secrets of E2E-SHARED-*, the hub the shared CSR groups assign to. With E2E_CSR,
-# E2E_DOTNET (the .NET CSR suite) takes that hub too. The configuration holds keys:
-# import-test-config.ps1 reads and deletes it.
+# E2E_DOTNET (the .NET CSR suite) takes that hub too. Without E2E_CSR, E2E-SHARED-DPS-SERVICE-HOSTNAME
+# (DPS service calls with dpsAccessToken) and E2E-SHARED-DPS-CS are optional; one is required. The
+# configuration holds keys: import-test-config.ps1 reads and deletes it.
 
 $ErrorActionPreference = 'Stop'
 $csr = $env:E2E_CSR -eq 'true'
@@ -48,16 +49,24 @@ $names = if ($csr) {
     @('GROUP_CA', 'ID_SCOPE', 'DPS_HOST', 'SAS_GROUP_KEY') | ForEach-Object { "E2E_CSR_SHARED_$_" }
     if ($samples -or $dotnet) { $hubNames }
 } else {
-    $hubNames + (@('GROUP_CA', 'ID_SCOPE', 'SAS_GROUP_KEY', 'DPS_CS') | ForEach-Object { "E2E_SHARED_$_" })
+    $hubNames + (@('GROUP_CA', 'ID_SCOPE', 'SAS_GROUP_KEY') | ForEach-Object { "E2E_SHARED_$_" })
 }
-foreach ($name in $names) {
+$optionalNames = if ($csr) { @() } else { @('E2E_SHARED_DPS_SERVICE_HOSTNAME', 'E2E_SHARED_DPS_CS') }
+$errorFile = New-TemporaryFile
+foreach ($name in @($names) + $optionalNames) {
     $secret = $name.Replace('_', '-')
-    $value = az keyvault secret show --vault-name $env:E2E_SHARED_KEY_VAULT --name $secret --query value -o tsv --only-show-errors
-    if ($LASTEXITCODE -ne 0 -or -not $value) { throw "Could not read $secret from $($env:E2E_SHARED_KEY_VAULT)." }
+    $value = az keyvault secret show --vault-name $env:E2E_SHARED_KEY_VAULT --name $secret --query value -o tsv --only-show-errors 2>$errorFile
+    if ($LASTEXITCODE -ne 0 -and $name -in $optionalNames -and (Get-Content -Raw $errorFile) -match 'SecretNotFound') {
+        # AzureCLI@2 fails the task on a nonzero exit code left by the last command.
+        $global:LASTEXITCODE = 0
+        continue
+    }
+    if ($LASTEXITCODE -ne 0 -or -not $value) { throw "Could not read $secret from $($env:E2E_SHARED_KEY_VAULT): $(Get-Content -Raw $errorFile)" }
     # Masked: the CA key signs devices that the shared enrollment group admits.
     if ($name -match '_(GROUP_CA|SAS_GROUP_KEY|DPS_CS)$') { Write-Host "##vso[task.setsecret]$value" }
     Set-Item "env:$name" $value
 }
+Remove-Item $errorFile
 
 $outFile = Join-Path $env:E2E_CONFIG_DIRECTORY 'set_test_env_vars.ps1'
 if ($samples) {
