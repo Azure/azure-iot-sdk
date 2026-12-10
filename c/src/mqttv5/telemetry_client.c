@@ -57,7 +57,10 @@ static az_iot_result build_topic(const char* device_id, char* topic, size_t topi
   return az_iot_span_writer_end_str(&writer, NULL);
 }
 
-/** @brief What telemetry_property_next() reads: the message and its resolved content type. */
+/**
+ * @brief What telemetry_property_next() reads: the message and its resolved content type, NULL
+ * when the application set none.
+ */
 typedef struct telemetry_properties
 {
   const az_iot_telemetry_message* message;
@@ -74,9 +77,9 @@ static void set_view(az_iot_mqtt_user_property_view* out, const char* key, const
 }
 
 /**
- * @brief az_iot_mqtt_user_properties_next_fn for telemetry: `type`, `content-type`, then every
- * application property in order. Cursor 0 and 1 are the two SDK properties; 2 + i is application
- * property i.
+ * @brief az_iot_mqtt_user_properties_next_fn for telemetry: `type`, `content-type` (only when
+ * set), then every application property in order. Cursor 0 and 1 are the two SDK properties;
+ * 2 + i is application property i.
  */
 static az_iot_result telemetry_property_next(
     const void* source,
@@ -95,8 +98,11 @@ static az_iot_result telemetry_property_next(
   if (*cursor == 1)
   {
     *cursor = 2;
-    set_view(out, "content-type", t->content_type);
-    return AZ_IOT_OK;
+    if (t->content_type != NULL)
+    {
+      set_view(out, "content-type", t->content_type);
+      return AZ_IOT_OK;
+    }
   }
   while (*cursor - 2 < t->message->properties_count)
   {
@@ -148,7 +154,8 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_telemetry_client_send(
     return result;
   }
 
-  const char* content_type = "application/json";
+  /* No default: only the application knows what the payload is. */
+  const char* content_type = NULL;
   for (size_t i = 0; i < message->properties_count; ++i)
   {
     if (message->properties[i].key
