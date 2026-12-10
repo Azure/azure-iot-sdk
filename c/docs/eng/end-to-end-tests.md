@@ -712,7 +712,8 @@ its `-RunId`, and only waits for runs it creates (or for what is left of the 5 m
 started less than 5 minutes ago). A reused job may hold several runs, so `Test-SuE2EOffers` looks for
 the device in every `Active` run, then in the newest. `Export-SuE2EOfferVariables` sets the offer
 variables for a `-RunId` without contacting Azure. `Get-SuE2EFixtureTag` hashes the code that defines the offers;
-appended to a reused `-RunId`, a change to that code stages a new set. Device Update allows 25 update
+appended to a reused `-RunId`, a change to that code stages a new set (lines ending
+`# fixture-neutral`, code the standing offers never run, such as `-PayloadPath`, are left out). Device Update allows 25 update
 names per provider, so before importing, `New-SuE2EOffers` deletes other runs' sets (jobs, updates,
 blobs), least recently used first, until the new set fits. Each staging run overwrites the blob
 `sdke2e/used/<tag>` (`Remove-SuE2EOffers` deletes it); a set without one counts as used when imported. A set used in the last 8 h
@@ -721,7 +722,9 @@ is treated as done if the update now exists (another run imported it), else retr
 Each REST request is retried on a transient failure (no response; HTTP 408, 429, 500, 502, 503 or
 504; another 5xx with a transient error code such as `BadGatewayConnection`), up to 5 attempts,
 after `Retry-After` or 2, 4, 8, 16 s (at most 60 s), with a warning per retry; a `401` with
-`invalid_token` is retried once with a new token, and other `4xx` are not retried.
+`invalid_token` is retried once with a new token, a job run created too soon after its job
+(`JobRunCreationTemporarilyBlocked`) is retried at the time the service names, and other `4xx` are
+not retried.
 
 CI (Azure Pipelines [`ci-c-e2e-adu.yml`](../../../.azure-pipelines/ci-c-e2e-adu.yml), each step in
 [`run-c-e2e-adu.ps1`](../../../.azure-pipelines/scripts/run-c-e2e-adu.ps1)) runs on the shared mqttv5

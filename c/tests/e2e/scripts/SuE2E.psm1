@@ -121,6 +121,9 @@ $script:TransientStatusCodes = 408, 429, 500, 502, 503, 504
 # ARM and data-plane error codes (error.code) retried as transient on any other 5xx.
 $script:TransientErrorCodes = 'BadGateway', 'BadGatewayConnection', 'GatewayTimeout', 'InternalServerError',
 'RequestTimeout', 'ServerBusy', 'ServerTimeout', 'ServiceUnavailable', 'TooManyRequests'
+# Error code of a run created too soon after its job was modified, retried at the time its message
+# names ("Retry run creation at or after <time>").
+$script:RetryAtErrorCode = 'JobRunCreationTemporarilyBlocked'
 
 <#
 .SYNOPSIS
@@ -128,7 +131,8 @@ $script:TransientErrorCodes = 'BadGateway', 'BadGatewayConnection', 'GatewayTime
     on attempt -Attempt, or $null when the failure is not transient.
 
 .DESCRIPTION
-    Transient: no response (the connection failed, was reset while the
+    Transient: $script:RetryAtErrorCode (waits until the time its message
+    names), no response (the connection failed, was reset while the
     response was read, or timed out), a status in
     $script:TransientStatusCodes, or another 5xx whose error.code is in
     $script:TransientErrorCodes. Other 4xx are not. The wait is Retry-After
@@ -143,6 +147,15 @@ function Get-SuE2ETransientRetryDelay {
         [int]$MaxDelaySeconds = 60
     )
     $r = $ErrorRecord.Exception.PSObject.Properties['Response'] ? $ErrorRecord.Exception.Response : $null
+    $serviceError = try { ($ErrorRecord.ErrorDetails.Message | ConvertFrom-Json -AsHashtable).error } catch { $null }
+    if ($serviceError -isnot [hashtable]) { $serviceError = $null }
+    if ($r -and $serviceError -and $serviceError.code -eq $script:RetryAtErrorCode) {
+        $delay = $BackoffSeconds
+        if ("$($serviceError.message)" -match 'at or after (\S+?)\.?$') {
+            $delay = ([DateTimeOffset]::Parse($Matches[1]) - [DateTimeOffset]::UtcNow).TotalSeconds + 1
+        }
+        return [int][math]::Ceiling([math]::Min([math]::Max($delay, 1), $MaxDelaySeconds))
+    }
     if (-not $r) {
         # A connection failure, a connection reset while reading the body (IOException), or a
         # client-side timeout (TaskCanceledException over TimeoutException).
@@ -153,8 +166,7 @@ function Get-SuE2ETransientRetryDelay {
     }
     elseif ([int]$r.StatusCode -notin $script:TransientStatusCodes) {
         if ([int]$r.StatusCode -lt 500) { return $null }
-        $code = try { ($ErrorRecord.ErrorDetails.Message | ConvertFrom-Json -AsHashtable).error.code } catch { $null }
-        if ($code -notin $script:TransientErrorCodes) { return $null }
+        if (-not $serviceError -or $serviceError.code -notin $script:TransientErrorCodes) { return $null }
     }
     $delay = $BackoffSeconds * [math]::Pow(2, $Attempt - 1)
     $after = if ($r) { $r.Headers.RetryAfter } else { $null }
@@ -321,7 +333,7 @@ function Import-SuE2EUpdate {
         [Parameter(Mandatory)][string]$WorkDir,
         [ValidateSet('', 'Test', 'Microsoft')][string]$Delta = '',
         [switch]$Detached,
-        [string]$PayloadPath,
+        [string]$PayloadPath, # fixture-neutral
         # Receives each uploaded blob name as soon as it exists, for cleanup.
         [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.List[string]]$Blobs,
         # Called after each upload, so the caller can persist $Blobs at once.
@@ -332,16 +344,14 @@ function Import-SuE2EUpdate {
     # Random content, so the device's hash check is meaningful; for the
     # reference handler, the target vector its delta rebuilds.
     $payload = Join-Path $WorkDir "$Model.bin"
-    if ($PayloadPath) {
-        $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $PayloadPath).Path)
-    }
-    elseif ($Delta -eq 'Microsoft') {
+    if ($Delta -eq 'Microsoft') {
         $bytes = [System.IO.File]::ReadAllBytes((Join-Path $script:DeltaVectorsDir 'target.swu'))
     }
     else {
         $bytes = [byte[]]::new(4096)
         [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
     }
+    if ($PayloadPath) { $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $PayloadPath).Path) } # fixture-neutral
     [System.IO.File]::WriteAllBytes($payload, $bytes)
     $payloadHash = [Convert]::ToBase64String([System.Security.Cryptography.SHA256]::HashData($bytes))
     $payloadFile = [ordered]@{
@@ -616,11 +626,13 @@ function Get-SuE2EOfferNames {
 .SYNOPSIS
     Short hash of the code that defines the staged offers (names, update
     content, job). Appended to a reused -RunId, a fixture change stages a new
-    offer set instead of reusing one staged by older code.
+    offer set instead of reusing one staged by older code. Lines ending with
+    "# fixture-neutral" are left out: code the standing offers never run.
 #>
 function Get-SuE2EFixtureTag {
     $text = ('Get-SuE2EOfferNames', 'Get-SuE2EUpdateFileNames', 'Get-SuE2EDeltaSource', 'Import-SuE2EUpdate', 'New-SuE2EOnboardingJob', 'New-SuE2EJobRun' |
             ForEach-Object { (Get-Command -Module SuE2E -Name $_).Definition }) -join "`n"
+    $text = ($text -split "`r?`n" | Where-Object { $_ -notmatch '# fixture-neutral$' }) -join "`n"
     $text += $script:TestDeltaHandlerId + $script:MicrosoftDeltaHandlerId
     # The reference offer's content.
     $text += ('source.swu', 'target.swu', 'delta.bin' | ForEach-Object {

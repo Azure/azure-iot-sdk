@@ -59,6 +59,8 @@ case "$1" in
     SDKCONFIG_EXTRA="${work}/sdkconfig.update" bash "${here}/esp-idf-build.sh" \
       "$sample" "$target" qemu "${work}/update"
     cp "${work}/update/software_update-esp32-${target}-qemu/build/su_esp32.bin" "${work}/update.bin"
+    # Only the image is needed: hosted agents are short of disk.
+    rm -rf "${work}/update"
     ls -l "${work}/update.bin"
     ;;
   run)
