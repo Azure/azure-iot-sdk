@@ -665,6 +665,10 @@ function Get-SuE2EDeviceResult {
     return $null
 }
 
+# ADR limits: a resource name, and a group's query filter.
+$script:MaxAdrNameLength = 63
+$script:MaxGroupFilterLength = 255
+
 <#
 .SYNOPSIS
     Creates a RegistryDevice group whose only member is the registered device
@@ -673,7 +677,9 @@ function Get-SuE2EDeviceResult {
 
 .DESCRIPTION
     The filter selects the device by name or external device ID, both its
-    registration ID. Membership is computed when the group is created (manual
+    registration ID; by external device ID only when the ID is longer than an
+    ADR name can be (63), which keeps the filter within ADR's 255 characters.
+    Membership is computed when the group is created (manual
     refreshes are at least an hour apart), so a group created before the
     device's ADR record exists stays empty: it is deleted and created again
     until the device is a member, for at most -Minutes.
@@ -682,16 +688,20 @@ function New-SuE2EDeviceGroup {
     param(
         [Parameter(Mandatory)][hashtable]$Config,
         [Parameter(Mandatory)][string]$GroupName,
-        [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9._:-]+$')][string]$RegistrationId,
+        [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9._:-]{1,128}$')][string]$RegistrationId,
         [int]$Minutes = 10
     )
     $uri = "$(Get-SuE2EGroupsUri $Config)/$GroupName"
+    # At most 40 + 2 x 63 or 27 + 128 characters.
+    $filter = "WHERE externalDeviceId = '$RegistrationId'"
+    if ($RegistrationId.Length -le $script:MaxAdrNameLength) { $filter = "WHERE name = '$RegistrationId' OR externalDeviceId = '$RegistrationId'" }
+    if ($filter.Length -gt $script:MaxGroupFilterLength) { throw "The group filter for $RegistrationId is over $script:MaxGroupFilterLength characters" }
     $body = @{
         location   = $Config.LOCATION
         properties = [ordered]@{
             description = 'Software updates e2e regular-route offer.'
             groupType   = 'RegistryDevice'
-            queryFilter = "WHERE name = '$RegistrationId' OR externalDeviceId = '$RegistrationId'"
+            queryFilter = $filter
         }
     }
     $deadline = (Get-Date).AddMinutes($Minutes)
