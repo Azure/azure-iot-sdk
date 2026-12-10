@@ -33,9 +33,9 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
 
         // The connection client substitutes this device's current ID for the placeholder when it sends each request, so a
         // pending request still goes to the right topic if the device ID changes (for example, after re-provisioning).
-        private const string AzureEventGridOutgoingTwinPublishTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/srv/twin";
-        private const string AzureEventGridIncomingTwinPublishTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/dev/twin";
-        private const string AzureEventGridIncomingPresencePublishTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/dev/presence";
+        private const string Mqttv5HubOutgoingTwinPublishTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/srv/twin";
+        private const string Mqttv5HubIncomingTwinPublishTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/dev/twin";
+        private const string Mqttv5HubIncomingPresencePublishTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/dev/presence";
 
         // Guards _activeGetTwinFetch, _nextGetTwinFetch, _getTwinLostConnectionNonce, _getTwinAbandonment, _createGetTwinAbandonedException
         // and the state of each GetTwinFetch. It may be
@@ -663,7 +663,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         {
             MqttPublish publish = new MqttPublish()
             {
-                Topic = AzureEventGridOutgoingTwinPublishTopic,
+                Topic = Mqttv5HubOutgoingTwinPublishTopic,
                 QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce,
                 CorrelationData = attempt.PatchId.ToByteArray(bigEndian: true),
                 Payload = new ReportedPatch()
@@ -1568,7 +1568,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 return;
             }
 
-            string expectedTopic = isTwinTopic ? AzureEventGridIncomingTwinPublishTopic : AzureEventGridIncomingPresencePublishTopic;
+            string expectedTopic = isTwinTopic ? Mqttv5HubIncomingTwinPublishTopic : Mqttv5HubIncomingPresencePublishTopic;
             if (!args.Publish.Topic.Equals(expectedTopic.Replace(IConnectionClient.DeviceIdPlaceholder, connectionContext.DeviceId, StringComparison.Ordinal), StringComparison.Ordinal))
             {
                 // This message wasn't for this device so ignore it
@@ -2317,7 +2317,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         {
             MqttPublish publish = new MqttPublish()
             {
-                Topic = AzureEventGridOutgoingTwinPublishTopic,
+                Topic = Mqttv5HubOutgoingTwinPublishTopic,
                 QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce,
                 CorrelationData = getId.ToByteArray(bigEndian: true),
                 Payload = new TwinGet()
