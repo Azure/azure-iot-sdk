@@ -224,5 +224,5 @@ SIGINT, SIGTERM and (Windows) CTRL_BREAK as a stop request for a loop that check
 `sample_is_stop_requested()`; a signal prints no marker. Only a call to
 `sample_pipeline_checks_request_stop(reason)` prints `sample-pipeline: stop <reason>`.
 
-CI runs the connecting samples against a real hub this way: see
+CI runs the connecting samples against real mqttv3 and mqttv5 hubs this way: see
 [Samples in the end-to-end tests](../docs/eng/end-to-end-tests.md#samples).

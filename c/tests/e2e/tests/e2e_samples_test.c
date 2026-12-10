@@ -6,10 +6,13 @@
 /* A sample, built with the pipeline hooks, run against an e2e hub and checked from the service
  * side (az_iot_e2e_service).
  *
- * Usage: az_iot_tests_e2e_samples <sample> <executable> <work directory>
+ * Usage: az_iot_tests_e2e_samples <sample> <executable> <work directory> [mqttv5]
  *
  * <sample> names an entry of k_samples ("<group>_<name>"); tests/e2e/CMakeLists.txt registers one
- * CTest test per sample and adapter, labelled samples_mqttv3 or, for the CSR samples, samples_csr.
+ * CTest test per sample and adapter, labelled samples_mqttv3, samples_csr for the CSR samples, or
+ * samples_mqttv5 for the mqttv5 samples and the unified ones run on an mqttv5 hub. "mqttv5" says
+ * the device is assigned to an mqttv5 hub: a sample of k_unavailable_on_mqttv5 must then say its
+ * feature is not available there and exit 1.
  * The sample runs to its own end, in <work directory>, with the variables it reads; this test then
  * checks its end marker, its exit code and what the service saw. Nothing is skipped: a missing
  * variable fails the test.
@@ -128,7 +131,10 @@ static struct
   char proxy_log[1024];
   long proxy_log_start; /**< Size of the proxy log when the sample started. */
   char cloud_to_device_marker[48];
+  char desired_marker[48]; /**< The desired property the sample's twin GET must return. */
   bool action_succeeded;
+  /** @brief What the sample must print before it exits 1; NULL: it must succeed. */
+  const char* unavailable_message;
 } s_run;
 
 static az_iot_e2e_process s_sample;
@@ -337,8 +343,9 @@ static void start_sample(const char* argument)
   }
 }
 
-/** @brief Pumps until the sample exits, stopping it after @p timeout_s; checks it ended with 0. */
-static void wait_for_sample_success(int timeout_s)
+/** @brief Pumps until the sample exits, stopping it after @p timeout_s; checks it ended with
+ * @p expected_exit_code. */
+static void wait_for_sample_exit(int timeout_s, int expected_exit_code)
 {
   time_t const end = time(NULL) + timeout_s;
   int exit_code = -1;
@@ -355,9 +362,14 @@ static void wait_for_sample_success(int timeout_s)
   (void)az_iot_e2e_process_wait_for_exit(&s_sample, 2000, &exit_code); // The rest of its output.
   (void)az_iot_e2e_process_stop(&s_sample, 0);
   printf("[e2e] the sample exited with %d\n", exit_code);
-  assert_true(az_iot_e2e_process_has_printed(&s_sample, E2E_SAMPLE_END_MARKER "0"));
-  assert_int_equal(exit_code, 0);
+  char end_marker[sizeof(E2E_SAMPLE_END_MARKER) + 12];
+  (void)snprintf(end_marker, sizeof(end_marker), E2E_SAMPLE_END_MARKER "%d", expected_exit_code);
+  assert_true(az_iot_e2e_process_has_printed(&s_sample, end_marker));
+  assert_int_equal(exit_code, expected_exit_code);
 }
+
+/** @brief wait_for_sample_exit() expecting 0. */
+static void wait_for_sample_success(int timeout_s) { wait_for_sample_exit(timeout_s, 0); }
 
 /** @brief Creates the service client, and starts the telemetry watch of the sample's device. */
 static void start_service(void)
@@ -499,27 +511,127 @@ static void check_cloud_to_device_message(void)
   assert_true(messages >= 1);
 }
 
-/** @brief The twin's reported `sample` is "hello", written after the test started. */
-static void check_twin_reported_property(void)
+/** @brief Reads the twin of the sample's device into @p twin; returns the HTTP status, or 0 when
+ * the service did not answer. */
+static int get_twin(char* twin, size_t size)
 {
-  static char twin[16384];
   int status = 0;
   assert_true(az_iot_e2e_service_twin_get_begin(s_run.service, s_run.registration_id));
-  assert_int_equal(wait_for_request(&status, twin, sizeof(twin)), 1);
-  printf("[e2e] twin: status=%d %s\n", status, twin);
-  assert_int_equal(status, 200);
+  int const rc = wait_for_request(&status, twin, size);
+  printf("[e2e] twin: rc=%d status=%d %s\n", rc, status, twin);
+  return rc == 1 ? status : 0;
+}
+
+/** @brief The reported-properties version the hub acknowledged to the sample: what follows
+ * "version=" on its last "patch_reported:" line; 0 if it printed none. */
+static uint64_t sample_reported_patch_version(void)
+{
+  const char* line = NULL;
+  for (const char* next = s_sample.log; (next = strstr(next, "patch_reported:")) != NULL; ++next)
+  {
+    line = next;
+  }
+  const char* version = line != NULL ? strstr(line, "version=") : NULL;
+  return version != NULL ? strtoull(version + strlen("version="), NULL, 10) : 0;
+}
+
+/** @brief Whether @p twin shows reported `sample` = "hello" written after the test started: by its
+ * $lastUpdated or, on an mqttv5 hub, whose twin has no $metadata, by a $version at least the one
+ * the hub acknowledged to the sample. */
+static bool twin_shows_reported_property(const char* twin)
+{
   static const char* const value_path[] = { "properties", "reported", "sample", NULL };
   static const char* const updated_path[]
       = { "properties", "reported", "$metadata", "sample", "$lastUpdated", NULL };
+  static const char* const version_path[] = { "properties", "reported", "$version", NULL };
   char value[32] = { 0 };
   char updated[64] = { 0 };
-  assert_true(e2e_json_read_string(twin, value_path, value, sizeof(value)));
-  assert_string_equal(value, "hello");
-  assert_true(e2e_json_read_string(twin, updated_path, updated, sizeof(updated)));
+  if (!e2e_json_read_string(twin, value_path, value, sizeof(value)) || strcmp(value, "hello") != 0)
+  {
+    return false;
+  }
+  if (!e2e_json_read_string(twin, updated_path, updated, sizeof(updated)))
+  {
+    uint64_t version = 0;
+    uint64_t const acknowledged = sample_reported_patch_version();
+    bool const has_version = e2e_json_read_uint64(twin, version_path, &version);
+    printf(
+        "[e2e] reported $version %llu, acknowledged %llu\n",
+        (unsigned long long)version,
+        (unsigned long long)acknowledged);
+    return has_version && acknowledged > 0 && version >= acknowledged;
+  }
   int64_t updated_s = 0;
   const char* end = NULL;
-  assert_true(e2e_utc_time_parse(updated, &updated_s, &end));
-  assert_true(updated_s >= (int64_t)s_run.start - E2E_SAMPLE_CLOCK_SKEW_S);
+  return e2e_utc_time_parse(updated, &updated_s, &end)
+      && updated_s >= (int64_t)s_run.start - E2E_SAMPLE_CLOCK_SKEW_S;
+}
+
+/** @brief The service twin shows the sample's reported property (twin_shows_reported_property()),
+ * re-read until it does or E2E_SAMPLE_SERVICE_TIMEOUT_S passed: the sample can exit on the hub's
+ * acknowledgement before the service twin shows the update. */
+static void check_twin_reported_property(void)
+{
+  static char twin[16384];
+  time_t const end = time(NULL) + E2E_SAMPLE_SERVICE_TIMEOUT_S;
+  bool shown = false;
+  while (!(shown = get_twin(twin, sizeof(twin)) == 200 && twin_shows_reported_property(twin))
+         && time(NULL) < end)
+  {
+    pump_for(E2E_SAMPLE_RETRY_PAUSE_MS);
+  }
+  if (!shown)
+  {
+    fail_msg("the service twin does not show the sample's reported property \"sample\": \"hello\"");
+  }
+}
+
+/** @brief Sets desired property `sampleE2e` to a new marker. A device without a twin yet is
+ * registered first, by a run of the sample. */
+static void patch_desired_marker(void)
+{
+  static char twin[16384];
+  if (get_twin(twin, sizeof(twin)) != 200)
+  {
+    printf("[e2e] no twin; a first run of the sample registers the device\n");
+    start_sample(NULL);
+    wait_for_sample_success(s_run.sample->run_timeout_s);
+  }
+  make_marker(s_run.desired_marker, sizeof(s_run.desired_marker), "desired");
+  char patch[96];
+  (void)snprintf(patch, sizeof(patch), "{\"sampleE2e\":\"%s\"}", s_run.desired_marker);
+  int status = 0;
+  char response[1024] = { 0 };
+  assert_true(
+      az_iot_e2e_service_twin_patch_desired_begin(s_run.service, s_run.registration_id, patch));
+  assert_int_equal(wait_for_request(&status, response, sizeof(response)), 1);
+  printf("[e2e] desired %s: status=%d\n", patch, status);
+  assert_int_equal(status, 200);
+}
+
+/** @brief The sample's twin GET returned the desired marker (its "twin GET desired" line, not a
+ * desired snapshot pushed to it), and the service sees its reported property. */
+static void check_twin_desired_and_reported(void)
+{
+  static const char get_desired[] = "twin GET desired";
+  bool returned = false;
+  for (const char* line = s_sample.log; !returned && (line = strstr(line, get_desired)) != NULL;
+       line += sizeof(get_desired) - 1)
+  {
+    const char* marker = strstr(line, s_run.desired_marker);
+    returned = marker != NULL && marker < line + strcspn(line, "\r\n");
+  }
+  if (!returned)
+  {
+    fail_msg("the sample's twin GET did not return the desired marker %s", s_run.desired_marker);
+  }
+  check_twin_reported_property();
+}
+
+/** @brief Points custom_topic_publisher at the e2e hub's topic template e2e/{deviceId}/#. */
+static void use_e2e_custom_topic(void)
+{
+  child_environment_add("AZ_IOT_CUSTOM_TOPIC_TEMPLATE", "e2e/{deviceId}/sample");
 }
 
 /** @brief Starts watching file-upload notifications for the sample's device. */
@@ -645,7 +757,8 @@ static void check_proxy_tunnel(void)
       {
         *next++ = '\0';
       }
-      char* connect = strstr(line, " - CONNECT ");
+      // "CONNECT host:port ...": proxy.py, tinyproxy and eng/e2e-connect-proxy.py.
+      char* connect = strstr(line, "CONNECT ");
       if (connect != NULL && strstr(connect, ":8883 ") != NULL)
       {
         printf("[e2e] proxy: %s\n", line);
@@ -955,6 +1068,58 @@ static const e2e_sample k_samples[] = {
     NULL,
     300,
     NULL },
+  /* mqttv5 (samples_mqttv5): one-shot but the method responders, which listen for 60 s. The hub
+   * does not route custom topics yet: custom_topic_publisher is checked by its QoS 1
+   * acknowledgement, which a topic matching no template does not get. */
+  { "mqttv5_telemetry", E2E_SAMPLE_IDENTITY_X509, NULL, "\"temp\":", NULL, NULL, NULL, 300, NULL },
+  { "mqttv5_twin_get_patch",
+    E2E_SAMPLE_IDENTITY_X509,
+    NULL,
+    NULL,
+    patch_desired_marker,
+    NULL,
+    check_twin_desired_and_reported,
+    300,
+    NULL },
+  { "mqttv5_direct_method_responder",
+    E2E_SAMPLE_IDENTITY_X509,
+    NULL,
+    NULL,
+    NULL,
+    invoke_echo,
+    NULL,
+    300,
+    NULL },
+  { "mqttv5_direct_method_slow_responder",
+    E2E_SAMPLE_IDENTITY_X509,
+    NULL,
+    NULL,
+    NULL,
+    invoke_slow_echo,
+    NULL,
+    300,
+    NULL },
+  { "mqttv5_custom_topic_publisher",
+    E2E_SAMPLE_IDENTITY_X509,
+    NULL,
+    NULL,
+    use_e2e_custom_topic,
+    NULL,
+    NULL,
+    300,
+    "Published to 'e2e/" },
+};
+
+/** @brief A unified sample whose feature an mqttv5 hub does not have. */
+typedef struct
+{
+  const char* name; /**< As in k_samples. */
+  const char* message; /**< What it prints before it exits 1. */
+} e2e_sample_unavailable;
+
+static const e2e_sample_unavailable k_unavailable_on_mqttv5[] = {
+  { "unified_c2d_receiver", "Cloud-to-device messages are not available on this hub generation." },
+  { "unified_file_upload", "File upload is not available on this hub generation." },
 };
 
 /** @brief Runs the sample and checks it: see the file comment. */
@@ -1032,6 +1197,20 @@ static void the_sample_runs_and_the_service_sees_its_work(void** state)
   }
 }
 
+/** @brief Runs the sample, which must say its feature is not available on the hub and exit 1. */
+static void the_sample_says_its_feature_is_unavailable(void** state)
+{
+  (void)state;
+  s_run.start = time(NULL);
+  require_environment(
+      "AZ_IOT_DPS_REGISTRATION_ID", s_run.registration_id, sizeof(s_run.registration_id));
+  printf("[e2e] %s as %s, on an mqttv5 hub\n", s_run.sample->name, s_run.registration_id);
+  make_child_environment();
+  start_sample(NULL);
+  wait_for_sample_exit(s_run.sample->run_timeout_s, 1);
+  require_output(s_run.unavailable_message);
+}
+
 /** @brief Writes what the sample printed last to <work directory>/sample-output.log. */
 static void save_sample_output(void)
 {
@@ -1086,9 +1265,9 @@ static int teardown(void** state)
 
 int main(int argc, char** argv)
 {
-  if (argc != 4)
+  if (argc != 4 && (argc != 5 || strcmp(argv[4], "mqttv5") != 0))
   {
-    fprintf(stderr, "usage: %s <sample> <executable> <work directory>\n", argv[0]);
+    fprintf(stderr, "usage: %s <sample> <executable> <work directory> [mqttv5]\n", argv[0]);
     return 2;
   }
   for (size_t i = 0; i < sizeof(k_samples) / sizeof(k_samples[0]); ++i)
@@ -1103,11 +1282,25 @@ int main(int argc, char** argv)
     fprintf(stderr, "unknown sample %s\n", argv[1]);
     return 2;
   }
+  for (size_t i = 0;
+       argc == 5 && i < sizeof(k_unavailable_on_mqttv5) / sizeof(k_unavailable_on_mqttv5[0]);
+       ++i)
+  {
+    if (strcmp(k_unavailable_on_mqttv5[i].name, argv[1]) == 0)
+    {
+      s_run.unavailable_message = k_unavailable_on_mqttv5[i].message;
+    }
+  }
   (void)setvbuf(stdout, NULL, _IONBF, 0); // In order with the sample's and cmocka's output.
   s_run.executable = argv[2];
   s_run.work_directory = argv[3];
   const struct CMUnitTest tests[] = {
     cmocka_unit_test_teardown(the_sample_runs_and_the_service_sees_its_work, teardown),
   };
-  return cmocka_run_group_tests_name(argv[1], tests, NULL, NULL);
+  const struct CMUnitTest unavailable_tests[] = {
+    cmocka_unit_test_teardown(the_sample_says_its_feature_is_unavailable, teardown),
+  };
+  return s_run.unavailable_message != NULL
+      ? cmocka_run_group_tests_name(argv[1], unavailable_tests, NULL, NULL)
+      : cmocka_run_group_tests_name(argv[1], tests, NULL, NULL);
 }

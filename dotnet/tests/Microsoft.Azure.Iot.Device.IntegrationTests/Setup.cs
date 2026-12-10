@@ -37,6 +37,8 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
         // A DPS without shared access keys has IOT_DPS_SERVICE_HOSTNAME instead of IOT_DPS_CONNECTION_STRING.
         public static string? DpsServiceHostName => Environment.GetEnvironmentVariable("IOT_DPS_SERVICE_HOSTNAME");
 
+        public static string? MQTTv5DpsServiceHostName => Environment.GetEnvironmentVariable("IOT_DPS_SERVICE_HOSTNAME_MQTTV5");
+
         public static string DpsConnectionString => GetRequiredEnvironmentVariable("IOT_DPS_CONNECTION_STRING");
 
         public static string DpsIdScope => GetRequiredEnvironmentVariable("IOT_DPS_ID_SCOPE");
@@ -138,18 +140,6 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
 
         public static RegistryManager GetMQTTv5IotHubRegistryManager() => RegistryManager.Create(MQTTv5IotHubHostName, s_serviceCredential);
 
-        /// <summary>
-        /// Creates the DPS enrollment client. For the MQTTv3 hub's DPS: with Microsoft Entra ID when IOT_DPS_SERVICE_HOSTNAME
-        /// is set, else with the shared access key of IOT_DPS_CONNECTION_STRING. For the MQTTv5 hub's DPS: with the shared
-        /// access key of IOT_DPS_CONNECTION_STRING_MQTTV5.
-        /// </summary>
-        internal static DeviceProvisioningServiceEnrollmentClient CreateDpsEnrollmentClient(bool testAgainstClassicHub = true) =>
-            !testAgainstClassicHub
-                ? DeviceProvisioningServiceEnrollmentClient.CreateFromConnectionString(MQTTv5DpsConnectionString)
-                : string.IsNullOrWhiteSpace(DpsServiceHostName)
-                    ? DeviceProvisioningServiceEnrollmentClient.CreateFromConnectionString(DpsConnectionString)
-                    : DeviceProvisioningServiceEnrollmentClient.CreateWithCredential(DpsServiceHostName, s_serviceCredential);
-
         public static string GetDpsIdScope(bool testAgainstClassicHub) => testAgainstClassicHub ? DpsIdScope : MQTTv5DpsIdScope;
 
         public static ProvisioningSettings CreateProvisioningSettings(bool testAgainstClassicHub)
@@ -162,6 +152,18 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
             }
 
             return provisioningSettings;
+        }
+
+        /// <summary>
+        /// Creates the DPS enrollment client: with Microsoft Entra ID when IOT_DPS_SERVICE_HOSTNAME is set, else with the
+        /// shared access key of IOT_DPS_CONNECTION_STRING. MQTTv5 uses the corresponding _MQTTV5 variables.
+        /// </summary>
+        internal static DeviceProvisioningServiceEnrollmentClient CreateDpsEnrollmentClient(bool testAgainstClassicHub = true)
+        {
+            string? serviceHostName = testAgainstClassicHub ? DpsServiceHostName : MQTTv5DpsServiceHostName;
+            return string.IsNullOrWhiteSpace(serviceHostName)
+                ? DeviceProvisioningServiceEnrollmentClient.CreateFromConnectionString(testAgainstClassicHub ? DpsConnectionString : MQTTv5DpsConnectionString)
+                : DeviceProvisioningServiceEnrollmentClient.CreateWithCredential(serviceHostName, s_serviceCredential);
         }
 
         /// <summary>
