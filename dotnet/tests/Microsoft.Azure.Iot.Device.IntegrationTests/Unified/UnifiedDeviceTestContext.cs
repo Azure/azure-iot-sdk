@@ -90,7 +90,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
                     {
                         if (individualEnrollment != null)
                         {
-                            using var provisioningServiceClient = Setup.GetDpsHubServiceClient(testAgainstClassicHub);
+                            DeviceProvisioningServiceEnrollmentClient provisioningServiceClient = Setup.CreateDpsEnrollmentClient(testAgainstClassicHub);
                             await provisioningServiceClient.DeleteIndividualEnrollmentAsync(individualEnrollment.RegistrationId);
                         }
                     }
