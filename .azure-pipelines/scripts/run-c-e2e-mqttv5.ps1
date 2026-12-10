@@ -8,7 +8,9 @@ environment.
 
 .DESCRIPTION
 A leg runs suite E2E_SUITE over adapter E2E_ADAPTER (paho, az_mqtt, or both: every test of the
-suite) and shard E2E_SHARD ("<index>/<count>", AZ_IOT_TEST_SHARD; "0/1" runs every test).
+suite) and shard E2E_SHARD ("<index>/<count>", AZ_IOT_TEST_SHARD; "0/1" runs every test). Suite
+samples is the samples, built with their pipeline hooks: the CTest tests labelled samples_mqttv5
+(c/tests/e2e/tests/e2e_samples_test.c) of one adapter.
   Build        installs the Linux packages the suite needs and builds its tests. No Azure call.
   IssueDevice  runs in an AzureCLI@2 task: reads the E2E-MQTTV5-SHARED-* secrets of Key Vault
                E2E_SHARED_KEY_VAULT, issues the leg's device (c/eng/e2e-shared-device.ps1
@@ -16,9 +18,11 @@ suite) and shard E2E_SHARD ("<index>/<count>", AZ_IOT_TEST_SHARD; "0/1" runs eve
                E2E_DEVICE_DIRECTORY. No hub or Event Hubs key: the hub has local authentication
                disabled.
   RunTests     runs the suite with that device, with JUnit results in E2E_RESULTS_DIRECTORY; for
-               transport, through a CONNECT proxy on loopback; for custody, with the key moved
-               into a SoftHSM2 token. The service calls use the Microsoft Entra tokens in
-               IOTHUB_SERVICE_ACCESS_TOKEN and IOTHUB_EVENTHUB_ACCESS_TOKEN. No Azure CLI call.
+               transport and samples, through a CONNECT proxy on loopback; for custody, with the
+               key moved into a SoftHSM2 token. The service calls use the Microsoft Entra tokens
+               in IOTHUB_SERVICE_ACCESS_TOKEN and IOTHUB_EVENTHUB_ACCESS_TOKEN. No Azure CLI call.
+               For samples, copies each sample's output to E2E_LOGS_DIRECTORY and then sets
+               variable samplesLogs.
 #>
 param(
     [Parameter(Mandatory)][ValidateSet('Build', 'IssueDevice', 'RunTests')][string]$Step
@@ -31,7 +35,8 @@ $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 # Per suite: registration ID tag; consumer group slot (group e2e-((build id + slot) mod 11)), plus
 # adapter index x shard count + shard index when SpreadGroups, so each leg reads through its own
 # group (custody has slot 10 to itself; Event Hubs allows 5 readers per partition and group);
-# log level and other test environment.
+# log level and other test environment. Samples: consumer group samples-<OS index x 2 + adapter
+# index>, one per leg.
 $suites = @{
     custom_topic  = @{
         Tag = 'ct'; Slot = 0; SpreadGroups = $true; LogLevel = 'TRACE'
@@ -56,6 +61,7 @@ $suites = @{
         # OpenSSL handshake errors; a custody failure is otherwise only "TCP/TLS connect failure".
         Environment = @{ AZ_IOT_PAHO_TRACE = 'error' }
     }
+    samples       = @{ Tag = 'sa'; LogLevel = 'INFO'; Proxy = $true; Samples = $true }
 }
 $adapters = @{ paho = @{ Tag = 'pa'; Index = 0; Suffix = '' }; az_mqtt = @{ Tag = 'az'; Index = 1; Suffix = '_az_mqtt' } }
 
@@ -67,9 +73,11 @@ $adapter = if ($env:E2E_ADAPTER -eq 'both') { $null } else { $adapters[$env:E2E_
 if ($env:E2E_SHARD -notmatch '^(\d+)/(\d+)$' -or [int]$Matches[1] -ge [int]$Matches[2]) { throw "Bad shard '$($env:E2E_SHARD)'." }
 $shardIndex, $shardCount = [int]$Matches[1], [int]$Matches[2]
 if ($suite.ContainsKey('Pkcs11') -and $IsWindows) { throw "Suite $suiteName runs on Linux only." }
+$samples = $suite.ContainsKey('Samples')
+if ($samples -and (-not $adapter -or $shardCount -ne 1)) { throw 'Suite samples runs one adapter, unsharded.' }
 # One adapter's test, or every test of the suite.
-$targets = @(if ($adapter) { "az_iot_tests_e2e_mqttv5_$suiteName$($adapter.Suffix)" } else { $adapters.Values | ForEach-Object { "az_iot_tests_e2e_mqttv5_$suiteName$($_.Suffix)" } | Sort-Object })
-$testPattern = if ($adapter) { "^$($targets[0])$" } else { "e2e_mqttv5_$suiteName" }
+$targets = @(if ($samples) { 'az_iot_tests_e2e_samples' } elseif ($adapter) { "az_iot_tests_e2e_mqttv5_$suiteName$($adapter.Suffix)" } else { $adapters.Values | ForEach-Object { "az_iot_tests_e2e_mqttv5_$suiteName$($_.Suffix)" } | Sort-Object })
+$testSelection = if ($samples) { @('-L', 'samples_mqttv5', '-R', "_$($env:E2E_ADAPTER)$") } elseif ($adapter) { @('-R', "^$($targets[0])$") } else { @('-R', "e2e_mqttv5_$suiteName") }
 $preset, $osTag = if ($IsWindows) { 'windows-msvc-debug', 'w' } else { 'linux-gcc-debug', 'l' }
 $legTag = "$osTag$(if ($adapter) { $adapter.Tag })$(if ($shardCount -gt 1) { $shardIndex })"
 
@@ -150,6 +158,21 @@ function Move-DeviceKeyToToken([string]$Key) {
     }
 }
 
+# Copies each sample's output (sample-output.log under its test's directory) to E2E_LOGS_DIRECTORY
+# and sets variable samplesLogs, as run-c-samples.ps1 does.
+function Copy-SampleOutput {
+    $samplesRoot = Join-Path $repositoryRoot "c/build/$preset/tests/e2e/samples"
+    $logs = @(Get-ChildItem -Path $samplesRoot -Filter 'sample-output.log' -Recurse -File -ErrorAction SilentlyContinue)
+    if ($logs.Count -eq 0) { return }
+    $samplesRoot = (Resolve-Path $samplesRoot).Path
+    foreach ($log in $logs) {
+        $target = Join-Path $env:E2E_LOGS_DIRECTORY ([System.IO.Path]::GetRelativePath($samplesRoot, $log.FullName))
+        New-Item -ItemType Directory -Path (Split-Path $target) -Force | Out-Null
+        Copy-Item $log.FullName $target -Force
+    }
+    Write-Host '##vso[task.setvariable variable=samplesLogs]true'
+}
+
 Set-Location $repositoryRoot
 $config = if ($Step -ne 'Build') { Join-Path $env:E2E_DEVICE_DIRECTORY 'test-config.ps1' }
 switch ($Step) {
@@ -160,13 +183,16 @@ switch ($Step) {
             $packages = @('ninja-build')
             if ($suite.ContainsKey('Proxy')) { $packages += 'tinyproxy' }
             if ($suite.ContainsKey('Pkcs11')) { $packages += 'softhsm2', 'opensc', 'meson', 'pkg-config' }
+            # unified/file_upload links libcurl.
+            if ($samples) { $packages += 'libcurl4-openssl-dev' }
             Invoke-Native 'Installing packages' { bash c/eng/apt-install.sh @packages }
         }
         $pkcs11 = @(if ($suite.ContainsKey('Pkcs11')) { '-DAZ_IOT_BUILD_E2E_PKCS11=ON' })
+        $samplesOptions = @(if ($samples) { '-DAZ_IOT_BUILD_SAMPLES_WITH_PIPELINE_HOOKS=ON', '-DAZ_IOT_BUILD_E2E_SAMPLES=ON' })
         Push-Location c
         try {
             Invoke-Native 'CMake configure' {
-                cmake --preset $preset -DAZ_IOT_BUILD_E2E=ON -DAZ_IOT_BUILD_E2E_MQTTV5=ON -DAZ_IOT_WITH_PAHO=ON -DAZ_IOT_WITH_AZ_MQTT=ON @pkcs11
+                cmake --preset $preset -DAZ_IOT_BUILD_E2E=ON -DAZ_IOT_BUILD_E2E_MQTTV5=ON -DAZ_IOT_WITH_PAHO=ON -DAZ_IOT_WITH_AZ_MQTT=ON @pkcs11 @samplesOptions
             }
             Invoke-Native 'Build' { cmake --build --preset $preset --config Debug --target @targets }
         }
@@ -184,9 +210,12 @@ switch ($Step) {
         $directory = $env:E2E_DEVICE_DIRECTORY
         New-Item -ItemType Directory -Force -Path $directory | Out-Null
         if (-not $IsWindows) { chmod 700 $directory }
-        $slot = $suite.Slot
-        if ($suite.ContainsKey('SpreadGroups')) { $slot += $(if ($adapter) { $adapter.Index } else { 0 }) * $shardCount + $shardIndex }
-        $group = 'e2e-' + (([long]$env:E2E_BUILD_ID + $slot) % 11)
+        $group = if ($samples) { "samples-$((($IsWindows ? 1 : 0) * 2) + $adapter.Index)" }
+        else {
+            $slot = $suite.Slot
+            if ($suite.ContainsKey('SpreadGroups')) { $slot += $(if ($adapter) { $adapter.Index } else { 0 }) * $shardCount + $shardIndex }
+            'e2e-' + (([long]$env:E2E_BUILD_ID + $slot) % 11)
+        }
         $registrationId = "ci-ado-mqttv5-$($suite.Tag)-$($env:E2E_BUILD_ID)-$($env:E2E_JOB_ATTEMPT)-$legTag"
         Write-Host "Device $registrationId, consumer group $group."
         & (Join-Path $repositoryRoot 'c/eng/e2e-shared-device.ps1') -Prefix E2E_MQTTV5_SHARED -EntraAuthentication `
@@ -213,13 +242,18 @@ switch ($Step) {
         if ($suite.ContainsKey('Environment')) { foreach ($name in $suite.Environment.Keys) { Set-Item "env:$name" $suite.Environment[$name] } }
         if ($suite.ContainsKey('Pkcs11')) { Move-DeviceKeyToToken $key }
         $proxy = if ($suite.ContainsKey('Proxy')) { Start-ConnectProxy } else { $null }
+        # unified/proxy's test reads the CONNECT lines the sample's tunnels add to the log.
+        if ($samples) { $env:AZ_IOT_SAMPLES_E2E_PROXY_LOG = $env:AZ_IOT_E2E_PROXY_LOG }
         New-Item -ItemType Directory -Force -Path $env:E2E_RESULTS_DIRECTORY | Out-Null
         try {
-            ctest --test-dir "c/build/$($preset)" -C Debug -R $testPattern --verbose --no-tests=error --timeout 900 `
+            ctest --test-dir "c/build/$($preset)" -C Debug @testSelection --verbose --no-tests=error --timeout 900 `
                 --output-junit (Join-Path $env:E2E_RESULTS_DIRECTORY "mqttv5-$suiteName-$legTag.xml")
             $exitCode = $LASTEXITCODE
         }
-        finally { if ($proxy) { Stop-ConnectProxy $proxy } }
+        finally {
+            if ($proxy) { Stop-ConnectProxy $proxy }
+            if ($samples) { Copy-SampleOutput }
+        }
         if ($exitCode -ne 0) { throw "mqttv5 $suiteName e2e failed ($exitCode)." }
     }
 }

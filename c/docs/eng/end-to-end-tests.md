@@ -154,7 +154,10 @@ shared; env `AZ_IOT_DPS_SAS_GROUP_KEY`, `AZ_IOT_DPS_SAS_REGISTRATION_ID`,
 
 **TPM suite** (built with every e2e build and run by `ci-c-e2e` on Linux and Windows, on pull
 requests and on main; env `AZ_IOT_DPS_ID_SCOPE`, `IOT_DPS_CONNECTION_STRING` (a DPS policy with
-EnrollmentWrite and RegistrationStatusWrite), `IOTHUB_CONNECTION_STRING` (or `IOTHUB_HOSTNAME` and
+EnrollmentWrite and RegistrationStatusWrite) or, for a DPS with local authentication disabled,
+`IOT_DPS_SERVICE_HOSTNAME` and `IOT_DPS_SERVICE_ACCESS_TOKEN` (a Microsoft Entra access token for
+`https://azure-devices-provisioning.net` of a principal with Device Provisioning Service Data
+Contributor on it), `IOTHUB_CONNECTION_STRING` (or `IOTHUB_HOSTNAME` and
 `IOTHUB_SERVICE_ACCESS_TOKEN`), `IOTHUB_EVENTHUB_CONNECTION_STRING`; optional
 `IOTHUB_REGISTRY_CONNECTION_STRING` (RegistryWrite, its policy signs the device delete when there
 is no `IOTHUB_SERVICE_ACCESS_TOKEN`) and `AZ_IOT_TRUSTED_CA`):
@@ -287,18 +290,23 @@ allows 5 readers per partition per consumer group).
 
 **Local authentication disabled.** The tests reach the hub and the Event Hub with Microsoft Entra
 tokens only. Each job takes the pipeline service connection principal's tokens for
-`https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`) and `https://eventhubs.azure.net`
-(`IOTHUB_EVENTHUB_ACCESS_TOKEN`) right before the tests, which run without the Azure CLI login. The
-tokens are not refreshed and live 60-90 minutes, longer than a job. The CSR suites make no hub
+`https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`), `https://eventhubs.azure.net`
+(`IOTHUB_EVENTHUB_ACCESS_TOKEN`) and `https://azure-devices-provisioning.net`
+(`IOT_DPS_SERVICE_ACCESS_TOKEN`) right before the tests, which run without the Azure CLI login. The
+tokens are not refreshed and live 60-90 minutes, longer than a job. The CSR suites make no hub or DPS
 service calls, so `test_csr` takes no tokens. The built-in Event
 Hub-compatible endpoint accepts only shared access keys, so device messages are routed to an Event
 Hub (`telemetry`, 4 partitions, consumer groups `e2e-0`..`e2e-11`) in a namespace with local
 authentication disabled; the hub sends with its system-assigned identity (**Azure Event Hubs Data
-Sender**). Devices keep their X.509 and SAS credentials, and DPS its connection string.
+Sender**). Devices keep their X.509 and SAS credentials. A provisioned DPS has local authentication
+disabled too; the shared one keeps its connection string.
 
 **Provisioned environment (scheduled and manual runs).** `setup` creates the hub with
-`disableLocalAuth=true` (`iot-sdks-e2e-fx` `-DisableLocalAuth`), grants the principal **IoT Hub
-Data Contributor** on it and **Azure Event Hubs Data Receiver** on the Event Hub, and creates one
+`disableLocalAuth=true` (`iot-sdks-e2e-fx` `-DisableLocalAuth`) and the DPS likewise
+(`-DisableDpsLocalAuth`; its configuration has `IOT_DPS_SERVICE_HOSTNAME` instead of
+`IOT_DPS_CONNECTION_STRING`), grants the principal **IoT Hub Data Contributor** on the hub,
+**Device Provisioning Service Data Contributor** on the DPS (and waits until the DPS accepts its
+token) and **Azure Event Hubs Data Receiver** on the Event Hub, and creates one
 consumer group per job (`e2e-<index>`). Those role assignments take up to five minutes to apply,
 so each test job waits until five minutes after them before it runs the suites. The configuration
 is published encrypted, its key passed to the test jobs as a secret output.
@@ -342,7 +350,7 @@ a device again after its hub identity is deleted, so pull request runs skip the 
 
 **CSR environment.** The CSR suites need DPS enrollment groups linked to a certificate policy of
 Azure Device Registration, which issues the devices' operational certificates. `setup_csr`
-provisions one (`provision.ps1` suite `c-e2e-csr`, hub `disableLocalAuth=true`) with one bootstrap
+provisions one (`provision.ps1` suite `c-e2e-csr`, hub and DPS `disableLocalAuth=true`) with one bootstrap
 identity under the X.509 group per `test_csr` job (`IOT_DPS_GROUP_X509_*_<index>`), so both run in
 parallel. On the shared environment, each `test_csr` job issues its bootstrap device from the
 group's issuing CA ([`e2e-shared-device.ps1`](../../eng/e2e-shared-device.ps1) `-Csr`, registration
@@ -405,8 +413,8 @@ on the resource group. Grant the link's role assignments (hub, DPS and namespace
 resource group once: those survive the namespace, so the pipeline creates none and needs no role
 assignment write unless the namespace identity changes.
 
-[`ci-c-e2e-mqttv5.yml`](../../../.azure-pipelines/ci-c-e2e-mqttv5.yml) runs the mqttv5 suites on
-that environment, one job per suite and OS (Linux, and Windows with MSVC: Paho over OpenSSL 4.1.0,
+[`ci-c-e2e-mqttv5.yml`](../../../.azure-pipelines/ci-c-e2e-mqttv5.yml) runs the mqttv5 suites and
+the [samples](#samples-on-an-mqttv5-hub) on that environment, one job per suite and OS (Linux, and Windows with MSVC: Paho over OpenSSL 4.1.0,
 az_mqtt over Schannel; custody is Linux only, see [Not run on Windows](#not-run-on-windows)), each
 with its own device. The twin, transport and custom topic suites run one job per
 adapter and per shard instead (`AZ_IOT_TEST_SHARD=<index>/<count>`, see
@@ -424,7 +432,8 @@ hub), and read telemetry from the Event Hub the hub routes device messages to wi
 system-assigned identity (`telemetry`, in a namespace with local authentication disabled; Azure
 Event Hubs Data Receiver). Jobs that read events use consumer groups `e2e-0`..`e2e-10` on that
 Event Hub, group (build id + slot) mod 11: a group has at most two readers in a run, so two
-overlapping runs stay within Event Hubs' five readers per partition. No SAS: mqttv5 hubs accept
+overlapping runs stay within Event Hubs' five readers per partition; the samples jobs use
+`samples-0`..`samples-3`, one each. No SAS: mqttv5 hubs accept
 X.509 only. The .NET MQTTv5 pipeline (`ci-dotnet-e2e-mqttv5`) runs its pull requests on this hub and
 DPS too, with `-IOTHUB-HOSTNAME`, `-ID-SCOPE`, `-DPS-HOST` and `-DPS-CS` (a DPS service connection
 string with `EnrollmentWrite`): its tests create individual enrollments with random IDs and delete
@@ -524,12 +533,14 @@ It is built in every build, not only with `AZ_IOT_BUILD_E2E`, and its test,
 ## Samples
 
 [`e2e_samples_test.c`](../../tests/e2e/tests/e2e_samples_test.c) runs each connecting sample
-against an mqttv3 hub and checks its work from the service side. CMake option
+against a hub and checks its work from the service side. CMake option
 `AZ_IOT_BUILD_E2E_SAMPLES` (needs `AZ_IOT_BUILD_E2E`, `AZ_IOT_BUILD_SAMPLES` and
 `AZ_IOT_BUILD_SAMPLES_WITH_PIPELINE_HOOKS`) registers one CTest test per sample and adapter,
-`az_iot_samples_e2e_<group>_<name>_<adapter>`, labelled `samples_mqttv3`, or `samples_csr` for the
-samples that need a certificate-management environment. A sample in scope that is not built fails
-the configure.
+`az_iot_samples_e2e_<group>_<name>_<adapter>`, labelled `samples_mqttv3` (mqttv3 hub), or
+`samples_csr` for the samples that need a certificate-management environment. Label
+`samples_mqttv5` is for a device of an mqttv5 hub: the `mqttv5/` samples, and the unified samples
+again as `az_iot_samples_e2e_unified_<name>_on_mqttv5_<adapter>` (see
+[mqttv5 hub](#samples-on-an-mqttv5-hub)). A sample in scope that is not built fails the configure.
 
 Each test:
 
@@ -545,7 +556,7 @@ Each test:
 | --- | --- |
 | `unified/telemetry`, `connect_first`, `websockets`, `multithreaded_telemetry` | Telemetry of that device reaches the Event Hub endpoint, enqueued after the test started (the watcher filters on `iothub-connection-device-id`). |
 | `unified/proxy` | Same, and the proxy's log shows a `CONNECT` to port 8883 ([proxy.py](https://github.com/abhinavsingh/proxy.py), log in `AZ_IOT_SAMPLES_E2E_PROXY_LOG`). |
-| `unified/twin_get_patch` | A twin GET shows reported `sample` = `hello`, `$lastUpdated` after the start. |
+| `unified/twin_get_patch` | The service twin shows reported `sample` = `hello`, `$lastUpdated` after the start (re-read for up to 120 s: the sample may exit before the service twin shows its update). |
 | `unified/direct_method_responder`, `direct_method_slow_responder` | Once the hub session is up, `echo` (`slowEcho`) answers 200 with the payload echoed; retried while the device is not subscribed. |
 | `unified/c2d_receiver` | Once the hub session is up, one C2D message is sent; the sample prints it and `Received N message(s).`, N >= 1. |
 | `unified/file_upload` | The hub's file-upload notification for that device and `sample-data/test.txt`, within 240 s: watchers of concurrent runs compete for the hub-wide endpoint. A lost watcher is reattached; on a miss, the test lists every notification delivered to it (device, blob, enqueued time, AMQP delivery count, disposition). |
@@ -591,6 +602,34 @@ service connection principal's Microsoft Entra tokens ([`run-c-samples.ps1`](../
 
 Not in these jobs: the samples that do not connect, which are CTest tests of `ci-c` already;
 `unified/esp32` ([ESP32 in QEMU](#esp32-in-qemu)). Windows: see [Not run on Windows](#not-run-on-windows).
+
+### Samples on an mqttv5 hub
+
+Label `samples_mqttv5`; the test is given `mqttv5` after the work directory.
+
+| Sample | Check |
+| --- | --- |
+| `mqttv5/telemetry` | Telemetry of that device reaches the Event Hub the hub routes to, enqueued after the test started. |
+| `mqttv5/twin_get_patch` | Before the run, the service sets desired `sampleE2e` to a new marker (a device with no twin yet is registered by a first run of the sample); the sample's twin GET prints it, and the service twin shows reported `sample` = `hello`. |
+| `mqttv5/direct_method_responder`, `direct_method_slow_responder` | As the unified ones: `echo` (`slowEcho`) answers 200 with the payload echoed. |
+| `mqttv5/custom_topic_publisher` | Publishes to `e2e/{deviceId}/sample` (`AZ_IOT_CUSTOM_TOPIC_TEMPLATE`; the hub's template `e2e/{deviceId}/#`) and prints `Published to 'e2e/`: the QoS 1 acknowledgement, which a topic matching no template does not get. Not checked from the service: the hub does not route custom topics yet (as `AZ_IOT_E2E_SKIP_CUSTOM_TOPIC_ROUTING` in the custom topic suite). |
+| `unified/*` but `c2d_receiver` and `file_upload` | The checks of the table above. The twin's reported properties have no `$metadata` there: reported `$version` must be at least the one the hub acknowledged to the sample (`patch_reported: ... version=<n>`). The proxy log is that of the suite's CONNECT proxy (tinyproxy, or `eng/e2e-connect-proxy.py` on Windows). |
+| `unified/c2d_receiver`, `file_upload` | The feature does not exist on an mqttv5 hub: the sample prints `Cloud-to-device messages are not available on this hub generation.` (`File upload is not available on this hub generation.`), `sample-pipeline: end rc=1`, and exits 1. |
+
+No SAS or certificate-management samples: mqttv5 hubs accept X.509 only, and the shared mqttv5
+environment has no CSR enrollment.
+
+CI: job `samples` of [`ci-c-e2e-mqttv5`](#mqttv5-e2e-azure-pipelines), suite `samples` of
+[`run-c-e2e-mqttv5.ps1`](../../../.azure-pipelines/scripts/run-c-e2e-mqttv5.ps1): {ubuntu-24.04,
+windows-latest} x {paho, az_mqtt}, each with its own device (registration ID
+`ci-ado-mqttv5-sa-<build>-<attempt>-<job>`) and consumer group `samples-<os-index * 2 +
+adapter-index>` (`samples-0`..`samples-3`), running its samples one after the other through the
+suite's CONNECT proxy. Each job publishes its JUnit and each sample's `sample-output.log`.
+
+```pwsh
+# from c/, with the variables run-c-e2e-mqttv5.ps1 sets
+ctest --test-dir build/linux-gcc-debug -L samples_mqttv5 -R '_paho$' --no-tests=error --output-on-failure
+```
 
 Run locally, with the variables above (as `run-c-samples.ps1` sets them) and
 proxy.py listening:

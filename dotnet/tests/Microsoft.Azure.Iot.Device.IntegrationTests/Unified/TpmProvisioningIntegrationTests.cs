@@ -218,7 +218,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             string endorsementKey = Convert.ToBase64String(await tpm.GetEndorsementKeyAsync(cancellationToken));
             IndividualEnrollment enrollment = new(Guid.NewGuid().ToString(), new TpmAttestation(endorsementKey));
 
-            using ProvisioningServiceClient provisioningServiceClient = Setup.GetDpsHubServiceClient();
+            DeviceProvisioningServiceEnrollmentClient provisioningServiceClient = Setup.CreateDpsEnrollmentClient();
             await provisioningServiceClient.CreateOrUpdateIndividualEnrollmentAsync(enrollment, cancellationToken);
             return enrollment;
         }
