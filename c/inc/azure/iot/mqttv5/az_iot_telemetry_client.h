@@ -44,11 +44,12 @@ extern "C"
    *
    * The #AZ_IOT_MSG_PROP_CONTENT_TYPE and #AZ_IOT_MSG_PROP_CORRELATION_ID properties travel as
    * the native MQTT v5 Content Type and Correlation Data (UTF-8 text, at most 65535 bytes); the
-   * hub reads the correlation id only from there. Every other property with a non-empty key
-   * travels, in order, as an MQTT v5 User Property; a NULL value is sent empty. The client adds
-   * no User Property of its own: the hub routes every one as an application property. There is no
-   * limit on their number other than what the MQTT adapter can send in one packet. No Message
-   * Expiry Interval is sent: the hub routes telemetry on arrival and does not carry it.
+   * hub reads the correlation id only from there. Without #AZ_IOT_MSG_PROP_CONTENT_TYPE no Content
+   * Type is sent: there is no default. Every other property with a non-empty key travels, in
+   * order, as an MQTT v5 User Property; a NULL value is sent empty. The client adds no User
+   * Property of its own: the hub routes every one as an application property. There is no limit
+   * on their number other than what the MQTT adapter can send in one packet. No Message Expiry
+   * Interval is sent: the hub routes telemetry on arrival and does not carry it.
    *
    * @param callback Required. Called once, only if this returns AZ_IOT_OK: with the broker's
    *                 acknowledgement result, or with AZ_IOT_ERR_NOT_CONNECTED if the session ends

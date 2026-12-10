@@ -129,7 +129,8 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_telemetry_client_send(
     return result;
   }
 
-  const char* content_type = "application/json";
+  /* No default: only the application knows what the payload is. */
+  const char* content_type = NULL;
   for (size_t i = 0; i < message->properties_count; ++i)
   {
     if (message->properties[i].key

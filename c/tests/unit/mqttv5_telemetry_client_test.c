@@ -534,7 +534,8 @@ static void content_type_is_matched_case_sensitively(void** state)
       AZ_IOT_OK);
 
   const az_iot_mock_call* publish = az_iot_mock_mqtt_client_call_at(test->mock, 0);
-  assert_string_equal(publish->content_type, "application/json");
+  assert_string_equal(publish->content_type, "");
+  assert_null(az_iot_mock_call_user_property(publish, "content-type"));
   assert_string_equal(az_iot_mock_call_user_property(publish, "$.CT"), "text/plain");
 }
 
@@ -644,17 +645,23 @@ static void values_are_not_encoded_on_the_v5_path(void** state)
   assert_string_equal(publish->topic, "ih/ut-device/srv/telemetry");
 }
 
-static void content_type_defaults_to_json(void** state)
+/* Only the application knows what the payload is. A default would label binary
+ * or non-JSON payloads as JSON, and routing would then treat them as UTF-8. */
+static void no_content_type_is_sent_when_none_is_set(void** state)
 {
   fixture* test = (fixture*)*state;
   connect_and_init(test);
 
-  az_iot_telemetry_message message = { 0 };
+  static const uint8_t payload[] = { 0x00, 0xff, 0x10 };
+  az_iot_telemetry_message message = {
+    .payload = payload,
+    .payload_len = sizeof(payload),
+  };
   assert_int_equal(
       az_iot_mqttv5_telemetry_client_send(&test->telemetry, &message, ignore_send, NULL),
       AZ_IOT_OK);
   const az_iot_mock_call* publish = az_iot_mock_mqtt_client_call_at(test->mock, 0);
-  assert_string_equal(publish->content_type, "application/json");
+  assert_string_equal(publish->content_type, "");
   assert_null(az_iot_mock_call_user_property(publish, "content-type"));
   assert_int_equal(publish->user_properties_count, 0);
 }
@@ -680,7 +687,7 @@ static void application_type_and_content_type_properties_travel_unchanged(void**
       AZ_IOT_OK);
 
   const az_iot_mock_call* publish = az_iot_mock_mqtt_client_call_at(test->mock, 0);
-  assert_string_equal(publish->content_type, "application/json");
+  assert_string_equal(publish->content_type, "");
   assert_int_equal(publish->user_properties_count, 2);
   assert_string_equal(publish->user_properties[0].key, "type");
   assert_string_equal(publish->user_properties[0].value, "reading");
@@ -945,7 +952,7 @@ int main(void)
     cmocka_unit_test_setup_teardown(a_repeated_content_type_resolves_to_the_first, setup, teardown),
     cmocka_unit_test_setup_teardown(filtering_keeps_order_past_the_former_cap, setup, teardown),
     cmocka_unit_test_setup_teardown(values_are_not_encoded_on_the_v5_path, setup, teardown),
-    cmocka_unit_test_setup_teardown(content_type_defaults_to_json, setup, teardown),
+    cmocka_unit_test_setup_teardown(no_content_type_is_sent_when_none_is_set, setup, teardown),
     cmocka_unit_test_setup_teardown(
         application_type_and_content_type_properties_travel_unchanged, setup, teardown),
     cmocka_unit_test_setup_teardown(
