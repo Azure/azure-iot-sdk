@@ -93,7 +93,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
         {
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
             using RegistryManager registryManager = Setup.GetMQTTv5IotHubRegistryManager();
-            using var provisioningServiceClient = Setup.GetDpsHubServiceClient(testAgainstClassicHub: false);
+            DeviceProvisioningServiceEnrollmentClient provisioningServiceClient = Setup.CreateDpsEnrollmentClient(testAgainstClassicHub: false);
             CountingRetryPolicy retryPolicy = new();
             MQTTv5DeviceTestContext device = await Setup.CreateProvisionableMQTTv5DeviceAsync(null, CreateOptions(retryPolicy), cancellationToken);
             using TelemetryClient telemetryClient = new(device.ConnectionClient);

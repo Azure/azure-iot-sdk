@@ -63,3 +63,11 @@ To capture SDK diagnostics and optional MQTTnet logs to the console and a file, 
 To keep a device's twin in sync with an MQTTv5 IoT Hub and persist it between runs, see the
 [TwinClientSample](./MQTTv5/TwinClientSample/). The [unified TwinClientSample](./Unified/TwinClientSample/) does the same
 with an IoT Hub that uses either MQTTv3 or MQTTv5.
+
+### Connecting to preview nuget feed
+
+In this folder there is a `nuget.config.sample` file that can be used to connect and authenticate with the nuget feed that this project pushes preview bits to. Copy it to `nuget.config`, then fill in the `<packageSourceCredentials>` section with your github username and a PAT (classic) with "read:packages" permissions.
+
+The file is kept with a `.sample` extension because NuGet applies any `nuget.config` in this directory to every build under it, and the sample's placeholder credentials would make those builds fail. `dotnet/samples/nuget.config` is git-ignored, so your filled-in copy (which holds a PAT) is never committed.
+
+The samples in this repository build against the SDK by project reference and do not need this feed.
