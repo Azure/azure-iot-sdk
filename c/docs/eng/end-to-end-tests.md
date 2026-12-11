@@ -528,3 +528,5 @@ Schannel), on every pull request and main run of its workflow.
    devices, provision more via
    `New-AzIotTestEnvironment -DpsX509IndividualEnrollments <N>` and thread the
    extra registration ids/material through.
+
+<!-- Merge queue test. -->
