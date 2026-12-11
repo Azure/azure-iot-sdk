@@ -64,6 +64,10 @@ each entry point below. All pipelines also support **Run pipeline**.
    `azureLocation` (default `centraluseuap`) sets the region of the environments
    the pipelines provision; the shared environment's region is fixed.
 3. Ensure the organization has Microsoft-hosted parallel-job capacity.
+   `ci-c-e2e` runs on the Managed DevOps Pool `azure-iot-sdk-c-e2e` instead
+   (`agentPool` in `templates/jobs-c-e2e.yml`), whose images have the aliases
+   `ubuntu-24.04`, `ubuntu-latest`, `windows-2025` and `windows-latest`. Authorize
+   the pipeline to use that agent pool.
    Longhaul requests a 360-minute job, so the agent entitlement must permit that
    duration; Azure DevOps' free private-project hosted jobs are limited to
    60 minutes. Shorten `durationMinutes` to leave time for build/reporting if

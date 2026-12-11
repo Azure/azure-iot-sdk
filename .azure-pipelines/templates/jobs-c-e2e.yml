@@ -23,6 +23,12 @@ parameters:
     default: false
   - name: sharedKeyVault
     type: string
+  # The Managed DevOps Pool all jobs run on, past the organization's Microsoft-hosted parallel jobs.
+  # A job picks its image with the demand ImageOverride, matched against the pool's image aliases
+  # (ubuntu-24.04, ubuntu-latest, windows-2025, windows-latest).
+  - name: agentPool
+    type: string
+    default: azure-iot-sdk-c-e2e
   # One test job each. Device index of a group: osIndex * 4 + groupIndex (0..11).
   - name: platforms
     type: object
@@ -133,7 +139,8 @@ jobs:
   - job: changes
     displayName: Detect relevant changes
     pool:
-      vmImage: ubuntu-latest
+      name: ${{ parameters.agentPool }}
+      demands: ImageOverride -equals ubuntu-latest
     steps:
       - template: steps-detect-changes.yml
         parameters:
@@ -167,7 +174,8 @@ jobs:
         condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
         timeoutInMinutes: ${{ suite.timeoutInMinutes }}
         pool:
-          vmImage: ubuntu-24.04
+          name: ${{ parameters.agentPool }}
+          demands: ImageOverride -equals ubuntu-24.04
         variables:
           - template: variables-e2e-resource-group.yml
             parameters:
@@ -221,7 +229,8 @@ jobs:
             preset: ${{ platform.preset }}
             osIndex: ${{ platform.osIndex }}
     pool:
-      vmImage: $(vmImage)
+      name: ${{ parameters.agentPool }}
+      demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-e2e-test.yml
         parameters:
@@ -256,7 +265,8 @@ jobs:
             groupIndex: ${{ platform.groupIndex }}
             tests: e2e_csr
     pool:
-      vmImage: $(vmImage)
+      name: ${{ parameters.agentPool }}
+      demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-e2e-test.yml
         parameters:
@@ -289,7 +299,8 @@ jobs:
             adapter: ${{ leg.adapter }}
             slot: ${{ leg.slot }}
     pool:
-      vmImage: $(vmImage)
+      name: ${{ parameters.agentPool }}
+      demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-samples-test.yml
         parameters:
@@ -323,7 +334,8 @@ jobs:
             adapter: ${{ leg.adapter }}
             slot: ${{ leg.slot }}
     pool:
-      vmImage: $(vmImage)
+      name: ${{ parameters.agentPool }}
+      demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-samples-test.yml
         parameters:
@@ -355,7 +367,8 @@ jobs:
           target: esp32s3
           groupIndex: 2
     pool:
-      vmImage: ubuntu-24.04
+      name: ${{ parameters.agentPool }}
+      demands: ImageOverride -equals ubuntu-24.04
     variables:
       deviceDirectory: $(Agent.TempDirectory)/esp32-device
     steps:
@@ -430,7 +443,8 @@ jobs:
     condition: and(eq(dependencies.test.result, 'Succeeded'), ne(variables['Build.Reason'], 'PullRequest'), not(startsWith(variables['Build.SourceBranch'], 'refs/heads/gh-readonly-queue/')))
     timeoutInMinutes: 30
     pool:
-      vmImage: ubuntu-24.04
+      name: ${{ parameters.agentPool }}
+      demands: ImageOverride -equals ubuntu-24.04
     steps:
       - checkout: self
         fetchDepth: '1'
@@ -511,6 +525,9 @@ jobs:
           displayName: Delete test resources (${{ suite.suite }})
           setupJob: ${{ suite.setupJob }}
           dependsOn: [ '${{ suite.setupJob }}', '${{ suite.testJob }}' ]
+          pool:
+            name: ${{ parameters.agentPool }}
+            demands: ImageOverride -equals ubuntu-24.04
 
   - ${{ if parameters.sharedEnvironment }}:
     - template: jobs-e2e-gate.yml
@@ -518,9 +535,15 @@ jobs:
         displayName: C e2e gate
         teardownJobs: []
         jobs: [test, test_csr, esp32_qemu, samples, samples_csr]
+        pool:
+          name: ${{ parameters.agentPool }}
+          demands: ImageOverride -equals ubuntu-latest
   - ${{ else }}:
     - template: jobs-e2e-gate.yml
       parameters:
         displayName: C e2e gate
         teardownJobs: [teardown, teardown_csr, teardown_samples, teardown_samples_csr]
         jobs: [setup, setup_csr, setup_samples, setup_samples_csr, test, test_csr, esp32_qemu, samples, samples_csr]
+        pool:
+          name: ${{ parameters.agentPool }}
+          demands: ImageOverride -equals ubuntu-latest
