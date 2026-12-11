@@ -221,10 +221,10 @@ ended and what it returned. User builds compile them out: unless
 are no-ops and the samples are unchanged. With it, the sample writes unbuffered output and prints
 `sample-pipeline: begin` and `sample-pipeline: end rc=<rc>` at the start of a stdout line. It records
 SIGINT, SIGTERM and (Windows) CTRL_BREAK as a stop request for a loop that checks
-`sample_is_stop_requested()`; a signal prints no marker. Only a call to
-`sample_pipeline_checks_request_stop(reason)` prints `sample-pipeline: stop <reason>`: the
-software updates samples, which otherwise run until interrupted, call it once an update's final
-report is settled.
+`sample_is_stop_requested()`, as `sample_run_deadline_has_time_left()` does; a signal prints no
+marker. Only a call to `sample_pipeline_checks_request_stop(reason)` prints
+`sample-pipeline: stop <reason>`: the software updates samples, which otherwise run until
+interrupted, call it once an update's final report is settled.
 
 CI runs the connecting samples against real mqttv3 and mqttv5 hubs this way, and the software
 updates samples against Device Update: see

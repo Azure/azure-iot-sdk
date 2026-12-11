@@ -353,9 +353,13 @@ void sample_sleep_until_tick_end(uint64_t tick_start_ms, uint32_t tick_ms);
  */
 #define SAMPLE_CONNECT_TIMEOUT_MS 180000u
 
+/** @brief Longest wait, once a sample's loop ended, for its send in flight to complete. */
+#define SAMPLE_SEND_COMPLETION_TIMEOUT_MS 5000u
+
 /**
  * @brief How long a sample runs: up to SAMPLE_CONNECT_TIMEOUT_MS to connect, then a fixed time
- * from the first connect, so a slow DPS registration does not shorten the run.
+ * from the first connect, so a slow DPS registration does not shorten the run. A stop request ends
+ * it early.
  */
 typedef struct
 {
@@ -377,7 +381,8 @@ void sample_run_deadline_start(sample_run_deadline* deadline, uint32_t run_ms);
  *
  * @param[in,out] deadline     From sample_run_deadline_start().
  * @param[in]     is_connected Whether the client is CONNECTED now.
- * @return false once the run is over, or when the client did not connect in time (printed).
+ * @return false once the run is over, when the client did not connect in time, or once a stop was
+ * requested (sample_is_stop_requested(); printed).
  */
 bool sample_run_deadline_has_time_left(sample_run_deadline* deadline, bool is_connected);
 
