@@ -19,6 +19,7 @@
 #include <openssl/bn.h>
 #include <openssl/param_build.h>
 #include <openssl/core_names.h>
+#include <openssl/rand.h>
 
 /* Build an EVP_PKEY (RSA public key) from raw big-endian modulus + exponent.
  * Returns NULL on failure; caller frees with EVP_PKEY_free. */
@@ -212,12 +213,24 @@ static az_iot_result openssl_sha256_final(
   return result;
 }
 
+/** @brief az_iot_crypto::random_bytes from the OpenSSL default DRBG. */
+static az_iot_result openssl_random_bytes(const az_iot_crypto* self, uint8_t* out, size_t len)
+{
+  (void)self;
+  if ((out == NULL && len != 0) || len > (size_t)INT_MAX)
+  {
+    return AZ_IOT_ERR_INVALID_ARG;
+  }
+  return len == 0 || RAND_bytes(out, (int)len) == 1 ? AZ_IOT_OK : AZ_IOT_ERR_INTERNAL;
+}
+
 static const az_iot_crypto k_openssl = {
   .version = AZ_IOT_CRYPTO_VERSION,
   .sha256_init = openssl_sha256_init,
   .sha256_update = openssl_sha256_update,
   .sha256_final = openssl_sha256_final,
   .verify_rs256 = openssl_verify_rs256,
+  .random_bytes = openssl_random_bytes,
 };
 
 const az_iot_crypto* az_iot_crypto_openssl(void) { return &k_openssl; }
