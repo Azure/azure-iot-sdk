@@ -56,7 +56,6 @@
 #include <share.h>
 #include <windows.h>
 #else
-#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -709,17 +708,17 @@ static void check_proxy_tunnel(void)
 }
 
 #if defined(AZ_IOT_E2E_SAMPLES_SWTPM)
-/** @brief Starts swtpm on a port of its own, its state in a new directory; sets AZ_IOT_TPM_TCTI. */
+/** @brief Starts swtpm on a port of its own, its state in a new directory under /tmp (Ubuntu's
+ * swtpm AppArmor profile allows only /tmp and the home directory); sets AZ_IOT_TPM_TCTI. */
 static void start_swtpm(void)
 {
   unsigned const port = 12000u + ((unsigned)getpid() % 10000u) * 2u;
-  char state[512];
-  char tpmstate[600];
+  char state[] = "/tmp/az-iot-e2e-swtpm-XXXXXX";
+  char tpmstate[64];
   char server[64];
   char control[64];
   char tcti[64];
-  (void)snprintf(state, sizeof(state), "%s/swtpm-%ld", s_run.work_directory, (long)getpid());
-  assert_int_equal(mkdir(state, 0700), 0);
+  assert_non_null(mkdtemp(state));
   (void)snprintf(tpmstate, sizeof(tpmstate), "dir=%s", state);
   (void)snprintf(server, sizeof(server), "type=tcp,port=%u,bindaddr=127.0.0.1", port);
   (void)snprintf(control, sizeof(control), "type=tcp,port=%u,bindaddr=127.0.0.1", port + 1u);
