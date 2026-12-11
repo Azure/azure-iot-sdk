@@ -819,7 +819,7 @@ static void register_and_save_assignment(void)
 }
 
 /* What each sample does and how long it runs: samples/<group>/<name>/main.c. Each waits up to
- * 180 s to connect (SAMPLE_CONNECT_TIMEOUT_MS, DPS included). The unified ones but file_upload run
+ * 360 s to connect (SAMPLE_CONNECT_TIMEOUT_MS, DPS included). The unified ones but file_upload run
  * for 60 s once connected unless stopped, so the test stops them once their work is seen. */
 static const e2e_sample k_samples[] = {
   /* Telemetry every 5 s: {"temp":23}, multithreaded {"sensor":n,"temp":t}. */
@@ -830,7 +830,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     NULL,
     NULL,
-    300,
+    480,
     NULL,
     true },
   { "unified_connect_first",
@@ -840,7 +840,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     NULL,
     NULL,
-    300,
+    480,
     NULL,
     true },
   { "unified_websockets",
@@ -850,7 +850,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     NULL,
     NULL,
-    300,
+    480,
     NULL,
     true },
   { "unified_proxy",
@@ -860,7 +860,7 @@ static const e2e_sample k_samples[] = {
     note_proxy_log_end,
     NULL,
     check_proxy_tunnel,
-    300,
+    480,
     NULL,
     true },
   { "unified_multithreaded_telemetry",
@@ -870,7 +870,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     NULL,
     NULL,
-    300,
+    480,
     NULL,
     true },
   /* Listen; twin_get_patch reports {"sample":"hello"} on each connect. */
@@ -881,7 +881,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     wait_for_twin_round,
     check_twin_reported_property,
-    300,
+    480,
     NULL,
     true },
   { "unified_direct_method_responder",
@@ -891,7 +891,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     invoke_echo,
     NULL,
-    300,
+    480,
     NULL,
     true },
   { "unified_direct_method_slow_responder",
@@ -901,7 +901,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     invoke_slow_echo,
     NULL,
-    300,
+    480,
     NULL,
     true },
   { "unified_c2d_receiver",
@@ -911,7 +911,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     send_cloud_to_device_message,
     check_cloud_to_device_message,
-    300,
+    480,
     NULL,
     true },
   /* One shot: connect, then an upload or one telemetry message. */
@@ -922,7 +922,7 @@ static const e2e_sample k_samples[] = {
     watch_file_upload_notifications,
     NULL,
     check_file_upload_notification,
-    360,
+    540,
     NULL,
     false },
   { "authentication_dps_sas_key",
@@ -932,7 +932,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     NULL,
     NULL,
-    300,
+    480,
     NULL,
     false },
   { "authentication_user_provided_sas_token",
@@ -942,7 +942,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     NULL,
     NULL,
-    300,
+    480,
     NULL,
     false },
   { "authentication_hsm_pkcs11",
@@ -952,7 +952,7 @@ static const e2e_sample k_samples[] = {
     NULL,
     NULL,
     NULL,
-    300,
+    480,
     NULL,
     false },
   /* Registration over HTTPS (120 s at most), connect (60 s), one message (60 s). */
@@ -985,7 +985,7 @@ static const e2e_sample k_samples[] = {
     remove_certificate_files,
     NULL,
     NULL,
-    300,
+    480,
     "[dps_csr] telemetry sent with operational certificate",
     false },
   { "authentication_custom_certificate_provider",
@@ -995,7 +995,7 @@ static const e2e_sample k_samples[] = {
     remove_certificate_files,
     NULL,
     NULL,
-    300,
+    480,
     "[custom_cert] connected with operational identity",
     false },
   { "authentication_dps_persist_assignment",
@@ -1005,7 +1005,7 @@ static const e2e_sample k_samples[] = {
     register_and_save_assignment,
     NULL,
     NULL,
-    300,
+    480,
     "(restored assignment)",
     false },
   { "authentication_hub_renew",
@@ -1015,7 +1015,7 @@ static const e2e_sample k_samples[] = {
     remove_certificate_files,
     NULL,
     NULL,
-    480,
+    660,
     "[hub_renew] reconnected with the renewed operational certificate",
     false },
   { "authentication_dps_sas_key_issued_cert",
@@ -1025,7 +1025,7 @@ static const e2e_sample k_samples[] = {
     remove_certificate_files,
     NULL,
     NULL,
-    300,
+    480,
     NULL,
     false },
 };
@@ -1076,7 +1076,7 @@ static void the_sample_runs_and_the_service_sees_its_work(void** state)
   }
 
   start_sample(NULL);
-  /* The service-side waits below start once connected: connecting may take up to 180 s. */
+  /* The service-side waits below start once connected: connecting may take up to 360 s. */
   if (sample->action != NULL || sample->runs_until_stopped)
   {
     if (!az_iot_e2e_process_wait_for_output(

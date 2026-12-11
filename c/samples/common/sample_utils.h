@@ -348,10 +348,10 @@ void sample_sleep_until_tick_end(uint64_t tick_start_ms, uint32_t tick_ms);
 
 /**
  * @brief Longest wait for a connection client to reach CONNECTED after open(), DPS registration
- * included. One DPS registration can take over 60 s when the service retries a request, so this
- * allows for two such retries.
+ * included. DPS assignment can remain pending beyond 180 s, so allow the e2e suites' 300 s DPS
+ * budget plus 60 s for the hub connection.
  */
-#define SAMPLE_CONNECT_TIMEOUT_MS 180000u
+#define SAMPLE_CONNECT_TIMEOUT_MS 360000u
 
 /** @brief Longest wait, once a sample's loop ended, for its send in flight to complete. */
 #define SAMPLE_SEND_COMPLETION_TIMEOUT_MS 5000u
