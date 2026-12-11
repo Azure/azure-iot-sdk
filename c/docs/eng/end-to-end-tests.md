@@ -416,12 +416,14 @@ resource group once: those survive the namespace, so the pipeline creates none a
 assignment write unless the namespace identity changes.
 
 [`ci-c-e2e-mqttv5.yml`](../../../.azure-pipelines/ci-c-e2e-mqttv5.yml) runs the mqttv5 suites and
-the [samples](#samples-on-an-mqttv5-hub) on that environment, one job per suite and OS (Linux, and Windows with MSVC: Paho over OpenSSL 4.1.0,
-az_mqtt over Schannel; custody is Linux only, see [Not run on Windows](#not-run-on-windows)), each
-with its own device. The twin, transport and custom topic suites run one job per
-adapter and per shard instead (`AZ_IOT_TEST_SHARD=<index>/<count>`, see
-[`test_shard.h`](../../tests/support/test_shard.h)), each with its own device, so their cases run in
-parallel. The jobs rely on the namespace repair's schedule (above). Each job reads secrets
+the [samples](#samples-on-an-mqttv5-hub) on that environment, on Linux and Windows (MSVC: Paho over
+OpenSSL 4.1.0, az_mqtt over Schannel; custody is Linux only, see
+[Not run on Windows](#not-run-on-windows)). Four jobs per OS each run a few suites one after the
+other (variable `suites`, `<suite>:<adapter>[:<shard>]`), about 11-14 minutes of tests per job, each
+suite run with its own device; the twin, transport and custom topic suites run per adapter, in
+different jobs. A shard (`AZ_IOT_TEST_SHARD=<index>/<count>`, see
+[`test_shard.h`](../../tests/support/test_shard.h)) can split a suite further. The jobs rely on
+the namespace repair's schedule (above). Each job reads secrets
 `E2E-MQTTV5-SHARED-GROUP-CA`, `-ID-SCOPE`, `-DPS-HOST`, `-IOTHUB-HOSTNAME` (the hub's service host
 name), `-EVENTHUB-KEYLESS-CS` and `-EVENTHUB-PARTITION-COUNT` from `sharedKeyVault` through the
 service connection (Key Vault Secrets User), and issues a device with
