@@ -1018,6 +1018,50 @@ static void hub_mqtt_v5_connect_nonce_falls_back_when_random_bytes_fails(void** 
   assert_memory_not_equal(next, birth->correlation_data, sizeof(next));
 }
 
+/**
+ * @brief Draws empty and partial-block lengths through az_iot_connection_client__random_bytes()
+ * from the fallback: each fills exactly its range, overwriting the 0xAA a failed backend leaves.
+ */
+static void assert_fallback_random_bytes_stay_in_bounds(az_iot_connection_client* client)
+{
+  static const size_t lengths[] = { 0u, 1u, 7u, 8u, 9u };
+  for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); ++i)
+  {
+    size_t const len = lengths[i];
+    uint8_t guarded[1u + 9u + 1u];
+    memset(guarded, 0x5C, sizeof(guarded));
+    memset(guarded + 1, 0xAA, len);
+    az_iot_connection_client__random_bytes(client, guarded + 1, len);
+
+    assert_int_equal(guarded[0], 0x5C);
+    for (size_t b = 1u + len; b < sizeof(guarded); ++b)
+    {
+      assert_int_equal(guarded[b], 0x5C);
+    }
+    uint8_t scribbled[9];
+    memset(scribbled, 0xAA, sizeof(scribbled));
+    /* One byte can be 0xAA by chance; seven or more cannot, in practice. */
+    if (len >= 7u)
+    {
+      assert_memory_not_equal(guarded + 1, scribbled, len);
+    }
+  }
+}
+
+static void random_bytes_without_a_backend_fill_only_the_requested_length(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  assert_fallback_random_bytes_stay_in_bounds(fx->client);
+}
+
+static void random_bytes_after_a_backend_failure_fill_only_the_requested_length(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  g_random_crypto.fail = true;
+  assert_fallback_random_bytes_stay_in_bounds(fx->client);
+  assert_int_equal(g_random_crypto.calls, 5);
+}
+
 /* A failed dev/presence SUBACK drained after a server DISCONNECT in the same process_loop belongs
  * to the ending session: the DISCONNECT's transition, code and Reason String stand. */
 static void hub_mqtt_v5_suback_failure_after_a_server_disconnect_is_ignored(void** state)
@@ -5136,6 +5180,12 @@ int main(void)
         teardown),
     cmocka_unit_test_setup_teardown(
         hub_mqtt_v5_connect_nonce_falls_back_when_random_bytes_fails,
+        setup_mqtt_v5_with_random_crypto,
+        teardown),
+    cmocka_unit_test_setup_teardown(
+        random_bytes_without_a_backend_fill_only_the_requested_length, setup_mqtt_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        random_bytes_after_a_backend_failure_fill_only_the_requested_length,
         setup_mqtt_v5_with_random_crypto,
         teardown),
     cmocka_unit_test_setup_teardown(
