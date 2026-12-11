@@ -45,9 +45,12 @@ jobs:
       - pwsh: |
           $ErrorActionPreference = 'Stop'
           $relevant = $true
-          if ($env:BUILD_REASON -eq 'PullRequest') {
+          # A PR validation build checks out a merge commit, and a merge queue entry (a CI run of its
+          # gh-readonly-queue/* branch) is one squash commit on its predecessor.
+          if ($env:BUILD_REASON -eq 'PullRequest' -or
+              $env:BUILD_SOURCEBRANCH -like 'refs/heads/gh-readonly-queue/*') {
             $files = @(git diff --name-only HEAD^1 HEAD)
-            if ($LASTEXITCODE -ne 0) { throw 'Could not determine PR changes.' }
+            if ($LASTEXITCODE -ne 0) { throw 'Could not determine the changes.' }
             $relevant = @($files | Where-Object {
               ($_ -match '^(dotnet|common)/' -and $_ -notmatch '\.md$') -or
               $_ -in @('c/eng/e2e-mqttv5-adr-namespace.ps1',
@@ -168,7 +171,7 @@ jobs:
           condition: always()
           inputs:
             targetPath: $(Common.TestResultsDirectory)/mqttv5
-            artifact: test-report-mqttv5-$(Agent.OS)
+            artifact: test-report-mqttv5-$(Agent.OS)-$(System.JobAttempt)
 
   - ${{ else }}:
     # One job per MQTTv5 longhaul scenario (LonghaulScenarioTests.cs), in parallel on this run's hub.
@@ -237,7 +240,7 @@ jobs:
           condition: always()
           inputs:
             targetPath: $(Common.TestResultsDirectory)
-            artifact: test-report-$(scenario)-$(Agent.OS)
+            artifact: test-report-$(scenario)-$(Agent.OS)-$(System.JobAttempt)
 
   - ${{ if not(parameters.sharedEnvironment) }}:
     - job: teardown

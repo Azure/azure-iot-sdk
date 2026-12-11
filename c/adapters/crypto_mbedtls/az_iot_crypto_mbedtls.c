@@ -313,12 +313,30 @@ static az_iot_result psa_sha256_final(
   return hash_len == AZ_IOT_SHA256_SIZE ? AZ_IOT_OK : AZ_IOT_ERR_INTERNAL;
 }
 
+/** @brief az_iot_crypto::random_bytes from the PSA Crypto random generator. */
+static az_iot_result psa_random_bytes(const az_iot_crypto* self, uint8_t* out, size_t len)
+{
+  (void)self;
+  if (out == NULL && len != 0)
+  {
+    return AZ_IOT_ERR_INVALID_ARG;
+  }
+  if (len == 0)
+  {
+    return AZ_IOT_OK;
+  }
+  return psa_crypto_init() == PSA_SUCCESS && psa_generate_random(out, len) == PSA_SUCCESS
+      ? AZ_IOT_OK
+      : AZ_IOT_ERR_INTERNAL;
+}
+
 static const az_iot_crypto k_mbedtls = {
   .version = AZ_IOT_CRYPTO_VERSION,
   .sha256_init = psa_sha256_init,
   .sha256_update = psa_sha256_update,
   .sha256_final = psa_sha256_final,
   .verify_rs256 = psa_verify_rs256,
+  .random_bytes = psa_random_bytes,
 };
 
 const az_iot_crypto* az_iot_crypto_mbedtls(void) { return &k_mbedtls; }

@@ -5,7 +5,7 @@
 /* SPDX-License-Identifier: MIT */
 /**
  * @file az_iot_crypto.h
- * @brief Cryptographic backend: SHA-256 and RS256 verification.
+ * @brief Cryptographic backend: SHA-256, RS256 verification and random bytes.
  *
  * Set once on the connection client (az_iot_connection_client_options::crypto);
  * every feature that needs crypto uses it. Shipped backends:
@@ -109,6 +109,22 @@ extern "C"
         size_t data_len,
         const uint8_t* signature,
         size_t signature_len);
+
+    /**
+     * @brief Fills @p out with @p len bytes from a cryptographically secure
+     * random number generator. Optional.
+     *
+     * The mqttv5 connection nonce, request correlation ids and direct method
+     * ready ids are drawn from it. When it is NULL or fails, they come from a
+     * non-cryptographic generator seeded by the monotonic clock, which can
+     * repeat its sequence after a reboot with deterministic timing.
+     *
+     * @param[in]  self Backend.
+     * @param[out] out  Destination; may be NULL when @p len is 0.
+     * @param[in]  len  Bytes to write.
+     * @return AZ_IOT_OK, or an error when no secure bytes are available.
+     */
+    az_iot_result (*random_bytes)(const az_iot_crypto* self, uint8_t* out, size_t len);
   };
 
 #ifdef __cplusplus

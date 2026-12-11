@@ -262,9 +262,11 @@ ctest --test-dir build/windows-msvc-debug -C Debug -R e2e --output-on-failure
 
 [`.azure-pipelines/ci-c-e2e.yml`](../../../.azure-pipelines/ci-c-e2e.yml)
 ([`templates/jobs-c-e2e.yml`](../../../.azure-pipelines/templates/jobs-c-e2e.yml)) runs on every
-pull request to `main` and `releases/public-preview`, nightly (11:00 UTC on `main`, 14:00 UTC on
-`releases/public-preview`) and on demand. It has no push trigger: both branches require pull
-requests to be up to date and squash-merged. A `changes` job skips the work of a pull request that
+pull request to `main` and `releases/public-preview` that is not a draft (a draft runs once it
+is marked ready for review), every merge queue entry of either (its
+`gh-readonly-queue/<branch>/*` branch, like a pull request), nightly (11:00 UTC on `main`, 14:00 UTC on
+`releases/public-preview`) and on demand. It has no push trigger: what merges is what a pull request
+or merge queue run tested. A `changes` job skips the work of a pull request or merge queue entry that
 changes nothing under `c/`, `common/` (Markdown aside) or `.azure-pipelines/`, and the `gate` job
 (**C e2e gate**) is the single result to require.
 
@@ -274,19 +276,17 @@ changes nothing under `c/`, `common/` (Markdown aside) or `.azure-pipelines/`, a
 | `setup_csr` | ubuntu | scheduled and manual runs only: provisions a certificate-management resource group (IoT Hub + DPS linked to Azure Device Registration) and publishes its encrypted test configuration |
 | `setup_samples` | ubuntu | scheduled and manual runs only: provisions the samples' resource group (IoT Hub + DPS + Event Hubs, file upload) |
 | `setup_samples_csr` | ubuntu | scheduled and manual runs only: provisions the CSR samples' certificate-management resource group |
-| `openssl` | windows, ubuntu | builds OpenSSL 4.1.0 into the pipeline cache once per image |
-| `test` | ubuntu (OpenSSL 3.0 and 4.1.0) + windows (4.1.0), 4 groups each | builds the e2e tests, materializes its device's X.509 material, and runs its group: `core` (every e2e suite but the three below, plus custody on Linux), `transport_paho`, `transport_az_mqtt`, `sas` (both adapters) |
+| `test` | ubuntu (OpenSSL 3.0 and 4.1.0) + windows (4.1.0) | restores OpenSSL 4.1.0 from the pipeline cache (builds it on a miss), builds the e2e tests once, and runs four groups at the same time, each in its own process on its own device: `core` (every e2e suite but the three below, plus custody on Linux), `transport_paho`, `transport_az_mqtt`, `sas` (both adapters). Each line of a group's output is prefixed with its name. The OpenSSL 3.0 job publishes `coverage-trace-e2e` when every group passed |
 | `test_csr` | ubuntu (OpenSSL 3.0) + windows (4.1.0) | builds and runs the CSR suites (`e2e_csr`, both adapters) on its own bootstrap device; the Linux job publishes `coverage-trace-e2e-csr` |
-| `coverage` | ubuntu | merges the four OpenSSL 3.0 groups' tracefiles into `coverage-trace-e2e`, only when every `test` job passed |
 | `coverage_combined` | ubuntu | not on pull requests, nor in the gate: the combined coverage report ([code-coverage.md](code-coverage.md#nightly-combined-coverage)) |
 | `esp32_qemu` | ubuntu, esp32, esp32c3 and esp32s3 (matrix) | the ESP32 IoT Hub sample in QEMU, always on the shared environment ([ESP32 in QEMU](#esp32-in-qemu)) |
-| `samples` | ubuntu + windows, 2 adapters x 2 shards each | the connecting samples (`samples_mqttv3`, [Samples](#samples)) |
+| `samples` | ubuntu + windows, 2 adapters each | the connecting samples (`samples_mqttv3`, [Samples](#samples)) |
 | `samples_csr` | ubuntu + windows, 2 adapters each | the certificate-management samples (`samples_csr`) |
 | `teardown`, `teardown_csr`, `teardown_samples`, `teardown_samples_csr` | ubuntu | scheduled and manual runs only: delete the resource groups, even when a job failed or the run was canceled |
 
-Each `test` job has its own device (index os-index * 4 + group-index) and Event Hubs consumer
-group, so the groups run in parallel without sharing a device, twin or reader quota (Event Hubs
-allows 5 readers per partition per consumer group).
+Each group of a `test` job has its own device (index os-index * 4 + group-index) and Event Hubs
+consumer group, so the groups run in parallel without sharing a device, twin or reader quota (Event
+Hubs allows 5 readers per partition per consumer group).
 
 **Local authentication disabled.** The tests reach the hub and the Event Hub with Microsoft Entra
 tokens only. Each job takes the pipeline service connection principal's tokens for
@@ -308,7 +308,7 @@ is set, and with its connection string otherwise.
 `IOT_DPS_CONNECTION_STRING`), grants the principal **IoT Hub Data Contributor** on the hub,
 **Device Provisioning Service Data Contributor** on the DPS (and waits until the DPS accepts its
 token) and **Azure Event Hubs Data Receiver** on the Event Hub, and creates one
-consumer group per job (`e2e-<index>`). Those role assignments take up to five minutes to apply,
+consumer group per device (`e2e-<index>`). Those role assignments take up to five minutes to apply,
 so each test job waits until five minutes after them before it runs the suites. The configuration
 is published encrypted, its key passed to the test jobs as a secret output.
 
@@ -334,7 +334,7 @@ symmetric-key enrollment group. Its secrets:
 
 The principal needs **Key Vault Secrets User** on the vault, **IoT Hub Data Contributor** on the
 hub, **Device Provisioning Service Data Contributor** on the DPS and **Azure Event Hubs Data Receiver** on the Event Hub, which needs consumer groups
-`e2e-0`..`e2e-11` and, for the samples, `samples-0`..`samples-7`. Jobs pick consumer groups from the build ID and device index, so a run uses
+`e2e-0`..`e2e-11` and, for the samples, `samples-0`..`samples-3`. Jobs pick consumer groups from the build ID and device index, so a run uses
 each at most twice. The hub routes device messages to that Event Hub and to the built-in
 endpoint, and needs file upload with notifications. The TPM suite deletes its enrollment and
 device; other devices the runs register stay in the shared hub. Pull requests from forks get no
@@ -416,12 +416,14 @@ resource group once: those survive the namespace, so the pipeline creates none a
 assignment write unless the namespace identity changes.
 
 [`ci-c-e2e-mqttv5.yml`](../../../.azure-pipelines/ci-c-e2e-mqttv5.yml) runs the mqttv5 suites and
-the [samples](#samples-on-an-mqttv5-hub) on that environment, one job per suite and OS (Linux, and Windows with MSVC: Paho over OpenSSL 4.1.0,
-az_mqtt over Schannel; custody is Linux only, see [Not run on Windows](#not-run-on-windows)), each
-with its own device. The twin, transport and custom topic suites run one job per
-adapter and per shard instead (`AZ_IOT_TEST_SHARD=<index>/<count>`, see
-[`test_shard.h`](../../tests/support/test_shard.h)), each with its own device, so their cases run in
-parallel. The jobs rely on the namespace repair's schedule (above). Each job reads secrets
+the [samples](#samples-on-an-mqttv5-hub) on that environment, on Linux and Windows (MSVC: Paho over
+OpenSSL 4.1.0, az_mqtt over Schannel; custody is Linux only, see
+[Not run on Windows](#not-run-on-windows)). Four jobs per OS each run a few suites one after the
+other (variable `suites`, `<suite>:<adapter>[:<shard>]`), about 11-14 minutes of tests per job, each
+suite run with its own device; the twin, transport and custom topic suites run per adapter, in
+different jobs. A shard (`AZ_IOT_TEST_SHARD=<index>/<count>`, see
+[`test_shard.h`](../../tests/support/test_shard.h)) can split a suite further. The jobs rely on
+the namespace repair's schedule (above). Each job reads secrets
 `E2E-MQTTV5-SHARED-GROUP-CA`, `-ID-SCOPE`, `-DPS-HOST`, `-IOTHUB-HOSTNAME` (the hub's service host
 name), `-EVENTHUB-KEYLESS-CS` and `-EVENTHUB-PARTITION-COUNT` from `sharedKeyVault` through the
 service connection (Key Vault Secrets User), and issues a device with
@@ -441,7 +443,7 @@ DPS too, with `-IOTHUB-HOSTNAME`, `-ID-SCOPE`, `-DPS-HOST` and `-DPS-CS` (a DPS 
 string with `EnrollmentWrite`): its tests create individual enrollments with random IDs and delete
 them and their devices, even when a test fails; a canceled job leaves its current ones in the shared
 hub and DPS. They read no telemetry. Triggers: pull requests to
-`releases/public-preview` (the jobs skip when no C or pipeline input changed; the gate job always
+`releases/public-preview` and its merge queue entries (the jobs skip when no C or pipeline input changed; the gate job always
 reports); daily at 14:30 UTC on `releases/public-preview`; manual.
 
 > **Software updates e2e** runs in its own Azure Pipelines pipeline
@@ -541,17 +543,15 @@ Each test:
 CI: the `samples` and `samples_csr` jobs of [`ci-c-e2e`](#ci-c-e2e-azure-pipelines), with the
 service connection principal's Microsoft Entra tokens ([`run-c-samples.ps1`](../../../.azure-pipelines/scripts/run-c-samples.ps1)).
 
-- Jobs: {ubuntu-24.04, windows-latest} x {paho, az_mqtt} x shard {0, 1}, with the image's OpenSSL.
-  Shard 0 is telemetry, connect_first, websockets, proxy, multithreaded_telemetry, dps_sas_key
-  and user_provided_sas_token; shard 1 the rest. A job runs its samples one after the other on
-  its device.
-- Slot = os-index * 4 + adapter-index * 2 + shard (0..7). Each job reads events on consumer group
+- Jobs: {ubuntu-24.04, windows-latest} x {paho, az_mqtt}, with the image's OpenSSL. A job runs
+  its adapter's samples one after the other on its device.
+- Slot = os-index * 2 + adapter-index (0..3). Each job reads events on consumer group
   `samples-<slot>`.
 - Pull requests use the shared environment: device index = slot, registration ID
   `ci-ado-samples-<build>-<attempt>-<slot>` (`e2e-shared-device.ps1 -EntraAuthentication`).
-- Scheduled and manual runs provision `CSDKE2ESamples-Ado-<project>-<build>` (8 X.509
+- Scheduled and manual runs provision `CSDKE2ESamples-Ado-<project>-<build>` (4 X.509
   enrollments, the SAS group, file upload, device messages routed to an Event Hub with consumer
-  groups `samples-0`..`samples-7`) and always delete it. Its own hub, since the samples' file-upload
+  groups `samples-0`..`samples-3`) and always delete it. Its own hub, since the samples' file-upload
   watchers would compete with the e2e tests'.
 - Each job publishes its JUnit and, as an artifact, each sample's `sample-output.log` and the
   proxy log.
@@ -694,7 +694,7 @@ after `Retry-After` or 2, 4, 8, 16 s (at most 60 s), with a warning per retry; a
 CI (Azure Pipelines [`ci-c-e2e-adu.yml`](../../../.azure-pipelines/ci-c-e2e-adu.yml), each step in
 [`run-c-e2e-adu.ps1`](../../../.azure-pipelines/scripts/run-c-e2e-adu.ps1)) runs on the shared mqttv5
 environment, whose ADR namespace is linked to a Device Update instance, on pull requests to
-`releases/public-preview` touching `c/` or `.azure-pipelines/`; nightly; manual. Its gate job always
+`releases/public-preview` and its merge queue entries touching `c/` or `.azure-pipelines/`; nightly; manual. Its gate job always
 reports. The namespace repair (`e2e-mqttv5-adr-namespace.yml`, above) also restores the Software
 Update link. The `offers` job ensures the standing offers (`New-SuE2EOffers -RunId
 "s$(Get-SuE2EFixtureTag)" -Reuse`; seconds once staged) and passes their state on. The `e2e_su`
