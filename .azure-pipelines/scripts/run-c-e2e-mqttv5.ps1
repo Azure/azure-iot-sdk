@@ -90,7 +90,8 @@ function Get-SuiteRun([string]$Specification) {
         Shard = $shard; ShardIndex = $shardIndex; ShardCount = $shardCount; Samples = $samples
         Targets = $targets; LegTag = $legTag
         TestSelection = if ($samples) { @('-L', 'samples_mqttv5', '-R', "_$adapterName$") } elseif ($adapter) { @('-R', "^$($targets[0])$") } else { @('-R', "e2e_mqttv5_$suiteName") }
-        DeviceDirectory = Join-Path $env:E2E_DEVICE_DIRECTORY "$suiteName-$legTag"
+        # Build has no E2E_DEVICE_DIRECTORY.
+        DeviceDirectory = if ($env:E2E_DEVICE_DIRECTORY) { Join-Path $env:E2E_DEVICE_DIRECTORY "$suiteName-$legTag" }
     }
 }
 
