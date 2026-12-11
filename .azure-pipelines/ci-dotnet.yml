@@ -3,7 +3,8 @@
 
 # No path filters: this pipeline is a required check, so it reports on every PR and merge queue
 # entry (a new branch, which a path filter would not trigger), and skips the tests itself when
-# nothing relevant changed (also on main). PR and merge queue runs test on the shared, long-lived
+# nothing relevant changed (not on main,
+# where one push can carry several commits). PR and merge queue runs test on the shared, long-lived
 # environment; main, scheduled and manual runs provision their own (parameter environment).
 trigger:
   branches:

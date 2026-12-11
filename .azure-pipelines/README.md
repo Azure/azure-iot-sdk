@@ -36,8 +36,8 @@ each entry point below. All pipelines also support **Run pipeline**.
    PR changes none of their inputs. Do not add a path filter to these required
    pipeline definitions: a required check that never runs blocks the PR. Their CI
    triggers include GitHub's merge queue branches (`gh-readonly-queue/main/*`), new
-   branches that a path filter would not trigger; such runs, and pushes to `main`,
-   skip their work like a PR when their commit changes none of their inputs.
+   branches that a path filter would not trigger; such runs skip their work like a
+   PR when their commit changes none of their inputs. Pushes to `main` always run.
    The e2e pipelines need the service connection, which fork PR builds should not
    get (see 4), so fork PRs that change their inputs cannot pass them as-is.
 2. Use the Azure Resource Manager service connection named
