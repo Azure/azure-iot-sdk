@@ -110,20 +110,15 @@ parameters:
         openssl: 4.1.0
         preset: windows-msvc-debug
         groupIndex: 1
-  # The samples jobs: OS x adapter x shard, each on the device and consumer group (samples-<slot>)
-  # of its slot (0..7). Shard 0 is the slow unified samples (scripts/run-c-samples.ps1), shard 1 the
-  # others. The image's OpenSSL, as the samples' users have.
+  # The samples jobs: OS x adapter, each on the device and consumer group (samples-<slot>) of its
+  # slot (0..3). The image's OpenSSL, as the samples' users have.
   - name: samplesLegs
     type: object
     default:
-      - { name: Linux_paho_0, vmImage: ubuntu-24.04, preset: linux-gcc-debug, adapter: paho, shard: 0, slot: 0 }
-      - { name: Linux_paho_1, vmImage: ubuntu-24.04, preset: linux-gcc-debug, adapter: paho, shard: 1, slot: 1 }
-      - { name: Linux_az_mqtt_0, vmImage: ubuntu-24.04, preset: linux-gcc-debug, adapter: az_mqtt, shard: 0, slot: 2 }
-      - { name: Linux_az_mqtt_1, vmImage: ubuntu-24.04, preset: linux-gcc-debug, adapter: az_mqtt, shard: 1, slot: 3 }
-      - { name: Windows_paho_0, vmImage: windows-latest, preset: windows-msvc-debug, adapter: paho, shard: 0, slot: 4 }
-      - { name: Windows_paho_1, vmImage: windows-latest, preset: windows-msvc-debug, adapter: paho, shard: 1, slot: 5 }
-      - { name: Windows_az_mqtt_0, vmImage: windows-latest, preset: windows-msvc-debug, adapter: az_mqtt, shard: 0, slot: 6 }
-      - { name: Windows_az_mqtt_1, vmImage: windows-latest, preset: windows-msvc-debug, adapter: az_mqtt, shard: 1, slot: 7 }
+      - { name: Linux_paho, vmImage: ubuntu-24.04, preset: linux-gcc-debug, adapter: paho, slot: 0 }
+      - { name: Linux_az_mqtt, vmImage: ubuntu-24.04, preset: linux-gcc-debug, adapter: az_mqtt, slot: 1 }
+      - { name: Windows_paho, vmImage: windows-latest, preset: windows-msvc-debug, adapter: paho, slot: 2 }
+      - { name: Windows_az_mqtt, vmImage: windows-latest, preset: windows-msvc-debug, adapter: az_mqtt, slot: 3 }
   # The CSR samples jobs: OS x adapter, each on the bootstrap identity of its slot (0..3). The
   # Windows ones, the slower builds, first.
   - name: samplesCsrLegs
@@ -282,7 +277,7 @@ jobs:
       variables:
         configKey: $[ dependencies.setup_samples.outputs['configure.configKey'] ]
     condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
-    # Build ~10 min (Windows, libcurl not cached: ~20), a shard's samples ~8 min.
+    # Build ~10 min (Windows, libcurl not cached: ~20), an adapter's samples ~13 min.
     timeoutInMinutes: 50
     strategy:
       matrix:
@@ -292,7 +287,6 @@ jobs:
             openssl: system
             preset: ${{ leg.preset }}
             adapter: ${{ leg.adapter }}
-            shard: ${{ leg.shard }}
             slot: ${{ leg.slot }}
     pool:
       vmImage: $(vmImage)

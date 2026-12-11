@@ -72,8 +72,8 @@ Remove-Item $errorFile
 
 $outFile = Join-Path $env:E2E_CONFIG_DIRECTORY 'set_test_env_vars.ps1'
 if ($samples) {
-    # Consumer groups samples-0..samples-7 of the shared Event Hub, one per samples job; the CSR
-    # samples (slots 0..3) share samples-0..samples-3 with the others.
+    # Consumer groups samples-0..samples-3 of the shared Event Hub, one per samples job; the CSR
+    # samples (slots 0..3) share them with the others.
     $slot = [int]$env:E2E_SAMPLES_SLOT
     $kind = if ($csr) { 'csr-samples' } else { 'samples' }
     & (Join-Path $PSScriptRoot '../../c/eng/e2e-shared-device.ps1') -EntraAuthentication -Csr:$csr `
