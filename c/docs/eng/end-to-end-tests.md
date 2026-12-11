@@ -262,8 +262,8 @@ ctest --test-dir build/windows-msvc-debug -C Debug -R e2e --output-on-failure
 
 [`.azure-pipelines/ci-c-e2e.yml`](../../../.azure-pipelines/ci-c-e2e.yml)
 ([`templates/jobs-c-e2e.yml`](../../../.azure-pipelines/templates/jobs-c-e2e.yml)) runs on every
-pull request to `main` and `releases/public-preview`, every `main` merge queue entry (its
-`gh-readonly-queue/main/*` branch, like a pull request), nightly (11:00 UTC on `main`, 14:00 UTC on
+pull request to `main` and `releases/public-preview`, every merge queue entry of either (its
+`gh-readonly-queue/<branch>/*` branch, like a pull request), nightly (11:00 UTC on `main`, 14:00 UTC on
 `releases/public-preview`) and on demand. It has no push trigger: what merges is what a pull request
 or merge queue run tested. A `changes` job skips the work of a pull request or merge queue entry that
 changes nothing under `c/`, `common/` (Markdown aside) or `.azure-pipelines/`, and the `gate` job
@@ -440,7 +440,7 @@ DPS too, with `-IOTHUB-HOSTNAME`, `-ID-SCOPE`, `-DPS-HOST` and `-DPS-CS` (a DPS 
 string with `EnrollmentWrite`): its tests create individual enrollments with random IDs and delete
 them and their devices, even when a test fails; a canceled job leaves its current ones in the shared
 hub and DPS. They read no telemetry. Triggers: pull requests to
-`releases/public-preview` (the jobs skip when no C or pipeline input changed; the gate job always
+`releases/public-preview` and its merge queue entries (the jobs skip when no C or pipeline input changed; the gate job always
 reports); daily at 14:30 UTC on `releases/public-preview`; manual.
 
 > **Software updates e2e** runs in its own Azure Pipelines pipeline
@@ -693,7 +693,7 @@ after `Retry-After` or 2, 4, 8, 16 s (at most 60 s), with a warning per retry; a
 CI (Azure Pipelines [`ci-c-e2e-adu.yml`](../../../.azure-pipelines/ci-c-e2e-adu.yml), each step in
 [`run-c-e2e-adu.ps1`](../../../.azure-pipelines/scripts/run-c-e2e-adu.ps1)) runs on the shared mqttv5
 environment, whose ADR namespace is linked to a Device Update instance, on pull requests to
-`releases/public-preview` touching `c/` or `.azure-pipelines/`; nightly; manual. Its gate job always
+`releases/public-preview` and its merge queue entries touching `c/` or `.azure-pipelines/`; nightly; manual. Its gate job always
 reports. The namespace repair (`e2e-mqttv5-adr-namespace.yml`, above) also restores the Software
 Update link. The `offers` job ensures the standing offers (`New-SuE2EOffers -RunId
 "s$(Get-SuE2EFixtureTag)" -Reuse`; seconds once staged) and passes their state on. The `e2e_su`
