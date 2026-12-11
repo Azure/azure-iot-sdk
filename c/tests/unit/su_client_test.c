@@ -7366,9 +7366,25 @@ typedef struct
   az_iot_result parse_result; /* of az_iot_su_parse_update_request() */
 } unsupported_manifest;
 
-/* A manifest without steps, and one whose second step is a reference step, after a step that
- * would install. */
+/** @brief 160 characters of an update version. */
+#define SU_TEST_VERSION_160                                                                    \
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789" \
+  "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+/* A manifest without steps, one whose second step is a reference step, after a step that would
+ * install, and one whose updateId takes AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE + 1 bytes (7 + 6 + 177
+ * characters and 3 NULs), so it could not be reported installed. */
 static const unsupported_manifest k_unsupported_manifests[] = {
+  { "update-id-too-large",
+    "{\"manifestVersion\":\"5\",\"updateId\":{\"provider\":\"Contoso\",\"name\":\"Foobar\","
+    "\"version\":\"" SU_TEST_VERSION_160 "0123456789abcdef0\"},\"instructions\":{\"steps\":["
+    "{\"handler\":\"microsoft/swupdate:1\",\"files\":[\"f00\"]}]},\"files\":{\"f00\":{"
+    "\"fileName\":\"payload-00.bin\",\"sizeInBytes\":64,"
+    "\"hashes\":{\"sha256\":\"" SU_TEST_FILE_HASH_B64 "\"}}}}",
+    "\"f00\":\"http://example.com/payload-00.bin\"",
+    AZ_IOT_SU_MANIFEST_ERROR_UPDATE_ID_TOO_LARGE,
+    AZ_IOT_ERR_NOT_ENOUGH_SPACE,
+    AZ_IOT_ERR_NOT_ENOUGH_SPACE },
   { "no-steps",
     "{\"manifestVersion\":\"5\",\"updateId\":{\"provider\":\"Contoso\",\"name\":\"Foobar\","
     "\"version\":\"1.1\"},\"instructions\":{\"steps\":[]},\"files\":{\"f00\":{"

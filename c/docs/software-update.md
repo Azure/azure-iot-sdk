@@ -418,7 +418,7 @@ Sent on every check, so the service offers the right update:
 | Property | Notes |
 |---|---|
 | `manufacturer`, `model`, `custom_properties` | **Compatibility properties**: 1 to 5 in total; each must match the deployed update. A mismatch looks exactly like "no update". |
-| `installed_update_id` | What is installed (provider, name, version), or all NULL. The service does not offer that update again. |
+| `installed_update_id` | What is installed (provider, name, version), or all NULL. The service does not offer that update again. After a successful update the client sends the update's id; an update whose id takes over `AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE` (192) bytes, a NUL after each part, is refused before any download (`FAILED`, `AZ_IOT_SU_MANIFEST_ERROR_UPDATE_ID_TOO_LARGE`). |
 
 - They are copied at `init()`; change them with `az_iot_su_client_update_device_properties()`.
 - Size: `az_iot_su_device_properties_buffer_size()` gives the bytes needed; keep it within

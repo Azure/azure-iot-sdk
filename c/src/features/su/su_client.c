@@ -303,8 +303,12 @@ static void result_overall_success(az_iot_su_client* client)
   for (int i = 0; i < 3; ++i)
   {
     int32_t n = az_span_size(parts[i]);
+    /* az_iot_su__check_manifest_supported() refused a larger id before the download. */
     if (n <= 0 || (size_t)n + 1 > sizeof(SU_I(client).applied_update_id_buf) - used)
     {
+      AZ_IOT_LOG_WARN(
+          AZ_IOT_LOG_COMPONENT_SU,
+          "updateId not kept as installed; checks keep the previous installed update id");
       return;
     }
     char* dst = SU_I(client).applied_update_id_buf + used;
@@ -2343,6 +2347,7 @@ static az_iot_result failure_reason(int32_t extended_result_code)
         case AZ_IOT_SU_MANIFEST_ERROR_DETACHED_NESTED:
           return AZ_IOT_ERR_PROTOCOL;
         case AZ_IOT_SU_MANIFEST_ERROR_DETACHED_FILE_TOO_LARGE:
+        case AZ_IOT_SU_MANIFEST_ERROR_UPDATE_ID_TOO_LARGE:
           return AZ_IOT_ERR_NOT_ENOUGH_SPACE;
         default:
           return AZ_IOT_ERR_AUTH;
