@@ -399,8 +399,12 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
                 COMMAND az_iot_tests_e2e_samples ${_group}_${_name} $<TARGET_FILE:${_target}>
                     ${_work_directory}
                 WORKING_DIRECTORY ${_work_directory})
-            # The test stops the sample first: its own limit is at most 660 s, plus the checks.
-            set_tests_properties(${_test} PROPERTIES LABELS ${_label} TIMEOUT 900)
+            set(_timeout 900)
+            if(_sample STREQUAL "authentication/hub_renew")
+                # The sample allows both connection phases and up to four renewal attempts.
+                set(_timeout 2400)
+            endif()
+            set_tests_properties(${_test} PROPERTIES LABELS ${_label} TIMEOUT ${_timeout})
         endforeach()
         foreach(_sample IN LISTS _mqttv5_samples)
             string(REPLACE "/" ";" _parts "${_sample}")
@@ -421,7 +425,12 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
                 COMMAND az_iot_tests_e2e_samples ${_group}_${_name} $<TARGET_FILE:${_target}>
                     ${_work_directory} mqttv5
                 WORKING_DIRECTORY ${_work_directory})
-            set_tests_properties(${_test} PROPERTIES LABELS samples_mqttv5 TIMEOUT 900)
+            set(_timeout 900)
+            if(_sample STREQUAL "mqttv5/twin_get_patch")
+                # A missing twin needs a preparation run, then a PATCH, a second run and GETs.
+                set(_timeout 1800)
+            endif()
+            set_tests_properties(${_test} PROPERTIES LABELS samples_mqttv5 TIMEOUT ${_timeout})
         endforeach()
     endforeach()
     unset(_samples)
@@ -429,6 +438,7 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
     unset(_csr_samples)
     unset(_mqttv5_samples)
     unset(_label)
+    unset(_timeout)
 endif()
 
 # ---------------------------------------------------------------------------

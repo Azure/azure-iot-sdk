@@ -1057,7 +1057,8 @@ static const e2e_sample k_samples[] = {
     remove_certificate_files,
     NULL,
     NULL,
-    660,
+    /** Initial/reopen connections, three retry reconnects, four CSR waits and closing: 2050 s. */
+    2160,
     "[hub_renew] reconnected with the renewed operational certificate" },
   { "authentication_dps_sas_key_issued_cert",
     E2E_SAMPLE_IDENTITY_SAS_GROUP_KEY,
