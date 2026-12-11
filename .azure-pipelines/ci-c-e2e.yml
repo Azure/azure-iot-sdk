@@ -1,11 +1,13 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-# No push trigger: both target branches require pull requests to be up to date and squash-merged,
-# so a merge lands exactly what its pull request run tested.
-trigger: none
-# PR runs test on the shared, long-lived environment; scheduled and manual runs provision their own
-# (parameter environment).
+# No push trigger on main: what merges is what its pull request or merge queue run tested. Merge
+# queue runs (GitHub's gh-readonly-queue/main/* branches) run like pull requests.
+trigger:
+  branches:
+    include: ['gh-readonly-queue/main/*']
+# PR and merge queue runs test on the shared, long-lived environment; scheduled and manual runs
+# provision their own (parameter environment).
 pr:
   branches:
     include: [main, releases/public-preview]
@@ -45,5 +47,5 @@ jobs:
     parameters:
       azureServiceConnection: ${{ parameters.azureServiceConnection }}
       azureLocation: ${{ parameters.azureLocation }}
-      sharedEnvironment: ${{ or(eq(parameters.environment, 'shared'), and(eq(parameters.environment, 'auto'), eq(variables['Build.Reason'], 'PullRequest'))) }}
+      sharedEnvironment: ${{ or(eq(parameters.environment, 'shared'), and(eq(parameters.environment, 'auto'), or(eq(variables['Build.Reason'], 'PullRequest'), startsWith(variables['Build.SourceBranch'], 'refs/heads/gh-readonly-queue/')))) }}
       sharedKeyVault: ${{ parameters.sharedKeyVault }}

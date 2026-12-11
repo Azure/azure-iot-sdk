@@ -425,12 +425,13 @@ jobs:
           DEVICE_DIRECTORY: $(deviceDirectory)
 
   # The e2e coverage combined with the unit and conformance tests', which it runs at this commit:
-  # the report of the whole C SDK. Not for pull requests (ci-c.yml reports theirs), nor in the gate.
+  # the report of the whole C SDK. Not for pull requests or merge queue runs (ci-c.yml reports
+  # theirs), nor in the gate.
   # The CSR tracefile is left out, with a warning, when its tests failed.
   - job: coverage_combined
     displayName: Combine coverage with the unit tests
     dependsOn: [test, test_csr]
-    condition: and(eq(dependencies.test.result, 'Succeeded'), ne(variables['Build.Reason'], 'PullRequest'))
+    condition: and(eq(dependencies.test.result, 'Succeeded'), ne(variables['Build.Reason'], 'PullRequest'), not(startsWith(variables['Build.SourceBranch'], 'refs/heads/gh-readonly-queue/')))
     timeoutInMinutes: 30
     pool:
       vmImage: ubuntu-24.04
