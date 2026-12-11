@@ -210,18 +210,17 @@ changes nothing under `c/`, `common/` (Markdown aside) or `.azure-pipelines/`, a
 | `setup_csr` | ubuntu | scheduled and manual runs only: provisions a certificate-management resource group (IoT Hub + DPS linked to Azure Device Registration) and publishes its encrypted test configuration |
 | `setup_samples` | ubuntu | scheduled and manual runs only: provisions the samples' resource group (IoT Hub + DPS + Event Hubs, file upload) |
 | `setup_samples_csr` | ubuntu | scheduled and manual runs only: provisions the CSR samples' certificate-management resource group |
-| `test` | ubuntu (OpenSSL 3.0 and 4.1.0) + windows (4.1.0), 4 groups each | restores OpenSSL 4.1.0 from the pipeline cache (builds it on a miss), builds the e2e tests, materializes its device's X.509 material, and runs its group: `core` (every e2e suite but the three below, plus custody on Linux), `transport_paho`, `transport_az_mqtt`, `sas` (both adapters) |
+| `test` | ubuntu (OpenSSL 3.0 and 4.1.0) + windows (4.1.0) | restores OpenSSL 4.1.0 from the pipeline cache (builds it on a miss), builds the e2e tests once, and runs four groups at the same time, each in its own process on its own device: `core` (every e2e suite but the three below, plus custody on Linux), `transport_paho`, `transport_az_mqtt`, `sas` (both adapters). Each line of a group's output is prefixed with its name. The OpenSSL 3.0 job publishes `coverage-trace-e2e` when every group passed |
 | `test_csr` | ubuntu (OpenSSL 3.0) + windows (4.1.0) | builds and runs the CSR suites (`e2e_csr`, both adapters) on its own bootstrap device; the Linux job publishes `coverage-trace-e2e-csr` |
-| `coverage` | ubuntu | merges the four OpenSSL 3.0 groups' tracefiles into `coverage-trace-e2e`, only when every `test` job passed |
 | `coverage_combined` | ubuntu | not on pull requests, nor in the gate: the combined coverage report ([code-coverage.md](code-coverage.md#nightly-combined-coverage)) |
 | `esp32_qemu` | ubuntu, esp32, esp32c3 and esp32s3 (matrix) | the ESP32 IoT Hub sample in QEMU, always on the shared environment ([ESP32 in QEMU](#esp32-in-qemu)) |
 | `samples` | ubuntu + windows, 2 adapters x 2 shards each | the connecting samples (`samples_mqttv3`, [Samples](#samples)) |
 | `samples_csr` | ubuntu + windows, 2 adapters each | the certificate-management samples (`samples_csr`) |
 | `teardown`, `teardown_csr`, `teardown_samples`, `teardown_samples_csr` | ubuntu | scheduled and manual runs only: delete the resource groups, even when a job failed or the run was canceled |
 
-Each `test` job has its own device (index os-index * 4 + group-index) and Event Hubs consumer
-group, so the groups run in parallel without sharing a device, twin or reader quota (Event Hubs
-allows 5 readers per partition per consumer group).
+Each group of a `test` job has its own device (index os-index * 4 + group-index) and Event Hubs
+consumer group, so the groups run in parallel without sharing a device, twin or reader quota (Event
+Hubs allows 5 readers per partition per consumer group).
 
 **Local authentication disabled.** The tests reach the hub and the Event Hub with Microsoft Entra
 tokens only. Each job takes the pipeline service connection principal's tokens for
@@ -242,7 +241,7 @@ disabled too; the shared one keeps its connection string.
 `IOT_DPS_CONNECTION_STRING`), grants the principal **IoT Hub Data Contributor** on the hub,
 **Device Provisioning Service Data Contributor** on the DPS (and waits until the DPS accepts its
 token) and **Azure Event Hubs Data Receiver** on the Event Hub, and creates one
-consumer group per job (`e2e-<index>`). Those role assignments take up to five minutes to apply,
+consumer group per device (`e2e-<index>`). Those role assignments take up to five minutes to apply,
 so each test job waits until five minutes after them before it runs the suites. The configuration
 is published encrypted, its key passed to the test jobs as a secret output.
 

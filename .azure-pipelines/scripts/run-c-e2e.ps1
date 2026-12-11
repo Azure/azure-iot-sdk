@@ -1,8 +1,8 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-# Runs one C e2e job (jobs-c-e2e.yml): one device of the provisioned or the shared environment and
-# one group of suites, then, for the core group on Linux, the PKCS#11 custody suite. The tests use
+# Runs one group of C e2e suites (jobs-c-e2e.yml) on one device of the provisioned or the shared
+# environment, then, for the core group on Linux, the PKCS#11 custody suite. The tests use
 # Microsoft Entra tokens: IOTHUB_SERVICE_ACCESS_TOKEN for hub service calls,
 # IOTHUB_EVENTHUB_ACCESS_TOKEN to read the Event Hub that telemetry is routed to, and
 # IOT_DPS_SERVICE_ACCESS_TOKEN for DPS service calls to a DPS without shared access keys.
@@ -10,8 +10,86 @@
 # Group csr runs the certificate-management (CSR) suites, which make no hub service calls: its
 # device is a bootstrap identity under the certificate-management X.509 enrollment group
 # (IOT_DPS_GROUP_X509_*_<index>), which DPS issues an operational certificate for.
+#
+# With E2E_GROUPS (JSON: name, groupIndex, tests, testsExclude), runs each group in its own process
+# at the same time, on its own device, and prints their output as it comes, each line prefixed with
+# its group's name.
+
+param(
+    # The plaintext configuration's file name in E2E_CONFIG_DIRECTORY (import-test-config.ps1).
+    [string] $ConfigurationFile = 'set_test_env_vars.ps1'
+)
 
 $ErrorActionPreference = 'Stop'
+
+if ($env:E2E_GROUPS) {
+    # Writes a group's new complete lines (all, with -Final) prefixed with its name. Logging
+    # commands (##...) stay unprefixed, so the agent applies them: the group's setsecret ones mask
+    # its configuration's secrets before they can appear.
+    function Write-GroupOutput([object] $Run, [switch] $Final) {
+        foreach ($file in $Run.Files) {
+            $stream = [IO.File]::Open($file.Path, 'Open', 'Read', 'ReadWrite')
+            try {
+                $null = $stream.Seek($file.Offset, 'Begin')
+                $bytes = [byte[]]::new($stream.Length - $file.Offset)
+                $read = $stream.Read($bytes, 0, $bytes.Length)
+            }
+            finally { $stream.Dispose() }
+            $end = $read
+            if (-not $Final) { $end = [Array]::LastIndexOf($bytes, [byte]10, $read - 1) + 1 }
+            if ($end -le 0) { continue }
+            $file.Offset += $end
+            foreach ($line in [Text.Encoding]::UTF8.GetString($bytes, 0, $end).TrimEnd("`n").Split("`n")) {
+                $line = $line.TrimEnd("`r")
+                if ($line.StartsWith('##')) { Write-Host $line } else { Write-Host "[$($Run.Name)] $line" }
+            }
+        }
+    }
+
+    $groups = @($env:E2E_GROUPS | ConvertFrom-Json)
+    Remove-Item env:E2E_GROUPS
+    # Unpublished: the output holds the groups' setsecret commands, with their secrets.
+    $logDirectory = Join-Path ([IO.Path]::GetTempPath()) ("az-iot-c-e2e-logs-" + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $logDirectory | Out-Null
+    try {
+        $pwsh = (Get-Process -Id $PID).Path
+        $runs = foreach ($group in $groups) {
+            # Inherited by the group's process.
+            $env:E2E_GROUP = $group.name
+            $env:E2E_DEVICE_INDEX_GROUP = $group.groupIndex
+            $env:E2E_TESTS = $group.tests
+            $env:E2E_TESTS_EXCLUDE = $group.testsExclude
+            $index = [int]$env:E2E_DEVICE_INDEX_OS * 4 + [int]$group.groupIndex
+            # As get-c-e2e-access.ps1 names them: indexed only for several devices.
+            $configurationFile = if ($groups.Count -gt 1) { "set_test_env_vars_$index.ps1" } else { 'set_test_env_vars.ps1' }
+            $log = Join-Path $logDirectory $group.name
+            $process = Start-Process -FilePath $pwsh -NoNewWindow -PassThru `
+                -ArgumentList '-NoProfile', '-File', $PSCommandPath, '-ConfigurationFile', $configurationFile `
+                -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+            # Holding the handle keeps ExitCode readable after the process exits.
+            $null = $process.Handle
+            [pscustomobject]@{
+                Name = $group.name
+                Process = $process
+                Files = @("$log.out", "$log.err") | ForEach-Object { [pscustomobject]@{ Path = $_; Offset = 0L } }
+            }
+        }
+        while ($runs.Process.HasExited -contains $false) {
+            foreach ($run in $runs) { Write-GroupOutput $run }
+            Start-Sleep -Seconds 1
+        }
+        foreach ($run in $runs) { Write-GroupOutput $run -Final }
+    }
+    finally {
+        Remove-Item $logDirectory -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $failed = @($runs | Where-Object { $_.Process.ExitCode -ne 0 } | ForEach-Object { "$($_.Name) ($($_.Process.ExitCode))" })
+    if ($failed) {
+        Write-Host "##vso[task.logissue type=error]e2e groups failed: $($failed -join ', ')."
+        exit 1
+    }
+    exit 0
+}
 
 $csr = $env:E2E_GROUP -eq 'csr'
 $required = @('E2E_PRESET', 'E2E_GROUP', 'E2E_DEVICE_INDEX_OS', 'E2E_DEVICE_INDEX_GROUP', 'E2E_TESTS', 'E2E_RUN_ID',
@@ -21,7 +99,7 @@ foreach ($name in $required) {
     if (-not (Get-Item "env:$name" -ErrorAction SilentlyContinue).Value) { throw "$name is not set." }
 }
 
-& (Join-Path $PSScriptRoot 'import-test-config.ps1')
+& (Join-Path $PSScriptRoot 'import-test-config.ps1') -FileName $ConfigurationFile
 
 $index = [int]$env:E2E_DEVICE_INDEX_OS * 4 + [int]$env:E2E_DEVICE_INDEX_GROUP
 $deviceVariables = if ($csr) {
