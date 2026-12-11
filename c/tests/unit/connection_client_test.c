@@ -3304,6 +3304,9 @@ static void log_feature_event(const az_iot_connection_feature_event* event, void
     case AZ_IOT_CONNECTION_FEATURE_EVENT_UNSETTLED_QUERY:
       assert_non_null(event->unsettled);
       break;
+    case AZ_IOT_CONNECTION_FEATURE_EVENT_TWIN_VERSIONS_QUERY:
+      assert_non_null(event->twin_versions);
+      break;
   }
 }
 

@@ -264,7 +264,8 @@ static inline bool az_iot_test_has_unsettled_deliveries(const az_iot_connection_
                                                   NULL,
                                                   AZ_IOT_CONNECTION_SESSION_END_PLANNED,
                                                   NULL,
-                                                  &unsettled };
+                                                  &unsettled,
+                                                  NULL };
   for (size_t i = 0; i < conn->opts.limits.max_feature_observers; ++i)
   {
     const az_iot_connection_feature_observer* observer = &conn->feature_observers[i];
