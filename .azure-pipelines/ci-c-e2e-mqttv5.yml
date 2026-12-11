@@ -3,25 +3,27 @@
 
 # End-to-end tests for the C SDK's mqttv5 clients, against the real service on the shared MQTTv5
 # environment (an mqttv5 hub and DPS linked through an ADR namespace; e2e-mqttv5-adr-namespace.yml
-# keeps it linked). Nothing is provisioned or deleted per run. Each leg builds its suite, issues
-# its own device from the DPS X.509 enrollment group's CA (c/eng/e2e-shared-device.ps1 -Prefix
-# E2E_MQTTV5_SHARED) and reads telemetry through its own consumer group. Every suite
+# keeps it linked). Nothing is provisioned or deleted per run. Each leg builds its suites, then
+# runs them one after the other, each with its own device from the DPS X.509 enrollment group's CA
+# (c/eng/e2e-shared-device.ps1 -Prefix E2E_MQTTV5_SHARED) and its own consumer group. Every suite
 # runs on Linux and on Windows (MSVC; Paho over OpenSSL 4.1.0, az_mqtt over Schannel), except
 # custody: Linux only (an OpenSSL PKCS#11 provider and SoftHSM2; az_mqtt takes key references only
-# over OpenSSL). The custom topic suite runs one leg per adapter; twin and transport, one per
-# adapter and shard (AZ_IOT_TEST_SHARD, c/tests/support/test_shard.h), each leg about as long as
-# the slowest unsharded suite. scripts/run-c-e2e-mqttv5.ps1 runs each step and holds each suite's
-# settings. Job samples runs the samples (CTest label samples_mqttv5: the mqttv5 samples and the
-# unified ones) on Linux and Windows with each adapter, one device and Event Hub consumer group
-# samples-0..samples-3 per leg.
+# over OpenSSL). The custom topic, twin and transport suites run per adapter, in different legs.
+# scripts/run-c-e2e-mqttv5.ps1 runs each step and holds each suite's settings. Job samples runs the
+# samples (CTest label samples_mqttv5: the mqttv5 samples and the unified ones) on Linux and
+# Windows with each adapter, one device and Event Hub consumer group samples-0..samples-3 per leg.
 #
 # The hub has local authentication disabled. The service connection's principal reads the
 # E2E-MQTTV5-SHARED-* secrets of sharedKeyVault (Key Vault Secrets User), none of which holds a hub
 # or Event Hubs key, and the tests reach the hub (IoT Hub Data Contributor) and the Event Hub it
 # routes telemetry to (Azure Event Hubs Data Receiver) with its Microsoft Entra tokens. No SAS
 # device: mqttv5 hubs accept X.509 only.
-trigger: none
+# Merge queue entries (GitHub's gh-readonly-queue/* branches) run like pull requests.
+trigger:
+  branches:
+    include: ['gh-readonly-queue/releases/*/*']
 pr:
+  drafts: false
   branches:
     include: [releases/public-preview]
 schedules:
@@ -62,60 +64,24 @@ jobs:
             - scripts/get-c-e2e-access.ps1
             - scripts/run-c-e2e-mqttv5.ps1
 
-  # Builds the Windows legs' OpenSSL into the pipeline cache once per run, so the legs restore it
-  # instead of each building it on a cache miss.
-  - job: openssl
-    displayName: OpenSSL (Windows)
-    dependsOn: changes
-    condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
-    timeoutInMinutes: 60
-    pool:
-      vmImage: windows-latest
-    variables:
-      # Read by steps-c-toolchain.yml (cache key); as the e2e legs' Windows image.
-      vmImage: windows-latest
-      openssl: 4.1.0
-    steps:
-      - checkout: self
-        fetchDepth: '1'
-        persistCredentials: false
-      - template: templates/steps-c-toolchain.yml
-
-  # One leg per suite, OS, and for the sharded suites, adapter and shard (shard "0/1": every test).
-  # adapter "both": the suite's Paho and az_mqtt tests on one device.
+  # Four legs per OS, each running its suite runs ("<suite>:<adapter>", adapter "both": the suite's
+  # Paho and az_mqtt tests) one after the other, each on its own device: about 11-14 min of tests
+  # per leg, under the samples legs.
   - job: e2e
     displayName: mqttv5 e2e
-    dependsOn: openssl
+    dependsOn: changes
+    condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
     timeoutInMinutes: 90
     strategy:
       matrix:
-        linux_custom_topic_paho: { vmImage: ubuntu-24.04, openssl: system, suite: custom_topic, adapter: paho, shard: '0/1' }
-        linux_custom_topic_az_mqtt: { vmImage: ubuntu-24.04, openssl: system, suite: custom_topic, adapter: az_mqtt, shard: '0/1' }
-        linux_twin_paho_0: { vmImage: ubuntu-24.04, openssl: system, suite: twin, adapter: paho, shard: '0/2' }
-        linux_twin_paho_1: { vmImage: ubuntu-24.04, openssl: system, suite: twin, adapter: paho, shard: '1/2' }
-        linux_twin_az_mqtt_0: { vmImage: ubuntu-24.04, openssl: system, suite: twin, adapter: az_mqtt, shard: '0/2' }
-        linux_twin_az_mqtt_1: { vmImage: ubuntu-24.04, openssl: system, suite: twin, adapter: az_mqtt, shard: '1/2' }
-        linux_connection: { vmImage: ubuntu-24.04, openssl: system, suite: connection, adapter: both, shard: '0/1' }
-        linux_telemetry: { vmImage: ubuntu-24.04, openssl: system, suite: telemetry, adapter: both, shard: '0/1' }
-        linux_direct_method: { vmImage: ubuntu-24.04, openssl: system, suite: direct_method, adapter: both, shard: '0/1' }
-        linux_transport_paho_0: { vmImage: ubuntu-24.04, openssl: system, suite: transport, adapter: paho, shard: '0/2' }
-        linux_transport_paho_1: { vmImage: ubuntu-24.04, openssl: system, suite: transport, adapter: paho, shard: '1/2' }
-        linux_transport_az_mqtt_0: { vmImage: ubuntu-24.04, openssl: system, suite: transport, adapter: az_mqtt, shard: '0/2' }
-        linux_transport_az_mqtt_1: { vmImage: ubuntu-24.04, openssl: system, suite: transport, adapter: az_mqtt, shard: '1/2' }
-        linux_custody: { vmImage: ubuntu-24.04, openssl: system, suite: custody, adapter: both, shard: '0/1' }
-        windows_custom_topic_paho: { vmImage: windows-latest, openssl: 4.1.0, suite: custom_topic, adapter: paho, shard: '0/1' }
-        windows_custom_topic_az_mqtt: { vmImage: windows-latest, openssl: 4.1.0, suite: custom_topic, adapter: az_mqtt, shard: '0/1' }
-        windows_twin_paho_0: { vmImage: windows-latest, openssl: 4.1.0, suite: twin, adapter: paho, shard: '0/2' }
-        windows_twin_paho_1: { vmImage: windows-latest, openssl: 4.1.0, suite: twin, adapter: paho, shard: '1/2' }
-        windows_twin_az_mqtt_0: { vmImage: windows-latest, openssl: 4.1.0, suite: twin, adapter: az_mqtt, shard: '0/2' }
-        windows_twin_az_mqtt_1: { vmImage: windows-latest, openssl: 4.1.0, suite: twin, adapter: az_mqtt, shard: '1/2' }
-        windows_connection: { vmImage: windows-latest, openssl: 4.1.0, suite: connection, adapter: both, shard: '0/1' }
-        windows_telemetry: { vmImage: windows-latest, openssl: 4.1.0, suite: telemetry, adapter: both, shard: '0/1' }
-        windows_direct_method: { vmImage: windows-latest, openssl: 4.1.0, suite: direct_method, adapter: both, shard: '0/1' }
-        windows_transport_paho_0: { vmImage: windows-latest, openssl: 4.1.0, suite: transport, adapter: paho, shard: '0/2' }
-        windows_transport_paho_1: { vmImage: windows-latest, openssl: 4.1.0, suite: transport, adapter: paho, shard: '1/2' }
-        windows_transport_az_mqtt_0: { vmImage: windows-latest, openssl: 4.1.0, suite: transport, adapter: az_mqtt, shard: '0/2' }
-        windows_transport_az_mqtt_1: { vmImage: windows-latest, openssl: 4.1.0, suite: transport, adapter: az_mqtt, shard: '1/2' }
+        linux_transport_paho: { vmImage: ubuntu-24.04, openssl: system, suites: 'transport:paho direct_method:both custody:both' }
+        linux_transport_az_mqtt: { vmImage: ubuntu-24.04, openssl: system, suites: 'transport:az_mqtt telemetry:both' }
+        linux_twin_paho: { vmImage: ubuntu-24.04, openssl: system, suites: 'twin:paho custom_topic:paho' }
+        linux_twin_az_mqtt: { vmImage: ubuntu-24.04, openssl: system, suites: 'twin:az_mqtt custom_topic:az_mqtt connection:both' }
+        windows_transport_paho: { vmImage: windows-latest, openssl: 4.1.0, suites: 'transport:paho direct_method:both' }
+        windows_transport_az_mqtt: { vmImage: windows-latest, openssl: 4.1.0, suites: 'transport:az_mqtt telemetry:both' }
+        windows_twin_paho: { vmImage: windows-latest, openssl: 4.1.0, suites: 'twin:paho custom_topic:paho' }
+        windows_twin_az_mqtt: { vmImage: windows-latest, openssl: 4.1.0, suites: 'twin:az_mqtt custom_topic:az_mqtt connection:both' }
     pool:
       vmImage: $(vmImage)
     variables:
@@ -129,11 +95,9 @@ jobs:
         displayName: Build
         timeoutInMinutes: 20
         env:
-          E2E_SUITE: $(suite)
-          E2E_ADAPTER: $(adapter)
-          E2E_SHARD: $(shard)
+          E2E_SUITES: $(suites)
       - task: AzureCLI@2
-        displayName: Issue a device
+        displayName: Issue devices
         timeoutInMinutes: 5
         inputs:
           azureSubscription: ${{ parameters.azureServiceConnection }}
@@ -147,24 +111,20 @@ jobs:
           E2E_DEVICE_DIRECTORY: $(deviceDirectory)
           E2E_BUILD_ID: $(Build.BuildId)
           E2E_JOB_ATTEMPT: $(System.JobAttempt)
-          E2E_SUITE: $(suite)
-          E2E_ADAPTER: $(adapter)
-          E2E_SHARD: $(shard)
+          E2E_SUITES: $(suites)
       - template: templates/steps-c-e2e-access.yml
         parameters:
           azureServiceConnection: ${{ parameters.azureServiceConnection }}
       - pwsh: .azure-pipelines/scripts/run-c-e2e-mqttv5.ps1 -Step RunTests
         displayName: Run mqttv5 e2e
-        # Two tests of up to 15 min each for adapter "both".
-        timeoutInMinutes: 35
+        # About 15 min; ctest stops a hung test after 15 min.
+        timeoutInMinutes: 60
         env:
           IOTHUB_SERVICE_ACCESS_TOKEN: $(hubAccessToken)
           IOTHUB_EVENTHUB_ACCESS_TOKEN: $(eventHubsAccessToken)
           E2E_DEVICE_DIRECTORY: $(deviceDirectory)
           E2E_RESULTS_DIRECTORY: $(Common.TestResultsDirectory)
-          E2E_SUITE: $(suite)
-          E2E_ADAPTER: $(adapter)
-          E2E_SHARD: $(shard)
+          E2E_SUITES: $(suites)
       - task: PublishTestResults@2
         displayName: Publish test results
         condition: succeededOrFailed()
@@ -180,14 +140,15 @@ jobs:
   # the service saw. c/docs/eng/end-to-end-tests.md, "Samples".
   - job: samples
     displayName: mqttv5 samples
-    dependsOn: openssl
+    dependsOn: changes
+    condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
     timeoutInMinutes: 90
     strategy:
       matrix:
-        linux_paho: { vmImage: ubuntu-24.04, openssl: system, suite: samples, adapter: paho, shard: '0/1' }
-        linux_az_mqtt: { vmImage: ubuntu-24.04, openssl: system, suite: samples, adapter: az_mqtt, shard: '0/1' }
-        windows_paho: { vmImage: windows-latest, openssl: 4.1.0, suite: samples, adapter: paho, shard: '0/1' }
-        windows_az_mqtt: { vmImage: windows-latest, openssl: 4.1.0, suite: samples, adapter: az_mqtt, shard: '0/1' }
+        linux_paho: { vmImage: ubuntu-24.04, openssl: system, suites: 'samples:paho' }
+        linux_az_mqtt: { vmImage: ubuntu-24.04, openssl: system, suites: 'samples:az_mqtt' }
+        windows_paho: { vmImage: windows-latest, openssl: 4.1.0, suites: 'samples:paho' }
+        windows_az_mqtt: { vmImage: windows-latest, openssl: 4.1.0, suites: 'samples:az_mqtt' }
     pool:
       vmImage: $(vmImage)
     variables:
@@ -204,9 +165,7 @@ jobs:
         # Every sample and adapter (Windows, libcurl not cached: +10 min).
         timeoutInMinutes: 40
         env:
-          E2E_SUITE: $(suite)
-          E2E_ADAPTER: $(adapter)
-          E2E_SHARD: $(shard)
+          E2E_SUITES: $(suites)
       - task: AzureCLI@2
         displayName: Issue a device
         timeoutInMinutes: 5
@@ -222,9 +181,7 @@ jobs:
           E2E_DEVICE_DIRECTORY: $(deviceDirectory)
           E2E_BUILD_ID: $(Build.BuildId)
           E2E_JOB_ATTEMPT: $(System.JobAttempt)
-          E2E_SUITE: $(suite)
-          E2E_ADAPTER: $(adapter)
-          E2E_SHARD: $(shard)
+          E2E_SUITES: $(suites)
       - template: templates/steps-c-e2e-access.yml
         parameters:
           azureServiceConnection: ${{ parameters.azureServiceConnection }}
@@ -238,9 +195,7 @@ jobs:
           E2E_DEVICE_DIRECTORY: $(deviceDirectory)
           E2E_RESULTS_DIRECTORY: $(Common.TestResultsDirectory)
           E2E_LOGS_DIRECTORY: $(Build.ArtifactStagingDirectory)/samples-logs
-          E2E_SUITE: $(suite)
-          E2E_ADAPTER: $(adapter)
-          E2E_SHARD: $(shard)
+          E2E_SUITES: $(suites)
       - task: PublishTestResults@2
         displayName: Publish test results
         condition: succeededOrFailed()
@@ -261,5 +216,5 @@ jobs:
   - template: templates/jobs-e2e-gate.yml
     parameters:
       displayName: C mqttv5 e2e gate
-      jobs: [openssl, e2e, samples]
+      jobs: [e2e, samples]
       teardownJobs: []

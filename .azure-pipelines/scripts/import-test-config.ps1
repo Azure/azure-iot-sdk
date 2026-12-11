@@ -4,7 +4,13 @@
 # Loads the test configuration into this process's environment and masks its IOTHUB_*, IOT_DPS_*
 # and PROVISIONING_* values of 8 or more characters in the log. With CONFIG_KEY, decrypts the configuration published by
 # protect-test-config.ps1 (E2E_CONFIG_DIRECTORY/test-config.encrypted); without, reads and deletes the
-# plaintext one that get-c-e2e-access.ps1 wrote in this job (E2E_CONFIG_DIRECTORY/set_test_env_vars.ps1).
+# plaintext one that get-c-e2e-access.ps1 wrote in this job (E2E_CONFIG_DIRECTORY/<FileName>).
+
+param(
+    # The plaintext configuration's file name; get-c-e2e-access.ps1 writes one per device for several.
+    [string] $FileName = 'set_test_env_vars.ps1'
+)
+
 $ErrorActionPreference = 'Stop'
 $configPath = Join-Path $env:AGENT_TEMPDIRECTORY ("test-config-" + [Guid]::NewGuid().ToString('N') + '.ps1')
 if ($env:CONFIG_KEY) {
@@ -22,7 +28,7 @@ if ($env:CONFIG_KEY) {
     try { $aes.Decrypt($nonce, $ciphertext, $tag, $plaintext) } finally { $aes.Dispose() }
     [IO.File]::WriteAllBytes($configPath, $plaintext)
 } else {
-    Move-Item (Join-Path $env:E2E_CONFIG_DIRECTORY 'set_test_env_vars.ps1') $configPath
+    Move-Item (Join-Path $env:E2E_CONFIG_DIRECTORY $FileName) $configPath
 }
 try {
     . $configPath
