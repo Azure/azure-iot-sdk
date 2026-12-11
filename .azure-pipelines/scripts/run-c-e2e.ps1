@@ -60,9 +60,11 @@ if ($env:E2E_GROUPS) {
             $env:E2E_TESTS = $group.tests
             $env:E2E_TESTS_EXCLUDE = $group.testsExclude
             $index = [int]$env:E2E_DEVICE_INDEX_OS * 4 + [int]$group.groupIndex
+            # As get-c-e2e-access.ps1 names them: indexed only for several devices.
+            $configurationFile = if ($groups.Count -gt 1) { "set_test_env_vars_$index.ps1" } else { 'set_test_env_vars.ps1' }
             $log = Join-Path $logDirectory $group.name
             $process = Start-Process -FilePath $pwsh -NoNewWindow -PassThru `
-                -ArgumentList '-NoProfile', '-File', $PSCommandPath, '-ConfigurationFile', "set_test_env_vars_$index.ps1" `
+                -ArgumentList '-NoProfile', '-File', $PSCommandPath, '-ConfigurationFile', $configurationFile `
                 -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
             # Holding the handle keeps ExitCode readable after the process exits.
             $null = $process.Handle
