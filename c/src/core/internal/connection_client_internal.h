@@ -128,6 +128,19 @@ extern "C"
       uint64_t* out_desired_version,
       uint64_t* out_reported_version);
 
+  /**
+   * @brief Twin versions the most recent mqttv5 birth announced; 0 before the first birth.
+   *
+   * @param[in] client The client.
+   * @param[out] out_desired_version The announced desired version.
+   * @param[out] out_reported_version The announced reported version.
+   * @return AZ_IOT_OK; AZ_IOT_ERR_INVALID_ARG on NULL arguments.
+   */
+  az_iot_result az_iot_connection_client__announced_twin_versions(
+      const az_iot_connection_client* client,
+      uint64_t* out_desired_version,
+      uint64_t* out_reported_version);
+
 /* Width of the MQTT v5 Correlation Data every MQTTv5 flow uses: a 16-byte UUID,
  * for the connection's birth nonce and for per-request correlation ids alike. */
 #define AZ_IOT_CORRELATION_UUID_LEN 16u
@@ -139,11 +152,10 @@ extern "C"
       az_iot_connection_client* client,
       uint8_t out[AZ_IOT_CORRELATION_UUID_LEN]);
 
-  /* Copy the current connection's birth nonce into `out`. Backend-initiated
-   * dev-bound messages (twin-push, desired-patch) carry it as Correlation Data
-   * so the device can tell traffic for this connection from traffic left over
-   * from a defunct one. Returns AZ_IOT_ERR_NOT_CONNECTED when no presence
-   * handshake has completed on this connection (MQTTv3/DPS sessions included). */
+  /* Copy the nonce of the last accepted birth-ack into `out`, also after its session
+   * ended, so its versions (az_iot_connection_client__presence_twin_versions()) can be
+   * adopted once. Returns AZ_IOT_ERR_NOT_CONNECTED when the current connection attempt has
+   * no accepted birth-ack (MQTTv3/DPS sessions included). */
   az_iot_result az_iot_connection_client__presence_nonce(
       const az_iot_connection_client* client,
       uint8_t out[AZ_IOT_CORRELATION_UUID_LEN]);

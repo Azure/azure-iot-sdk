@@ -200,20 +200,10 @@
 #define PRESENCE_HI_NIBBLE(byte) (((byte) >> PRESENCE_NIBBLE_BITS) & PRESENCE_NIBBLE_MASK)
 #define PRESENCE_LO_NIBBLE(byte) ((byte) & PRESENCE_NIBBLE_MASK)
 
-/* proto3 field keys for the birth encoder. A record is a varint key -- field
- * number in the high bits, wire type in the low three. Decoding goes through
- * internal/proto3.h; the birth is three fixed bool fields, which is cheaper to
- * emit directly than to frame. */
-#define PROTO_WIRE_TYPE_VARINT 0u
-#define PROTO_WIRE_TYPE_BITS 3u
-/* Single-byte key for a varint field. Valid for field numbers 1..15, which is
- * every field this client encodes. */
-#define PROTO_KEY_VARINT(field) \
-  ((uint8_t)(((field) << PROTO_WIRE_TYPE_BITS) | PROTO_WIRE_TYPE_VARINT))
-#define PROTO_BOOL_TRUE 0x01u
-
 /* Field numbers from presence.proto. */
 #define PRESENCE_BIRTH_FIELD_SESSION_PRESENT 1u
+#define PRESENCE_BIRTH_FIELD_REPORTED_VERSION 10u
+#define PRESENCE_BIRTH_FIELD_DESIRED_VERSION 11u
 #define PRESENCE_BIRTH_FIELD_PUSH_DESIRED 12u
 #define PRESENCE_BIRTH_FIELD_PUSH_REPORTED 13u
 #define PRESENCE_BIRTH_ACK_FIELD_DESIRED_VERSION 10u
@@ -292,7 +282,7 @@ static void notify_feature_observers_of(
     az_iot_connection_feature_event_kind kind)
 {
   az_iot_connection_feature_event const event
-      = { kind, NULL, AZ_IOT_CONNECTION_SESSION_END_LOST, NULL, NULL };
+      = { kind, NULL, AZ_IOT_CONNECTION_SESSION_END_LOST, NULL, NULL, NULL };
   notify_feature_observers(c, &event);
 }
 
@@ -302,9 +292,12 @@ static void dispatch_state_event(
 {
   bool was_dispatching = c->dispatching_state;
   c->dispatching_state = true;
-  az_iot_connection_feature_event const feature_event = {
-    AZ_IOT_CONNECTION_FEATURE_EVENT_STATE, event, AZ_IOT_CONNECTION_SESSION_END_LOST, NULL, NULL
-  };
+  az_iot_connection_feature_event const feature_event = { AZ_IOT_CONNECTION_FEATURE_EVENT_STATE,
+                                                          event,
+                                                          AZ_IOT_CONNECTION_SESSION_END_LOST,
+                                                          NULL,
+                                                          NULL,
+                                                          NULL };
   notify_feature_observers(c, &feature_event);
   for (size_t i = 0; i < c->opts.limits.max_application_state_observers; ++i)
   {
@@ -1239,7 +1232,7 @@ static void end_session(az_iot_connection_client* c, az_iot_connection_session_e
    * torn-down session and gets a clean NOT_CONNECTED rather than publishing
    * into a half-freed adapter. */
   az_iot_connection_feature_event const event
-      = { AZ_IOT_CONNECTION_FEATURE_EVENT_SESSION_END, NULL, reason, NULL, NULL };
+      = { AZ_IOT_CONNECTION_FEATURE_EVENT_SESSION_END, NULL, reason, NULL, NULL, NULL };
   notify_feature_observers(c, &event);
 }
 
@@ -4927,37 +4920,50 @@ static bool presence_build_username(const az_iot_connection_client* c, char* buf
   return az_iot_span_writer_end_str(&writer, NULL) == AZ_IOT_OK;
 }
 
-/* Encode a proto3 Birth message (common/Protos/presence.proto) into `out`.
- * proto3 omits default-valued fields, matching Google.Protobuf on the .NET
- * side, so a false push bit is simply absent from the payload.
- * push_desired/push_reported advertise which twin traffic the application wants
- * dispatched on this connection (opts.twin_push); reported_version and
- * desired_version stay 0 (the device does not persist twin state yet) and are
- * omitted. Returns the encoded length. */
-static size_t presence_encode_birth(
+/**
+ * @brief Encode the proto3 Birth (common/Protos/presence.proto) of @p c into @p out.
+ *
+ * proto3 omits default-valued fields, matching Google.Protobuf on the .NET side, so a false bit
+ * or a 0 version is absent. The push bits say which twin traffic the application wants on this
+ * connection (opts.twin_push); the versions are those the twin client holds, so the service
+ * pushes only the requested sections whose version differs.
+ *
+ * @param[in] c The client.
+ * @param[out] out The buffer.
+ * @param[in] cap Size of @p out.
+ * @param[out] out_len The encoded length.
+ * @return Whether the Birth fits in @p cap.
+ */
+static bool presence_encode_birth(
+    const az_iot_connection_client* c,
     uint8_t* out,
     size_t cap,
-    bool session_present,
-    bool push_desired,
-    bool push_reported)
+    size_t* out_len)
 {
-  size_t n = 0;
-  if (session_present && n + 2u <= cap)
-  {
-    out[n++] = PROTO_KEY_VARINT(PRESENCE_BIRTH_FIELD_SESSION_PRESENT);
-    out[n++] = PROTO_BOOL_TRUE;
-  }
-  if (push_desired && n + 2u <= cap)
-  {
-    out[n++] = PROTO_KEY_VARINT(PRESENCE_BIRTH_FIELD_PUSH_DESIRED);
-    out[n++] = PROTO_BOOL_TRUE;
-  }
-  if (push_reported && n + 2u <= cap)
-  {
-    out[n++] = PROTO_KEY_VARINT(PRESENCE_BIRTH_FIELD_PUSH_REPORTED);
-    out[n++] = PROTO_BOOL_TRUE;
-  }
-  return n;
+  *out_len = 0;
+  return (!c->presence.session_present
+          || az_iot_proto3_write_varint_field(
+              out, cap, out_len, PRESENCE_BIRTH_FIELD_SESSION_PRESENT, 1u))
+      && (c->presence.announced_twin_versions.reported_version == 0u
+          || az_iot_proto3_write_varint_field(
+              out,
+              cap,
+              out_len,
+              PRESENCE_BIRTH_FIELD_REPORTED_VERSION,
+              c->presence.announced_twin_versions.reported_version))
+      && (c->presence.announced_twin_versions.desired_version == 0u
+          || az_iot_proto3_write_varint_field(
+              out,
+              cap,
+              out_len,
+              PRESENCE_BIRTH_FIELD_DESIRED_VERSION,
+              c->presence.announced_twin_versions.desired_version))
+      && (!c->opts.twin_push.push_desired
+          || az_iot_proto3_write_varint_field(
+              out, cap, out_len, PRESENCE_BIRTH_FIELD_PUSH_DESIRED, 1u))
+      && (!c->opts.twin_push.push_reported
+          || az_iot_proto3_write_varint_field(
+              out, cap, out_len, PRESENCE_BIRTH_FIELD_PUSH_REPORTED, 1u));
 }
 
 /* Decode the twin recovery state the service returns on the birth-ack
@@ -5337,13 +5343,24 @@ static az_iot_result presence_publish_birth(az_iot_connection_client* c)
     return AZ_IOT_ERR_NOT_ENOUGH_SPACE;
   }
 
-  uint8_t body[8];
-  size_t body_len = presence_encode_birth(
-      body,
-      sizeof(body),
-      c->presence.session_present,
-      c->opts.twin_push.push_desired,
-      c->opts.twin_push.push_reported);
+  /* Session Present, two 10-byte varint versions and two push bits, each with a 1-byte key. */
+  uint8_t body[32];
+  size_t body_len = 0;
+  memset(&c->presence.announced_twin_versions, 0, sizeof(c->presence.announced_twin_versions));
+  az_iot_connection_feature_event const query
+      = { AZ_IOT_CONNECTION_FEATURE_EVENT_TWIN_VERSIONS_QUERY,
+          NULL,
+          AZ_IOT_CONNECTION_SESSION_END_LOST,
+          NULL,
+          NULL,
+          &c->presence.announced_twin_versions };
+  notify_feature_observers(c, &query);
+  if (!presence_encode_birth(c, body, sizeof(body), &body_len))
+  {
+    stage_local_error(
+        c, AZ_IOT_CONN_SCOPE_HUB, AZ_IOT_ERR_NOT_ENOUGH_SPACE, "presence birth does not fit");
+    return AZ_IOT_ERR_NOT_ENOUGH_SPACE;
+  }
 
   az_iot_mqtt_user_property type_prop = { PRESENCE_TYPE_KEY, PRESENCE_TYPE_BIRTH };
 
@@ -5668,6 +5685,7 @@ static void on_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
             break;
           }
           c->presence.phase = PRESENCE_PHASE_DONE;
+          c->presence.birth_ack_accepted = true;
           /* Arrived in time: the next birth starts the schedule over. */
           c->presence.consecutive_birth_ack_timeouts = 0;
           begin_feature_subscriptions(c);
@@ -5834,6 +5852,8 @@ static az_iot_result start_connect_attempt(az_iot_connection_client* c)
   /* Nor a token yet: one an earlier session used must not bound this session's settle. */
   c->hub_session_token_expiry_ms = 0;
   c->hub_session_token_expiry_unix_seconds = 0;
+  /* Its birth, if any, gets a new nonce. */
+  c->presence.birth_ack_accepted = false;
   set_state_to(c, AZ_IOT_CONN_SCOPE_HUB, AZ_IOT_CONN_STATE_SETTING_UP, AZ_IOT_OK);
 
   az_iot_result br = run_feature_client_binds(c);
@@ -6174,7 +6194,8 @@ static bool hub_session_has_unsettled_deliveries(az_iot_connection_client* c)
                                                   NULL,
                                                   AZ_IOT_CONNECTION_SESSION_END_PLANNED,
                                                   NULL,
-                                                  &unsettled };
+                                                  &unsettled,
+                                                  NULL };
   notify_feature_observers(c, &query);
   return unsettled;
 }
@@ -6881,6 +6902,7 @@ static uint32_t limit_wait_to_connection_deadlines(az_iot_connection_client* c, 
           NULL,
           AZ_IOT_CONNECTION_SESSION_END_LOST,
           &remaining,
+          NULL,
           NULL };
   notify_feature_observers(c, &deadline_query);
   return (uint64_t)timeout_ms > remaining ? (uint32_t)remaining : timeout_ms;
@@ -9099,6 +9121,21 @@ az_iot_result az_iot_connection_client__presence_twin_versions(
   return AZ_IOT_OK;
 }
 
+az_iot_result az_iot_connection_client__announced_twin_versions(
+    const az_iot_connection_client* client,
+    uint64_t* out_desired_version,
+    uint64_t* out_reported_version)
+{
+  if (!client || !out_desired_version || !out_reported_version)
+  {
+    return AZ_IOT_ERR_INVALID_ARG;
+  }
+
+  *out_desired_version = client->presence.announced_twin_versions.desired_version;
+  *out_reported_version = client->presence.announced_twin_versions.reported_version;
+  return AZ_IOT_OK;
+}
+
 void az_iot_connection_client__gen_uuid(
     az_iot_connection_client* client,
     uint8_t out[AZ_IOT_CORRELATION_UUID_LEN])
@@ -9118,7 +9155,7 @@ az_iot_result az_iot_connection_client__presence_nonce(
   {
     return AZ_IOT_ERR_INVALID_ARG;
   }
-  if (client->presence.phase != AZ_IOT_PRESENCE_PHASE_DONE)
+  if (!client->presence.birth_ack_accepted)
   {
     return AZ_IOT_ERR_NOT_CONNECTED;
   }
