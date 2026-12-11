@@ -1,8 +1,8 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-# Sets the output variable filter.relevant: true unless this is a PR that changes
-# none of the pipeline's inputs. Required pipelines run on every PR and use this
+# Sets the output variable filter.relevant: true unless this is a PR or merge queue run whose
+# change touches none of the pipeline's inputs. Required pipelines run on every PR and use this
 # instead of PR path filters, so they always report a result. Of .azure-pipelines/,
 # only this template and the pipeline's own files (pipelineFiles) are inputs.
 
@@ -34,10 +34,13 @@ steps:
       $missing = @($pipelineFiles | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
       if ($missing.Count -gt 0) { throw "pipelineFiles lists missing files: $($missing -join ', ')." }
       $relevant = $true
-      if ($env:BUILD_REASON -eq 'PullRequest') {
-        # Both GitHub and Azure Repos validation builds check out a merge commit.
+      # A PR validation build checks out a merge commit, and a merge queue entry (a CI run of its
+      # gh-readonly-queue/* branch) is one squash commit on its predecessor. A push to main can
+      # carry several commits (a merged queue group), so it is always relevant.
+      if ($env:BUILD_REASON -eq 'PullRequest' -or
+          $env:BUILD_SOURCEBRANCH -like 'refs/heads/gh-readonly-queue/*') {
         $files = @(git diff --name-only HEAD^1 HEAD)
-        if ($LASTEXITCODE -ne 0) { throw 'Could not determine PR changes.' }
+        if ($LASTEXITCODE -ne 0) { throw 'Could not determine the changes.' }
         $relevant = @($files | Where-Object {
           ($_ -like "$env:SOURCE_ROOT/*" -and $_ -notmatch '\.md$') -or
           ($env:INCLUDE_COMMON -eq 'true' -and $_ -match '^common/' -and $_ -notmatch '\.md$') -or

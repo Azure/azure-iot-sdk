@@ -9,6 +9,7 @@ on:
   push:
     branches: [ main ]
   pull_request:
+  merge_group:
   schedule:
     - cron: '0 12 * * 1'  # Weekly, Monday 12:00 UTC: new queries run against unchanged code.
   workflow_dispatch:

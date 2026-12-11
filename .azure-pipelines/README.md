@@ -19,22 +19,26 @@ each entry point below. All pipelines also support **Run pipeline**.
 | YAML file | Work |
 | --- | --- |
 | `ci-dotnet-build.yml` | Release build and unit tests on Linux and Windows |
-| `ci-dotnet.yml` | Linux/Windows end-to-end tests, including file upload, excluding certificate management and longhaul: on pull requests against the shared mqttv3 environment of `ci-c-e2e` (without the re-provisioning-after-deletion tests), on `main` and daily at 11:00 UTC against its own |
-| `ci-dotnet-e2e-csr.yml` | Certificate-management tests, including file upload with an issued certificate, on Linux/Windows, serialized: on pull requests against the shared CSR environment of `ci-c-e2e`, on `main` and daily at 11:00 UTC against its own |
+| `ci-dotnet.yml` | Linux/Windows end-to-end tests, including file upload, excluding certificate management and longhaul: on pull requests and `main` merge queue entries against the shared mqttv3 environment of `ci-c-e2e` (without the re-provisioning-after-deletion tests), on `main` and daily at 11:00 UTC against its own |
+| `ci-dotnet-e2e-csr.yml` | Certificate-management tests, including file upload with an issued certificate, on Linux/Windows, serialized: on pull requests and `main` merge queue entries against the shared CSR environment of `ci-c-e2e`, on `main` and daily at 11:00 UTC against its own |
 | `longhaul-dotnet.yml` | Manual MQTTv3 longhaul with duration, OS, success-rate and memory-growth parameters |
-| `ci-c-e2e.yml` | C end-to-end tests (Linux on OpenSSL 3.0 and 4.1.0, Windows on 4.1.0, four groups each; the certificate-management (CSR) suites on Linux and Windows; the connecting samples and the CSR samples on Linux and Windows; the ESP32 sample in QEMU; merged Linux coverage and, outside pull requests, the coverage combined with the unit tests') against IoT Hubs with local authentication disabled: on pull requests the shared environments, daily at 11:00 UTC on `main` and 14:00 UTC on `releases/public-preview` its own |
+| `ci-c-e2e.yml` | C end-to-end tests (Linux on OpenSSL 3.0 and 4.1.0, Windows on 4.1.0, one job each running four groups at the same time; the certificate-management (CSR) suites on Linux and Windows; the connecting samples and the CSR samples on Linux and Windows; the ESP32 sample in QEMU; Linux coverage and, outside pull requests and merge queue entries, the coverage combined with the unit tests') against IoT Hubs with local authentication disabled: on pull requests and `main` merge queue entries the shared environments, daily at 11:00 UTC on `main` and 14:00 UTC on `releases/public-preview` its own |
 | `cleanup-e2e-resources.yml` | Age-gated cleanup of leaked Azure Pipelines e2e resources; also daily at 02:00 UTC |
 
 ## Required configuration
 
 1. Connect the GitHub repository to Azure Pipelines, or import it into Azure Repos.
-   For GitHub, YAML `pr` triggers validate all target branches. For Azure Repos,
+   For GitHub, YAML `pr` triggers validate all target branches, but not draft PRs
+   (`drafts: false`): a draft runs once it is marked ready for review. For Azure Repos,
    configure **Build validation** branch policies instead: Azure Repos does not
    implement YAML `pr` triggers. Make the build and
    `ci-dotnet`/`ci-dotnet-e2e-csr`/`ci-c-e2e` pipelines required as appropriate;
    they always report a gate, even for unrelated PRs, and skip their work when a
-   PR changes none of their inputs. Do not add a PR path filter to these required
-   pipeline definitions: a required check that never runs blocks the PR.
+   PR changes none of their inputs. Do not add a path filter to these required
+   pipeline definitions: a required check that never runs blocks the PR. Their CI
+   triggers include GitHub's merge queue branches (`gh-readonly-queue/main/*`), new
+   branches that a path filter would not trigger; such runs skip their work like a
+   PR when their commit changes none of their inputs. Pushes to `main` always run.
    The e2e pipelines need the service connection, which fork PR builds should not
    get (see 4), so fork PRs that change their inputs cannot pass them as-is.
 2. Use the Azure Resource Manager service connection named
@@ -46,13 +50,20 @@ each entry point below. All pipelines also support **Run pipeline**.
    Azure identity (IoT Hub, DPS, and ADR/certificate management for CSR).
    `ci-c-e2e` creates its hub and an Event Hubs namespace with local
    authentication disabled. It grants the service connection's principal
-   **IoT Hub Data Contributor** on the hub and **Azure Event Hubs Data Receiver**
-   on the Event Hub, and the hub's identity **Azure Event Hubs Data Sender**.
+   **IoT Hub Data Contributor** on the hub, **Device Provisioning Service Data
+   Contributor** (`dfce44e4-17b7-4bd1-a6d1-04996ec95633`) on the DPS, and **Azure
+   Event Hubs Data Receiver** on the Event Hub, and the hub's identity **Azure
+   Event Hubs Data Sender**.
    The .NET e2e and longhaul pipelines create their hubs with local
    authentication disabled too, and grant that principal **IoT Hub Data
    Contributor** on them. So that principal also needs `Microsoft.Authorization/roleAssignments/write` on
    the test resource groups (for example Owner, User Access Administrator, or
    Role Based Access Control Administrator limited to those roles).
+   If that permission has a role-definition allowlist condition, include the DPS
+   data role in both its request (write) and resource (delete) allowlists, retaining
+   the other roles and restrictions. An Owner or User Access Administrator must
+   update the delegating assignment; an assignment on a shared DPS does not
+   authorize granting the role on a newly provisioned DPS.
    For `ci-c-e2e`, `ci-dotnet` and `ci-dotnet-e2e-csr` pull requests and the ESP32 jobs, it also needs **Key Vault
    Secrets User** on the shared environment's vault (`sharedKeyVault`, default
    `kv-aziotclb`), **IoT Hub Data Contributor** on its hub, **Device Provisioning Service
@@ -60,6 +71,10 @@ each entry point below. All pipelines also support **Run pipeline**.
    `azureLocation` (default `centraluseuap`) sets the region of the environments
    the pipelines provision; the shared environment's region is fixed.
 3. Ensure the organization has Microsoft-hosted parallel-job capacity.
+   `ci-c-e2e` runs on the Managed DevOps Pool `azure-iot-sdk-c-e2e` instead
+   (`agentPool` in `templates/jobs-c-e2e.yml`), whose images have the aliases
+   `ubuntu-24.04`, `ubuntu-latest`, `windows-2025` and `windows-latest`. Authorize
+   the pipeline to use that agent pool.
    Longhaul requests a 360-minute job, so the agent entitlement must permit that
    duration; Azure DevOps' free private-project hosted jobs are limited to
    60 minutes. Shorten `durationMinutes` to leave time for build/reporting if
@@ -74,8 +89,8 @@ each entry point below. All pipelines also support **Run pipeline**.
 
 The .NET pipelines install .NET 10 explicitly and call the existing .NET build
 and test commands. `ci-c-e2e` builds the C e2e tests with
-the existing CMake presets; OpenSSL 4.1.0 is built once per image by
-`c/eng/install-openssl.sh` and cached. Relevant-change detection skips expensive
+the existing CMake presets; each test job restores OpenSSL 4.1.0 from the pipeline
+cache and, on a miss, builds it with `c/eng/install-openssl.sh`. Relevant-change detection skips expensive
 checks, provisioning and tests only on unrelated PRs; main, manual and scheduled runs execute them.
 A PR is relevant to a pipeline when it changes its source directory (`c/` or
 `dotnet/`, except Markdown), `common/` where used, its GitHub workflow, or one of

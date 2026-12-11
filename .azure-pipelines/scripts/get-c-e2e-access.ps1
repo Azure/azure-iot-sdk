@@ -12,11 +12,13 @@
 # (c/eng/e2e-shared-device.ps1 -EntraAuthentication, or -Csr) to
 # E2E_CONFIG_DIRECTORY/set_test_env_vars.ps1, with a new device at index
 # E2E_DEVICE_INDEX_OS * 4 + E2E_DEVICE_INDEX_GROUP or, for a samples job, at index E2E_SAMPLES_SLOT
-# with consumer group samples-<slot>. The CSR samples take both: a CSR bootstrap device, and the
-# hub and Event Hub secrets of E2E-SHARED-*, the hub the shared CSR groups assign to. With E2E_CSR,
-# E2E_DOTNET (the .NET CSR suite) takes that hub too. Without E2E_CSR, E2E-SHARED-DPS-SERVICE-HOSTNAME
-# (DPS service calls with dpsAccessToken) and E2E-SHARED-DPS-CS are optional; one is required. The
-# configuration holds keys: import-test-config.ps1 reads and deletes it.
+# with consumer group samples-<slot>. With several group indexes (E2E_DEVICE_INDEX_GROUP
+# comma-separated, not with E2E_CSR), one device each, in set_test_env_vars_<index>.ps1. The CSR
+# samples take both: a CSR bootstrap device, and the hub and Event Hub secrets of E2E-SHARED-*, the
+# hub the shared CSR groups assign to. With E2E_CSR, E2E_DOTNET (the .NET CSR suite) takes that hub
+# too. Without E2E_CSR, E2E-SHARED-DPS-SERVICE-HOSTNAME (DPS service calls with dpsAccessToken) and
+# E2E-SHARED-DPS-CS are optional; one is required. The configuration holds keys:
+# import-test-config.ps1 reads and deletes it.
 
 $ErrorActionPreference = 'Stop'
 $csr = $env:E2E_CSR -eq 'true'
@@ -70,8 +72,8 @@ Remove-Item $errorFile
 
 $outFile = Join-Path $env:E2E_CONFIG_DIRECTORY 'set_test_env_vars.ps1'
 if ($samples) {
-    # Consumer groups samples-0..samples-7 of the shared Event Hub, one per samples job; the CSR
-    # samples (slots 0..3) share samples-0..samples-3 with the others.
+    # Consumer groups samples-0..samples-3 of the shared Event Hub, one per samples job; the CSR
+    # samples (slots 0..3) share them with the others.
     $slot = [int]$env:E2E_SAMPLES_SLOT
     $kind = if ($csr) { 'csr-samples' } else { 'samples' }
     & (Join-Path $PSScriptRoot '../../c/eng/e2e-shared-device.ps1') -EntraAuthentication -Csr:$csr `
@@ -79,16 +81,20 @@ if ($samples) {
         -OutFile $outFile
     return
 }
-$index = [int]$env:E2E_DEVICE_INDEX_OS * 4 + [int]$env:E2E_DEVICE_INDEX_GROUP
+$indexes = @($env:E2E_DEVICE_INDEX_GROUP.Split(',') | ForEach-Object { [int]$env:E2E_DEVICE_INDEX_OS * 4 + [int]$_ })
 if ($csr) {
+    if ($indexes.Count -ne 1) { throw 'A CSR job takes one device index.' }
     & (Join-Path $PSScriptRoot '../../c/eng/e2e-shared-device.ps1') -Csr -EntraAuthentication:$dotnet `
-        -RegistrationId "ci-ado-csr-$($env:E2E_RUN_ID)-$index" -DeviceIndex $index -OutFile $outFile
+        -RegistrationId "ci-ado-csr-$($env:E2E_RUN_ID)-$($indexes[0])" -DeviceIndex $indexes[0] -OutFile $outFile
     return
 }
-# Consumer groups e2e-0..e2e-11 of the shared Event Hub. Event Hubs allows 5 readers per partition
-# and consumer group, and each job reads every partition: a run's 15 jobs use each group at most
-# twice, and consecutive runs start at different groups.
-$consumerGroup = 'e2e-' + (([long]$env:BUILD_BUILDID + $index) % 12)
-& (Join-Path $PSScriptRoot '../../c/eng/e2e-shared-device.ps1') -EntraAuthentication `
-    -RegistrationId "ci-ado-$($env:E2E_RUN_ID)-$index" -DeviceIndex $index -ConsumerGroup $consumerGroup `
-    -OutFile $outFile
+foreach ($index in $indexes) {
+    # Consumer groups e2e-0..e2e-11 of the shared Event Hub. Event Hubs allows 5 readers per
+    # partition and consumer group, and each device's tests read every partition: a run's 15
+    # devices use each group at most twice, and consecutive runs start at different groups.
+    $consumerGroup = 'e2e-' + (([long]$env:BUILD_BUILDID + $index) % 12)
+    $file = if ($indexes.Count -gt 1) { Join-Path $env:E2E_CONFIG_DIRECTORY "set_test_env_vars_$index.ps1" } else { $outFile }
+    & (Join-Path $PSScriptRoot '../../c/eng/e2e-shared-device.ps1') -EntraAuthentication `
+        -RegistrationId "ci-ado-$($env:E2E_RUN_ID)-$index" -DeviceIndex $index -ConsumerGroup $consumerGroup `
+        -OutFile $file
+}

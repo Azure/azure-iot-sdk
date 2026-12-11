@@ -4,7 +4,7 @@
 # The steps of a C samples job (jobs-c-e2e.yml): build the samples and their test with the pipeline
 # hooks, get the job's device, run its samples (scripts/run-c-samples.ps1), and publish the results,
 # each sample's output and the proxy's log. Reads the job's matrix variables vmImage, openssl,
-# preset, adapter, slot and, but with csr, shard.
+# preset, adapter and slot.
 
 parameters:
   - name: azureServiceConnection
@@ -131,7 +131,6 @@ steps:
       ${{ if not(parameters.sharedEnvironment) }}:
         CONFIG_KEY: $(configKey)
       ${{ if not(parameters.csr) }}:
-        E2E_SAMPLES_SHARD: $(shard)
         E2E_PROXY_VENV: $(Agent.TempDirectory)/proxy-venv
       E2E_SAMPLES_CSR: ${{ parameters.csr }}
       IOTHUB_SERVICE_ACCESS_TOKEN: $(hubAccessToken)

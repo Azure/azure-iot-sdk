@@ -2,7 +2,7 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 # The C e2e tests, the certificate-management (CSR) e2e tests, the samples, the ESP32 sample in
-# QEMU, their merged Linux coverage and, outside pull requests, the coverage report combined with
+# QEMU, their Linux coverage and, outside pull requests, the coverage report combined with
 # the unit tests'. The test jobs run against a per-run IoT Hub with local authentication disabled:
 # setup provisions it and grants the service connection's principal IoT Hub Data Contributor, and
 # teardown deletes it; setup_csr and teardown_csr do the same for a certificate-management
@@ -23,7 +23,13 @@ parameters:
     default: false
   - name: sharedKeyVault
     type: string
-  # Device index of a job: osIndex * 4 + groupIndex (0..11).
+  # The Managed DevOps Pool all jobs run on, past the organization's Microsoft-hosted parallel jobs.
+  # A job picks its image with the demand ImageOverride, matched against the pool's image aliases
+  # (ubuntu-24.04, ubuntu-latest, windows-2025, windows-latest).
+  - name: agentPool
+    type: string
+    default: azure-iot-sdk-c-e2e
+  # One test job each. Device index of a group: osIndex * 4 + groupIndex (0..11).
   - name: platforms
     type: object
     default:
@@ -43,8 +49,9 @@ parameters:
         openssl: 4.1.0
         preset: linux-gcc-debug
         osIndex: 2
-  # Each group on its own device; transport and sas are the slow suites. ctest -R/-E patterns:
-  # custody runs separately (scripts/run-c-e2e.ps1), after its key is moved into a PKCS#11 token.
+  # Run at the same time in each test job, each in its own process on its own device; transport and
+  # sas are the slow suites. ctest -R/-E patterns: custody runs separately (scripts/run-c-e2e.ps1),
+  # after its key is moved into a PKCS#11 token.
   - name: groups
     type: object
     default:
@@ -95,7 +102,7 @@ parameters:
         configArtifact: samples-csr-test-config
         timeoutInMinutes: 60
   # The CSR jobs, each on its own bootstrap device of the certificate-management environment: device
-  # index groupIndex (0..1). Their OpenSSL builds are the openssl job's.
+  # index groupIndex (0..1). They share the test jobs' cached OpenSSL builds.
   - name: csrPlatforms
     type: object
     default:
@@ -109,20 +116,15 @@ parameters:
         openssl: 4.1.0
         preset: windows-msvc-debug
         groupIndex: 1
-  # The samples jobs: OS x adapter x shard, each on the device and consumer group (samples-<slot>)
-  # of its slot (0..7). Shard 0 is the slow unified samples (scripts/run-c-samples.ps1), shard 1 the
-  # others. The image's OpenSSL, as the samples' users have.
+  # The samples jobs: OS x adapter, each on the device and consumer group (samples-<slot>) of its
+  # slot (0..3). The image's OpenSSL, as the samples' users have.
   - name: samplesLegs
     type: object
     default:
-      - { name: Linux_paho_0, vmImage: ubuntu-24.04, preset: linux-gcc-debug, adapter: paho, shard: 0, slot: 0 }
-      - { name: Linux_paho_1, vmImage: ubuntu-24.04, preset: linux-gcc-debug, adapter: paho, shard: 1, slot: 1 }
-      - { name: Linux_az_mqtt_0, vmImage: ubuntu-24.04, preset: linux-gcc-debug, adapter: az_mqtt, shard: 0, slot: 2 }
-      - { name: Linux_az_mqtt_1, vmImage: ubuntu-24.04, preset: linux-gcc-debug, adapter: az_mqtt, shard: 1, slot: 3 }
-      - { name: Windows_paho_0, vmImage: windows-latest, preset: windows-msvc-debug, adapter: paho, shard: 0, slot: 4 }
-      - { name: Windows_paho_1, vmImage: windows-latest, preset: windows-msvc-debug, adapter: paho, shard: 1, slot: 5 }
-      - { name: Windows_az_mqtt_0, vmImage: windows-latest, preset: windows-msvc-debug, adapter: az_mqtt, shard: 0, slot: 6 }
-      - { name: Windows_az_mqtt_1, vmImage: windows-latest, preset: windows-msvc-debug, adapter: az_mqtt, shard: 1, slot: 7 }
+      - { name: Linux_paho, vmImage: ubuntu-24.04, preset: linux-gcc-debug, adapter: paho, slot: 0 }
+      - { name: Linux_az_mqtt, vmImage: ubuntu-24.04, preset: linux-gcc-debug, adapter: az_mqtt, slot: 1 }
+      - { name: Windows_paho, vmImage: windows-latest, preset: windows-msvc-debug, adapter: paho, slot: 2 }
+      - { name: Windows_az_mqtt, vmImage: windows-latest, preset: windows-msvc-debug, adapter: az_mqtt, slot: 3 }
   # The CSR samples jobs: OS x adapter, each on the bootstrap identity of its slot (0..3). The
   # Windows ones, the slower builds, first.
   - name: samplesCsrLegs
@@ -137,7 +139,8 @@ jobs:
   - job: changes
     displayName: Detect relevant changes
     pool:
-      vmImage: ubuntu-latest
+      name: ${{ parameters.agentPool }}
+      demands: ImageOverride -equals ubuntu-latest
     steps:
       - template: steps-detect-changes.yml
         parameters:
@@ -171,7 +174,8 @@ jobs:
         condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
         timeoutInMinutes: ${{ suite.timeoutInMinutes }}
         pool:
-          vmImage: ubuntu-24.04
+          name: ${{ parameters.agentPool }}
+          demands: ImageOverride -equals ubuntu-24.04
         variables:
           - template: variables-e2e-resource-group.yml
             parameters:
@@ -201,57 +205,39 @@ jobs:
               targetPath: $(Agent.TempDirectory)/test-config/test-config.encrypted
               artifact: ${{ suite.configArtifact }}
 
-  # Builds OpenSSL into the cache once per image, so the test jobs restore it.
-  - job: openssl
-    displayName: OpenSSL
-    dependsOn: changes
-    condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
-    timeoutInMinutes: 60
-    strategy:
-      matrix:
-        ${{ each platform in parameters.platforms }}:
-          ${{ if ne(platform.openssl, 'system') }}:
-            ${{ platform.name }}:
-              vmImage: ${{ platform.vmImage }}
-              openssl: ${{ platform.openssl }}
-    pool:
-      vmImage: $(vmImage)
-    steps:
-      - checkout: self
-        fetchDepth: '1'
-        persistCredentials: false
-      - template: steps-c-toolchain.yml
-
+  # Each test job restores OpenSSL from the pipeline cache (steps-c-toolchain.yml) and builds it only
+  # on a cache miss, so no job waits for a separate OpenSSL job's agent. It builds the e2e tests once
+  # and runs every group at the same time: one agent per platform, not per group. The
+  # linux-gcc-e2e-coverage job publishes its groups' coverage (coverage-trace-e2e) when all passed.
   - job: test
     displayName: Run C e2e tests
     ${{ if parameters.sharedEnvironment }}:
-      dependsOn: [openssl]
+      dependsOn: [changes]
     ${{ else }}:
-      dependsOn: [setup, openssl]
+      dependsOn: [changes, setup]
       variables:
         configKey: $[ dependencies.setup.outputs['configure.configKey'] ]
-    timeoutInMinutes: 45
+    condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
+    # Windows: room for an OpenSSL build on a cache miss.
+    timeoutInMinutes: 75
     strategy:
       matrix:
         ${{ each platform in parameters.platforms }}:
-          ${{ each group in parameters.groups }}:
-            ${{ format('{0}_{1}', platform.name, group.name) }}:
-              vmImage: ${{ platform.vmImage }}
-              openssl: ${{ platform.openssl }}
-              preset: ${{ platform.preset }}
-              osIndex: ${{ platform.osIndex }}
-              group: ${{ group.name }}
-              groupIndex: ${{ group.groupIndex }}
-              tests: ${{ group.tests }}
-              testsExclude: ${{ group.testsExclude }}
+          ${{ platform.name }}:
+            vmImage: ${{ platform.vmImage }}
+            openssl: ${{ platform.openssl }}
+            preset: ${{ platform.preset }}
+            osIndex: ${{ platform.osIndex }}
     pool:
-      vmImage: $(vmImage)
+      name: ${{ parameters.agentPool }}
+      demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-e2e-test.yml
         parameters:
           azureServiceConnection: ${{ parameters.azureServiceConnection }}
           sharedEnvironment: ${{ parameters.sharedEnvironment }}
           sharedKeyVault: ${{ parameters.sharedKeyVault }}
+          groups: ${{ parameters.groups }}
 
   # The certificate-management suites: a bootstrap device under the X.509 enrollment group asks DPS
   # for an operational certificate with a CSR, then connects to the hub with it; the SAS suites do
@@ -259,11 +245,12 @@ jobs:
   - job: test_csr
     displayName: Run C CSR e2e tests
     ${{ if parameters.sharedEnvironment }}:
-      dependsOn: [openssl]
+      dependsOn: [changes]
     ${{ else }}:
-      dependsOn: [setup_csr, openssl]
+      dependsOn: [changes, setup_csr]
       variables:
         configKey: $[ dependencies.setup_csr.outputs['configure.configKey'] ]
+    condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
     # Windows: room for an OpenSSL build on a cache miss.
     timeoutInMinutes: 75
     strategy:
@@ -278,7 +265,8 @@ jobs:
             groupIndex: ${{ platform.groupIndex }}
             tests: e2e_csr
     pool:
-      vmImage: $(vmImage)
+      name: ${{ parameters.agentPool }}
+      demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-e2e-test.yml
         parameters:
@@ -299,7 +287,7 @@ jobs:
       variables:
         configKey: $[ dependencies.setup_samples.outputs['configure.configKey'] ]
     condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
-    # Build ~10 min (Windows, libcurl not cached: ~20), a shard's samples ~8 min.
+    # Build ~10 min (Windows, libcurl not cached: ~20), an adapter's samples ~13 min.
     timeoutInMinutes: 50
     strategy:
       matrix:
@@ -309,10 +297,10 @@ jobs:
             openssl: system
             preset: ${{ leg.preset }}
             adapter: ${{ leg.adapter }}
-            shard: ${{ leg.shard }}
             slot: ${{ leg.slot }}
     pool:
-      vmImage: $(vmImage)
+      name: ${{ parameters.agentPool }}
+      demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-samples-test.yml
         parameters:
@@ -334,9 +322,6 @@ jobs:
     # Build ~10 min (Windows, libcurl not cached: ~20), the CSR samples ~10 min.
     timeoutInMinutes: 50
     strategy:
-      # Two at a time: with all four registering with a CSR at once, DPS left some registrations
-      # unanswered past the samples' 60 s.
-      maxParallel: 2
       matrix:
         ${{ each leg in parameters.samplesCsrLegs }}:
           ${{ leg.name }}:
@@ -346,7 +331,8 @@ jobs:
             adapter: ${{ leg.adapter }}
             slot: ${{ leg.slot }}
     pool:
-      vmImage: $(vmImage)
+      name: ${{ parameters.agentPool }}
+      demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-samples-test.yml
         parameters:
@@ -354,46 +340,6 @@ jobs:
           sharedEnvironment: ${{ parameters.sharedEnvironment }}
           sharedKeyVault: ${{ parameters.sharedKeyVault }}
           csr: true
-
-  # Only when every test job succeeded: a failed group leaves partial coverage, and merging it would
-  # understate coverage for an unrelated reason.
-  - job: coverage
-    displayName: Merge Linux coverage
-    dependsOn: test
-    condition: succeeded()
-    pool:
-      vmImage: ubuntu-24.04
-    steps:
-      - checkout: self
-        fetchDepth: '1'
-        persistCredentials: false
-      - bash: python3 -m pip install --upgrade 'gcovr==7.2'
-        displayName: Install gcovr
-      - task: DownloadPipelineArtifact@2
-        displayName: Download coverage tracefiles
-        inputs:
-          buildType: current
-          itemPattern: coverage-trace-e2e-linux-*/**
-          targetPath: $(Agent.TempDirectory)/traces
-      - bash: |
-          set -euo pipefail
-          mapfile -t files < <(find "$TRACES" -name '*.json' | sort)
-          if [ "${#files[@]}" -ne 4 ]; then
-            echo "##vso[task.logissue type=error]Expected 4 Linux tracefiles, got ${#files[@]}."
-            exit 1
-          fi
-          args=()
-          for f in "${files[@]}"; do echo "  $f"; args+=(--add-tracefile "$f"); done
-          mkdir -p c/coverage
-          gcovr --root c "${args[@]}" --merge-mode-functions=separate --json c/coverage/e2e.json
-        displayName: Merge tracefiles
-        env:
-          TRACES: $(Agent.TempDirectory)/traces
-      - task: PublishPipelineArtifact@1
-        displayName: Publish merged coverage tracefile
-        inputs:
-          targetPath: c/coverage/e2e.json
-          artifact: coverage-trace-e2e
 
   # The ESP32 IoT Hub sample (samples/unified/esp32) in QEMU: the firmware is the device,
   # az_iot_tests_e2e_esp32_qemu the service (c/eng/esp-idf-qemu-e2e.sh). esp32 keeps its key in
@@ -418,7 +364,8 @@ jobs:
           target: esp32s3
           groupIndex: 2
     pool:
-      vmImage: ubuntu-24.04
+      name: ${{ parameters.agentPool }}
+      demands: ImageOverride -equals ubuntu-24.04
     variables:
       deviceDirectory: $(Agent.TempDirectory)/esp32-device
     steps:
@@ -484,15 +431,17 @@ jobs:
           DEVICE_DIRECTORY: $(deviceDirectory)
 
   # The e2e coverage combined with the unit and conformance tests', which it runs at this commit:
-  # the report of the whole C SDK. Not for pull requests (ci-c.yml reports theirs), nor in the gate.
+  # the report of the whole C SDK. Not for pull requests or merge queue runs (ci-c.yml reports
+  # theirs), nor in the gate.
   # The CSR tracefile is left out, with a warning, when its tests failed.
   - job: coverage_combined
     displayName: Combine coverage with the unit tests
-    dependsOn: [coverage, test_csr]
-    condition: and(eq(dependencies.coverage.result, 'Succeeded'), ne(variables['Build.Reason'], 'PullRequest'))
+    dependsOn: [test, test_csr]
+    condition: and(eq(dependencies.test.result, 'Succeeded'), ne(variables['Build.Reason'], 'PullRequest'), not(startsWith(variables['Build.SourceBranch'], 'refs/heads/gh-readonly-queue/')))
     timeoutInMinutes: 30
     pool:
-      vmImage: ubuntu-24.04
+      name: ${{ parameters.agentPool }}
+      demands: ImageOverride -equals ubuntu-24.04
     steps:
       - checkout: self
         fetchDepth: '1'
@@ -573,16 +522,25 @@ jobs:
           displayName: Delete test resources (${{ suite.suite }})
           setupJob: ${{ suite.setupJob }}
           dependsOn: [ '${{ suite.setupJob }}', '${{ suite.testJob }}' ]
+          pool:
+            name: ${{ parameters.agentPool }}
+            demands: ImageOverride -equals ubuntu-24.04
 
   - ${{ if parameters.sharedEnvironment }}:
     - template: jobs-e2e-gate.yml
       parameters:
         displayName: C e2e gate
         teardownJobs: []
-        jobs: [openssl, test, test_csr, coverage, esp32_qemu, samples, samples_csr]
+        jobs: [test, test_csr, esp32_qemu, samples, samples_csr]
+        pool:
+          name: ${{ parameters.agentPool }}
+          demands: ImageOverride -equals ubuntu-latest
   - ${{ else }}:
     - template: jobs-e2e-gate.yml
       parameters:
         displayName: C e2e gate
         teardownJobs: [teardown, teardown_csr, teardown_samples, teardown_samples_csr]
-        jobs: [setup, setup_csr, setup_samples, setup_samples_csr, openssl, test, test_csr, coverage, esp32_qemu, samples, samples_csr]
+        jobs: [setup, setup_csr, setup_samples, setup_samples_csr, test, test_csr, esp32_qemu, samples, samples_csr]
+        pool:
+          name: ${{ parameters.agentPool }}
+          demands: ImageOverride -equals ubuntu-latest
