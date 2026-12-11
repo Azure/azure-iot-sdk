@@ -22,6 +22,7 @@
 # device: mqttv5 hubs accept X.509 only.
 trigger: none
 pr:
+  drafts: false
   branches:
     include: [releases/public-preview]
 schedules:

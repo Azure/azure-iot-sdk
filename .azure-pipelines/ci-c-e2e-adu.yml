@@ -18,6 +18,7 @@
 # the update storage account, and Contributor on the environment's resource group (ADR jobs).
 trigger: none
 pr:
+  drafts: false
   branches:
     include: [releases/public-preview]
 schedules:

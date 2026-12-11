@@ -10,6 +10,7 @@
 # tests provision through, is set up once by scripts/ensure-mqttv5-certificate-signing.ps1 -KeyVaultName.
 trigger: none
 pr:
+  drafts: false
   autoCancel: true
   branches:
     include: ['*']
