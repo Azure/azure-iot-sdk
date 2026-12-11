@@ -175,7 +175,8 @@ application that must not lose the hub during a check schedules checks when that
 
 - `outcome`: `IN_PROGRESS`, `SUCCEEDED`, `FAILED` or `SKIPPED`. `CANCELED` is set by the service
   only.
-- `extendedResultCodes`: comma-separated hex.
+- `extendedResultCodes`: comma-separated unsigned hex int32, no `0x` prefix, no fixed width (e.g.
+  `0` or `80000001,0`); never empty. `az_iot_su_build_report()` refuses any other form.
 - `stepResults`: `{ step_0, step_1, … }`, each with `outcome`, `failureOrigin`, `resultCode`,
   `extendedResultCodes` and optional `resultDetails`. Omitted from in-progress reports. The service
   makes it optional (any subset of steps; keys naming no step are dropped). The managed client

@@ -1697,7 +1697,7 @@ static void terminal_report_is_idempotent_and_a_conflict_is_detected(void** stat
   conflicting.failure_origin = AZ_IOT_SU_FAILURE_ORIGIN_AGENT_CORE;
   conflicting.result_code = -1;
   copy_str(
-      conflicting.extended_result_codes, sizeof(conflicting.extended_result_codes), "0x80000001");
+      conflicting.extended_result_codes, sizeof(conflicting.extended_result_codes), "80000001");
   for (int32_t i = 0; i < conflicting.step_count; ++i)
   {
     conflicting.steps[i].outcome = AZ_IOT_SU_OUTCOME_FAILED;
