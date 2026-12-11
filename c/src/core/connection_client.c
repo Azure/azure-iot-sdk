@@ -4847,23 +4847,47 @@ static void dps_apply_deferred(az_iot_connection_client* c)
 /* A stalled handshake is timed out from do_work().                            */
 /* ------------------------------------------------------------------------- */
 
-/* Fill `out` with a fresh RFC 4122 version 4 UUID drawn from the client's PRNG.
- * Uses the same LCG as the CSR request-id generator, advanced through rng_state
- * and salted by the attempt count so successive draws never collide. Uniqueness
- * (not cryptographic strength) is what these identifiers need. */
-static void gen_uuid_v4(az_iot_connection_client* c, uint8_t out[PRESENCE_NONCE_LEN])
+/**
+ * @brief Fills @p out with @p len random bytes from the crypto backend's
+ * az_iot_crypto::random_bytes.
+ *
+ * Without one, or when it fails, falls back to the CSR request-id LCG advanced
+ * through rng_state and salted by the monotonic clock and attempt count: unique
+ * within a run, but predictable, and able to repeat after a reboot with
+ * deterministic timing.
+ */
+static void fill_random_bytes(az_iot_connection_client* c, uint8_t* out, size_t len)
 {
-  for (size_t i = 0; i < PRESENCE_NONCE_LEN; i += 8)
+  const az_iot_crypto* crypto = c->opts.crypto;
+  if (crypto != NULL && crypto->random_bytes != NULL)
+  {
+    az_iot_result r = crypto->random_bytes(crypto, out, len);
+    if (r == AZ_IOT_OK)
+    {
+      return;
+    }
+    AZ_IOT_LOG_WARNF(
+        AZ_IOT_LOG_COMPONENT_CONNECTION,
+        "crypto random_bytes failed (%s); using the non-cryptographic generator",
+        az_iot_result_to_string(r));
+  }
+  for (size_t i = 0; i < len; i += 8u)
   {
     uint64_t x = az_iot_time_mono_ms()
         ^ (c->rng_state * 6364136223846793005ull + 1442695040888963407ull)
         ^ ((uint64_t)(c->retry_attempt[AZ_IOT_CONN_SCOPE_HUB] + 1u) << 40);
     c->rng_state = x;
-    for (size_t b = 0; b < 8u; ++b)
+    for (size_t b = 0; b < 8u && i + b < len; ++b)
     {
       out[i + b] = (uint8_t)(x >> (b * 8u));
     }
   }
+}
+
+/** @brief Fills @p out with a fresh RFC 4122 version 4 UUID from fill_random_bytes(). */
+static void gen_uuid_v4(az_iot_connection_client* c, uint8_t out[PRESENCE_NONCE_LEN])
+{
+  fill_random_bytes(c, out, PRESENCE_NONCE_LEN);
 
   /* Stamp the RFC 4122 version (4 = random) and variant (10xx) bits so the
    * nonce is a well-formed UUID, which is what the presence protocol
@@ -9025,7 +9049,7 @@ uint32_t az_iot_connection_client__defensive_timeout_ms(
   }
   else if (client)
   {
-    /* Same LCG as gen_uuid_v4(); the high half is the well-mixed part. */
+    /* Same LCG as fill_random_bytes(); the high half is the well-mixed part. */
     client->rng_state = client->rng_state * 6364136223846793005ull + 1442695040888963407ull;
     random_value = client->rng_state >> 32;
   }
@@ -9145,6 +9169,18 @@ void az_iot_connection_client__gen_uuid(
     return;
   }
   gen_uuid_v4(client, out);
+}
+
+void az_iot_connection_client__random_bytes(
+    az_iot_connection_client* client,
+    uint8_t* out,
+    size_t len)
+{
+  if (!client || !out)
+  {
+    return;
+  }
+  fill_random_bytes(client, out, len);
 }
 
 az_iot_result az_iot_connection_client__presence_nonce(

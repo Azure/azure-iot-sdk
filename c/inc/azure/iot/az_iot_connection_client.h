@@ -813,7 +813,9 @@ extern "C"
      * must outlive the client.
      *
      * Required by software updates, which also need verify_rs256. NULL is
-     * fine for a client without software updates. init() rejects a backend
+     * fine for a client without software updates, but on mqttv5 its
+     * random_bytes is what keeps the connection nonce and request ids
+     * unpredictable (see az_iot_crypto::random_bytes). init() rejects a backend
      * without SHA-256 or of another version with AZ_IOT_ERR_INVALID_ARG.
      */
     const az_iot_crypto* crypto;
