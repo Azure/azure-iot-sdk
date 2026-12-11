@@ -81,7 +81,7 @@
 #define E2E_SAMPLE_WATCH_TIMEOUT_S 90 /* the Event Hub AMQP handshake can fail transiently */
 #define E2E_SAMPLE_RETRY_PAUSE_MS 2000
 #define E2E_SAMPLE_PUMP_MS 50
-/* A sample asked to stop closes its connection first, for up to 5 s. */
+/* A sample asked to stop completes its send in flight, then closes its connection: 5 s each. */
 #define E2E_SAMPLE_STOP_GRACE_MS 15000
 /* Twin $lastUpdated may precede the start by the clock difference of runner and hub. */
 #define E2E_SAMPLE_CLOCK_SKEW_S 5

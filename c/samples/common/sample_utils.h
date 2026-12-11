@@ -353,6 +353,9 @@ void sample_sleep_until_tick_end(uint64_t tick_start_ms, uint32_t tick_ms);
  */
 #define SAMPLE_CONNECT_TIMEOUT_MS 180000u
 
+/** @brief Longest wait, once a sample's loop ended, for its send in flight to complete. */
+#define SAMPLE_SEND_COMPLETION_TIMEOUT_MS 5000u
+
 /**
  * @brief How long a sample runs: up to SAMPLE_CONNECT_TIMEOUT_MS to connect, then a fixed time
  * from the first connect, so a slow DPS registration does not shorten the run. A stop request ends
