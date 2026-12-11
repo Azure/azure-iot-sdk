@@ -1,15 +1,14 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
+# No path filters: this pipeline is a required check, so it reports on every PR and merge queue
+# entry (a new branch, which a path filter would not trigger), and skips the tests itself when
+# nothing relevant changed (not on main,
+# where one push can carry several commits). PR and merge queue runs test on the shared, long-lived CSR
+# environment; main, scheduled and manual runs provision their own (parameter environment).
 trigger:
   branches:
-    include: [main]
-  paths:
-    include: [dotnet/**, common/**, .azure-pipelines/**, .github/workflows/ci-dotnet-e2e-csr.yml]
-    exclude: [dotnet/**/*.md, common/**/*.md]
-# No PR path filter: this pipeline is a required check, so it reports on every
-# PR and skips the tests itself when nothing relevant changed. PR runs test on the shared,
-# long-lived CSR environment; main, scheduled and manual runs provision their own (parameter environment).
+    include: [main, 'gh-readonly-queue/main/*']
 pr:
   autoCancel: true
   branches:
@@ -45,5 +44,5 @@ jobs:
       azureServiceConnection: ${{ parameters.azureServiceConnection }}
       azureLocation: ${{ parameters.azureLocation }}
       suite: csr
-      sharedEnvironment: ${{ or(eq(parameters.environment, 'shared'), and(eq(parameters.environment, 'auto'), eq(variables['Build.Reason'], 'PullRequest'))) }}
+      sharedEnvironment: ${{ or(eq(parameters.environment, 'shared'), and(eq(parameters.environment, 'auto'), or(eq(variables['Build.Reason'], 'PullRequest'), startsWith(variables['Build.SourceBranch'], 'refs/heads/gh-readonly-queue/')))) }}
       sharedKeyVault: ${{ parameters.sharedKeyVault }}

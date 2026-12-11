@@ -198,9 +198,10 @@ ctest --test-dir build/windows-msvc-debug -C Debug -R e2e --output-on-failure
 
 [`.azure-pipelines/ci-c-e2e.yml`](../../../.azure-pipelines/ci-c-e2e.yml)
 ([`templates/jobs-c-e2e.yml`](../../../.azure-pipelines/templates/jobs-c-e2e.yml)) runs on every
-pull request to `main` and `releases/public-preview`, nightly (11:00 UTC on `main`, 14:00 UTC on
-`releases/public-preview`) and on demand. It has no push trigger: both branches require pull
-requests to be up to date and squash-merged. A `changes` job skips the work of a pull request that
+pull request to `main` and `releases/public-preview`, every `main` merge queue entry (its
+`gh-readonly-queue/main/*` branch, like a pull request), nightly (11:00 UTC on `main`, 14:00 UTC on
+`releases/public-preview`) and on demand. It has no push trigger: what merges is what a pull request
+or merge queue run tested. A `changes` job skips the work of a pull request or merge queue entry that
 changes nothing under `c/`, `common/` (Markdown aside) or `.azure-pipelines/`, and the `gate` job
 (**C e2e gate**) is the single result to require.
 

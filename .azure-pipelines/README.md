@@ -19,10 +19,10 @@ each entry point below. All pipelines also support **Run pipeline**.
 | YAML file | Work |
 | --- | --- |
 | `ci-dotnet-build.yml` | Release build and unit tests on Linux and Windows |
-| `ci-dotnet.yml` | Linux/Windows end-to-end tests, including file upload, excluding certificate management and longhaul: on pull requests against the shared mqttv3 environment of `ci-c-e2e` (without the re-provisioning-after-deletion tests), on `main` and daily at 11:00 UTC against its own |
-| `ci-dotnet-e2e-csr.yml` | Certificate-management tests, including file upload with an issued certificate, on Linux/Windows, serialized: on pull requests against the shared CSR environment of `ci-c-e2e`, on `main` and daily at 11:00 UTC against its own |
+| `ci-dotnet.yml` | Linux/Windows end-to-end tests, including file upload, excluding certificate management and longhaul: on pull requests and `main` merge queue entries against the shared mqttv3 environment of `ci-c-e2e` (without the re-provisioning-after-deletion tests), on `main` and daily at 11:00 UTC against its own |
+| `ci-dotnet-e2e-csr.yml` | Certificate-management tests, including file upload with an issued certificate, on Linux/Windows, serialized: on pull requests and `main` merge queue entries against the shared CSR environment of `ci-c-e2e`, on `main` and daily at 11:00 UTC against its own |
 | `longhaul-dotnet.yml` | Manual MQTTv3 longhaul with duration, OS, success-rate and memory-growth parameters |
-| `ci-c-e2e.yml` | C end-to-end tests (Linux on OpenSSL 3.0 and 4.1.0, Windows on 4.1.0, one job each running four groups at the same time; the certificate-management (CSR) suites on Linux and Windows; the connecting samples and the CSR samples on Linux and Windows; the ESP32 sample in QEMU; Linux coverage and, outside pull requests, the coverage combined with the unit tests') against IoT Hubs with local authentication disabled: on pull requests the shared environments, daily at 11:00 UTC on `main` and 14:00 UTC on `releases/public-preview` its own |
+| `ci-c-e2e.yml` | C end-to-end tests (Linux on OpenSSL 3.0 and 4.1.0, Windows on 4.1.0, one job each running four groups at the same time; the certificate-management (CSR) suites on Linux and Windows; the connecting samples and the CSR samples on Linux and Windows; the ESP32 sample in QEMU; Linux coverage and, outside pull requests and merge queue entries, the coverage combined with the unit tests') against IoT Hubs with local authentication disabled: on pull requests and `main` merge queue entries the shared environments, daily at 11:00 UTC on `main` and 14:00 UTC on `releases/public-preview` its own |
 | `cleanup-e2e-resources.yml` | Age-gated cleanup of leaked Azure Pipelines e2e resources; also daily at 02:00 UTC |
 
 ## Required configuration
@@ -33,8 +33,11 @@ each entry point below. All pipelines also support **Run pipeline**.
    implement YAML `pr` triggers. Make the build and
    `ci-dotnet`/`ci-dotnet-e2e-csr`/`ci-c-e2e` pipelines required as appropriate;
    they always report a gate, even for unrelated PRs, and skip their work when a
-   PR changes none of their inputs. Do not add a PR path filter to these required
-   pipeline definitions: a required check that never runs blocks the PR.
+   PR changes none of their inputs. Do not add a path filter to these required
+   pipeline definitions: a required check that never runs blocks the PR. Their CI
+   triggers include GitHub's merge queue branches (`gh-readonly-queue/main/*`), new
+   branches that a path filter would not trigger; such runs skip their work like a
+   PR when their commit changes none of their inputs. Pushes to `main` always run.
    The e2e pipelines need the service connection, which fork PR builds should not
    get (see 4), so fork PRs that change their inputs cannot pass them as-is.
 2. Use the Azure Resource Manager service connection named
