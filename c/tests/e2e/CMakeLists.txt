@@ -179,7 +179,8 @@ add_subdirectory(service)
 # ---------------------------------------------------------------------------
 # az_iot_tests_e2e_esp32_qemu: the ESP32 IoT Hub sample (samples/unified/esp32) in QEMU, started by
 # E2E_ESP32_QEMU_COMMAND, against the e2e hub. The service side is az_iot_e2e_service; the device
-# is the firmware, so no SDK adapter is linked here.
+# is the firmware, so no SDK adapter is linked here. az_iot_tests_e2e_esp32_su_qemu: the same for
+# a software update of the ESP32 software updates sample.
 # ---------------------------------------------------------------------------
 if(AZ_IOT_BUILD_E2E_ESP32_QEMU)
     if(NOT UNIX)
@@ -189,6 +190,10 @@ if(AZ_IOT_BUILD_E2E_ESP32_QEMU)
     target_link_libraries(az_iot_tests_e2e_esp32_qemu PRIVATE az_iot_e2e_service az_iot_e2e_process)
     # DPS, TLS and MQTT run emulated: minutes, not seconds.
     set_tests_properties(az_iot_tests_e2e_esp32_qemu PROPERTIES TIMEOUT 1200)
+    # Two boots, a download and the reports, emulated.
+    az_iot_add_cmocka_test(az_iot_tests_e2e_esp32_su_qemu tests/e2e_esp32_su_qemu_test.c)
+    target_link_libraries(az_iot_tests_e2e_esp32_su_qemu PRIVATE az_iot_e2e_process)
+    set_tests_properties(az_iot_tests_e2e_esp32_su_qemu PROPERTIES TIMEOUT 2400)
 endif()
 
 # ---------------------------------------------------------------------------

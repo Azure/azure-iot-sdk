@@ -486,6 +486,40 @@ CI: job `esp32_qemu` in [`ci-c-e2e`](#ci-c-e2e-azure-pipelines). It runs esp32, 
 esp32s3 in `espressif/idf:v6.1`, with devices 12, 13 and 14 issued by `e2e-shared-device.ps1`. It
 uses the shared environment on every run, nightly included: the per-run enrollments' RSA-4096 keys
 exceed the esp32c3 DS's 3072 bits, while the shared group CA issues RSA-2048.
+[`eng/esp-idf-qemu-test.sh`](../../eng/esp-idf-qemu-test.sh) runs steps 2 and 3 for both ESP32 tests.
+
+### Software update in QEMU
+
+[`e2e_esp32_su_qemu_test.c`](../../tests/e2e/tests/e2e_esp32_su_qemu_test.c)
+(`az_iot_tests_e2e_esp32_su_qemu`, same option) updates the
+[ESP32 software updates sample](../../samples/software_update/esp32/README.md) over the air in
+QEMU. The firmware runs the sample's version, 1.0.0, and the service offers it the same sample built
+at `E2E_ESP32_SU_UPDATE_VERSION`. The test plays no service; it reads the sample's `su_esp32:` and
+`ota:` log lines, each step within a bound, and fails early when the workflow ends first:
+
+1. **install** — `ota: download complete`, then `rebooting into the new firmware to apply the update`;
+2. **reboot** — the update starts (`firmware version <E2E_ESP32_SU_UPDATE_VERSION>`), connects and
+   logs `ota: image confirmed valid; rollback cancelled`;
+3. **report** — `update workflow completed: Succeeded, final report accepted`.
+
+QEMU keeps the flash image across the reboot, so the bootloader starts the other OTA slot as on a
+chip; a new image that crashes or never connects is rolled back.
+[`eng/esp-idf-qemu-su-e2e.sh`](../../eng/esp-idf-qemu-su-e2e.sh) runs it in two steps around the
+offer, which needs the image: `build <target> <work-dir>` builds the sample's `qemu` firmware twice
+with the device's DPS settings (`SU_DPS_*`) and compatibility (`SU_DEVICE_MANUFACTURER`,
+`SU_DEVICE_MODEL`), trusting the test root keys too as the offer suite does
+(`SU_TRUST_TEST_ROOT_KEYS`), at 1.0.0 and at the update's version (`SU_UPDATE_VERSION`), and copies the
+update's app image to `<work-dir>/update.bin`; `run <target> <cert.pem> <key.pem> <work-dir>` runs
+the test on the 1.0.0 build.
+
+CI: job `esp32_su_qemu` in [`ci-c-e2e-adu`](#software-updates-e2e), esp32 and esp32c3, in
+`espressif/idf:v6.1`. Per chip, unique to the run and chip: a device issued from the shared mqttv5
+enrollment group's CA (`e2e-shared-device.ps1 -DeviceOnly`, RSA-2048, within the esp32c3 DS's 3072
+bits), and an offer (`New-SuE2EImageOffer`: update `1.0.1` of provider `sdke2eimage` whose file is
+`update.bin`, compatible only with the run's manufacturer and model, and an `OnboardingUpdate` job).
+After the test the job result for the device must be `Succeeded` (`Test-SuE2EImageOffer`); the offer
+is then deleted (`Remove-SuE2EOffers`), and offers imported over 8 h ago (canceled runs) are
+deleted before each import.
 
 ### Child-process helper
 
@@ -680,7 +714,8 @@ its `-RunId`, and only waits for runs it creates (or for what is left of the 5 m
 started less than 5 minutes ago). A reused job may hold several runs, so `Test-SuE2EOffers` looks for
 the device in every `Active` run, then in the newest. `Export-SuE2EOfferVariables` sets the offer
 variables for a `-RunId` without contacting Azure. `Get-SuE2EFixtureTag` hashes the code that defines the offers;
-appended to a reused `-RunId`, a change to that code stages a new set. Device Update allows 25 update
+appended to a reused `-RunId`, a change to that code stages a new set (lines ending
+`# fixture-neutral`, code the standing offers never run, such as `-PayloadPath`, are left out). Device Update allows 25 update
 names per provider, so before importing, `New-SuE2EOffers` deletes other runs' sets (jobs, updates,
 blobs), least recently used first, until the new set fits. Each staging run overwrites the blob
 `sdke2e/used/<tag>` (`Remove-SuE2EOffers` deletes it); a set without one counts as used when imported. A set used in the last 8 h
@@ -689,7 +724,10 @@ is treated as done if the update now exists (another run imported it), else retr
 Each REST request is retried on a transient failure (no response; HTTP 408, 429, 500, 502, 503 or
 504; another 5xx with a transient error code such as `BadGatewayConnection`), up to 5 attempts,
 after `Retry-After` or 2, 4, 8, 16 s (at most 60 s), with a warning per retry; a `401` with
-`invalid_token` is retried once with a new token, and other `4xx` are not retried.
+`invalid_token` is retried once with a new token, a job run created too soon after its job
+(`JobRunCreationTemporarilyBlocked`) is retried at the time the service names (at most 15 min
+ahead), and other `4xx` are
+not retried.
 
 CI (Azure Pipelines [`ci-c-e2e-adu.yml`](../../../.azure-pipelines/ci-c-e2e-adu.yml), each step in
 [`run-c-e2e-adu.ps1`](../../../.azure-pipelines/scripts/run-c-e2e-adu.ps1)) runs on the shared mqttv5
@@ -704,8 +742,9 @@ per suite execution (4: each suite on each adapter) from the enrollment group's 
 (`e2e-shared-device.ps1 -DeviceOnly`), sets the offer variables (`Export-SuE2EOfferVariables`),
 runs the suites, then checks the offer devices' job results. The reference `microsoft/delta:1`
 handler is POSIX only: on Windows the offer suite skips the `MICROSOFT_DELTA` scenario, and the
-check skips its result (`Test-SuE2EOffers -Skip`).
-Nothing is deleted per run; offer sets staged by older fixture code are left in place. Inputs: the
+check skips its result (`Test-SuE2EOffers -Skip`). The `esp32_su_qemu` job updates the ESP32
+sample in QEMU with an offer of its own ([Software update in QEMU](#software-update-in-qemu)).
+Nothing else is deleted per run; offer sets staged by older fixture code are left in place. Inputs: the
 Key Vault secrets `E2E-MQTTV5-SHARED-SUBSCRIPTION-ID`, `-RESOURCE-GROUP`, `-LOCATION`,
 `-ADR-NAMESPACE`, `-SU-ENDPOINT`, `-SU-STORAGE-ACCOUNT`, `-SU-STORAGE-CONTAINER`, `-GROUP-CA`,
 `-ID-SCOPE` and `-DPS-HOST`; no IoT Hub or Event Hubs key. The service connection's principal
@@ -726,8 +765,9 @@ Every variable is required; a missing one fails the suite or the scenario that n
 
 `https_proxy`, when set, is used for the MQTT connection; libcurl reads it as well.
 
-Test root keys are pinned in `e2e_su_test_roots.c`. Not yet covered: the operational route,
-multi-step updates, and reboot/resume.
+Test root keys are pinned in `e2e_su_test_roots.c`. Not yet covered: the operational route and
+multi-step updates. Reboot and resume: the ESP32 sample in QEMU ([Software update in
+QEMU](#software-update-in-qemu)).
 
 ---
 

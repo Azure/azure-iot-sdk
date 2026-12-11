@@ -15,9 +15,17 @@ E2E_SHARED_KEY_VAULT and calls Azure as the service connection's principal.
   RunTests      runs each adapter's two suites, each on its own device, with JUnit results in
                 E2E_RESULTS_DIRECTORY. No Azure call.
   CheckResults  checks what the service recorded for each offer suite's device.
+The esp32_su_qemu job's steps, for one chip, with E2E_RUN_ID unique to the run and the chip:
+  Esp32Device   issues the device into E2E_ESP32_DIRECTORY (cert.pem, key.pem, and env: the
+                firmware's DPS settings, compatibility and E2E_ESP32_SU_UPDATE_VERSION, for docker
+                --env-file) and sets E2E_ESP32_DEVICE_ID.
+  Esp32Offer    stages E2E_ESP32_UPDATE_IMAGE as the offer of that version, into SU_OFFERS_STATE.
+  Esp32Check    checks that the service recorded Succeeded for the device.
+  Esp32Cleanup  deletes the offer.
 #>
 param(
-    [Parameter(Mandatory)][ValidateSet('StageOffers', 'IssueDevices', 'RunTests', 'CheckResults')][string]$Step
+    [Parameter(Mandatory)][ValidateSet('StageOffers', 'IssueDevices', 'RunTests', 'CheckResults',
+        'Esp32Device', 'Esp32Offer', 'Esp32Check', 'Esp32Cleanup')][string]$Step
 )
 
 $ErrorActionPreference = 'Stop'
@@ -120,5 +128,47 @@ switch ($Step) {
             catch { Write-Host "##vso[task.logissue type=error]$registrationId`: $_"; $failed += $registrationId }
         }
         if ($failed) { throw "Unexpected job results for $($failed -join ', ')." }
+    }
+    'Esp32Device' {
+        $env:E2E_MQTTV5_SHARED_GROUP_CA = Get-SharedValue GROUP-CA -Secret
+        $env:E2E_MQTTV5_SHARED_ID_SCOPE = Get-SharedValue ID-SCOPE
+        $env:E2E_MQTTV5_SHARED_DPS_HOST = Get-SharedValue DPS-HOST
+        $directory = $env:E2E_ESP32_DIRECTORY
+        New-Item -ItemType Directory -Force -Path $directory | Out-Null
+        chmod 700 $directory
+        $registrationId = "ci-ado-su-esp32-$($env:E2E_RUN_ID)".ToLowerInvariant()
+        $config = Join-Path $directory 'device.ps1'
+        & (Join-Path $PSScriptRoot '../../c/eng/e2e-shared-device.ps1') -Prefix E2E_MQTTV5_SHARED `
+            -DeviceOnly -RegistrationId $registrationId -OutFile $config
+        . $config
+        Remove-Item $config
+        [IO.File]::WriteAllBytes((Join-Path $directory 'cert.pem'), [Convert]::FromBase64String($env:IOT_DPS_INDIVIDUAL_X509_CERTIFICATE_0))
+        [IO.File]::WriteAllBytes((Join-Path $directory 'key.pem'), [Convert]::FromBase64String($env:IOT_DPS_INDIVIDUAL_X509_KEY_0))
+        chmod 600 (Join-Path $directory 'key.pem')
+        $names = Get-SuE2EImageOfferNames -RunId $env:E2E_RUN_ID
+        @(
+            "E2E_ESP32_DEVICE_ID=$registrationId"
+            "IOT_DPS_ID_SCOPE=$($env:IOT_DPS_ID_SCOPE)"
+            if ($env:IOT_DPS_GLOBAL_ENDPOINT) { "IOT_DPS_GLOBAL_ENDPOINT=$($env:IOT_DPS_GLOBAL_ENDPOINT)" }
+            "E2E_ESP32_SU_MANUFACTURER=$($names.Manufacturer)"
+            "E2E_ESP32_SU_MODEL=$($names.Model)"
+            "E2E_ESP32_SU_UPDATE_VERSION=$($env:E2E_ESP32_SU_UPDATE_VERSION)"
+        ) | Set-Content -Path (Join-Path $directory 'env')
+        Write-Host "##vso[task.setvariable variable=E2E_ESP32_DEVICE_ID]$registrationId"
+        Write-Host "e2e device: $registrationId; compatibility $($names.Manufacturer)/$($names.Model)"
+    }
+    'Esp32Offer' {
+        Set-SuE2EServiceConfiguration
+        New-SuE2EImageOffer -RunId $env:E2E_RUN_ID -ImagePath $env:E2E_ESP32_UPDATE_IMAGE `
+            -Version $env:E2E_ESP32_SU_UPDATE_VERSION -StatePath $env:SU_OFFERS_STATE
+    }
+    'Esp32Check' {
+        Set-SuE2EServiceConfiguration
+        if (-not $env:E2E_ESP32_DEVICE_ID) { throw 'No device; run Esp32Device first.' }
+        Test-SuE2EImageOffer -StatePath $env:SU_OFFERS_STATE -RegistrationId $env:E2E_ESP32_DEVICE_ID
+    }
+    'Esp32Cleanup' {
+        Set-SuE2EServiceConfiguration
+        Remove-SuE2EOffers -StatePath $env:SU_OFFERS_STATE
     }
 }

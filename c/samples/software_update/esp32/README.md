@@ -178,19 +178,20 @@ Values land in the git-ignored `sdkconfig`.
 | `EXAMPLE_WIFI_PASSWORD` | yes | Wi-Fi password. |
 | `SU_DPS_ID_SCOPE` | yes | DPS ID scope. |
 | `SU_DPS_REGISTRATION_ID` | yes | Registration id / device id; must equal the certificate CN. |
+| `SU_DPS_GLOBAL_ENDPOINT` | no | DPS global device endpoint host name. Default empty: `global.azure-devices-provisioning.net`. |
 | `SU_POLL_INTERVAL_S` | no | Seconds between update checks once connected. Default `14400` (4 h), range 10–86400. All devices share the provisioning service's request budget, which plans for one check per device every 4 hours; use a shorter interval only for testing. |
+| `SU_DEVICE_MANUFACTURER` | no | Compatibility manufacturer (below). Default `Espressif`. |
+| `SU_DEVICE_MODEL` | no | Compatibility model (below). Default `ESP32-WROOM`. |
+| `SU_UPDATE_VERSION` | no | Version of this firmware (below). Default `1.0.0`. |
+| `SU_TRUST_TEST_ROOT_KEYS` | no | e2e tests only: also trust the Device Update test root keys. Default off; never on a production device. |
 
-**Matched against a deployed update.** A value that does not match the imported
-update is answered "nothing for me", which looks exactly like "nothing deployed".
-Change them in [`main/app_main.c`](main/app_main.c).
+**Matched against a deployed update.** `SU_DEVICE_MANUFACTURER` and `SU_DEVICE_MODEL` are the
+compatibility a deployed update must name. A value that does not match the imported update is
+answered "nothing for me", which looks exactly like "nothing deployed".
 
-| Property | Value |
-|---|---|
-| Manufacturer | `Espressif` |
-| Model | `ESP32-WROOM` |
-
-**Reported, not matched.** The installed update id comes from
-[`main/su_version.h`](main/su_version.h) and says what the firmware is.
+**Reported, not matched.** The installed update id says what the firmware is: provider and name
+from [`main/su_version.h`](main/su_version.h), version from `SU_UPDATE_VERSION`. An offered update
+whose version equals `SU_UPDATE_VERSION` is already installed.
 
 | Property | Default |
 |---|---|
@@ -246,6 +247,10 @@ eng/esp-idf-build.sh samples/software_update/esp32 esp32c3 secure
 Profiles: `default`, `secure`, `secure_esp32_legacy`, `secure_virtual_efuse`, `qemu`.
 Secure builds are signed with a throwaway key and must not be flashed.
 
+The `ci-c-e2e-adu` pipeline also updates the `qemu` firmware over the air in QEMU, for esp32 and
+esp32c3, against the real service: see
+[ESP32 in QEMU](../../../docs/eng/end-to-end-tests.md#esp32-in-qemu).
+
 ### Run in QEMU
 
 QEMU emulates esp32, esp32s3 and esp32c3, but not Wi-Fi: [`sdkconfig.qemu`](sdkconfig.qemu)
@@ -261,22 +266,24 @@ The image boots, gets `10.0.2.15` and then needs a device identity, or the sampl
 `no device certificate in the esp_secure_cert partition`. Write the `esp_secure_cert` partition
 ([Device identity](#device-identity)) into the flash image with
 `QEMU_FLASH_EXTRA="0xd000 esp_secure_cert.bin" eng/esp-idf-qemu.sh ...`. Each run writes a fresh
-flash image, so NVS and OTA state do not persist. The full log is `qemu.log` in the build
-directory. The `qemu` profile leaves Secure Boot and flash encryption off, as `default` does.
+flash image, so NVS and OTA state do not persist across runs; within a run they do, and an update
+installs, reboots into the new image and rolls back as on a chip. The full log is `qemu.log` in the
+build directory. The `qemu` profile leaves Secure Boot and flash encryption off, as `default` does.
 ESP-IDF's QEMU can emulate both
 ([QEMU guide](https://docs.espressif.com/projects/esp-idf/en/v6.0/esp32/api-guides/tools/qemu.html)),
 but this sample has no profile that combines them with `qemu`.
 
 ### Deploy an update
 
-1. Raise `SU_UPDATE_VERSION` in [`main/su_version.h`](main/su_version.h).
+1. Raise `SU_UPDATE_VERSION` (`idf.py menuconfig`, [Settings](#settings)).
 2. `idf.py build`, producing `build/su_esp32.bin`. For a device running the
    [security profile](#production-security-profile-optional), build with the same
    profile arguments and signing key instead, producing `build-secure/su_esp32.bin`:
    `idf.py "${SECURE[@]}" build` (PowerShell: `idf.py @secure build`).
 3. Import that `.bin` into Device Update as update
    `SU_UPDATE_PROVIDER` / `SU_UPDATE_NAME` / `SU_UPDATE_VERSION`, with compatibility
-   `manufacturer=Espressif`, `model=ESP32-WROOM`, and deploy it to the device.
+   `manufacturer` / `model` set to `SU_DEVICE_MANUFACTURER` / `SU_DEVICE_MODEL`, and deploy it to
+   the device.
 4. Do not flash this image. The device finds the deployment at its next check
    (within `SU_POLL_INTERVAL_S`), downloads and installs it, reboots, and reports
    the new version (see [Expected output](#expected-output)).
@@ -421,7 +428,11 @@ I (...) su_esp32: rebooting into the new firmware to apply the update
 I (...) su_esp32: Software updates ESP32 sample starting (firmware version 1.0.1)
 I (...) su_esp32: resumed persisted workflow at state: <state>
 <time> [INFO] [su] [...] ota: image confirmed valid; rollback cancelled
+I (...) su_esp32: update workflow completed: Succeeded, final report accepted
 ```
+
+`update workflow completed: <outcome>, final report <accepted|rejected>` ends each workflow, once
+the service has settled its final report.
 
 ## Troubleshooting
 
@@ -430,7 +441,7 @@ I (...) su_esp32: resumed persisted workflow at state: <state>
 | `WiFi Connect failed <n> times, stop reconnect.`, then `network connect failed; rebooting` | Wrong `EXAMPLE_WIFI_SSID` / `EXAMPLE_WIFI_PASSWORD`, or a network below WPA2 (`sdkconfig.defaults` sets `EXAMPLE_WIFI_AUTH_WPA2_PSK`). |
 | `no device certificate in the esp_secure_cert partition; see README` | The partition was not written, was written at another offset, or (ESP32-S3/C3/C6) lacks the DS data. See [Device identity](#device-identity). |
 | `could not connect; rebooting` | DPS refused the device: certificate CN differs from `SU_DPS_REGISTRATION_ID`, or no matching enrollment. |
-| Connected, but no update is ever offered | Compatibility mismatch (`Espressif` / `ESP32-WROOM`), wrong route for the job type, or the update was deployed through the IoT-Hub-based model. |
+| Connected, but no update is ever offered | Compatibility mismatch (`SU_DEVICE_MANUFACTURER` / `SU_DEVICE_MODEL`), wrong route for the job type, or the update was deployed through the IoT-Hub-based model. |
 | `ota: http status ...` or `ota: http open failed` | Download URL unreachable, or TLS to the storage host failed. |
 | `ota: esp_ota_write failed` | Image larger than the 1856 KB OTA slot. |
 | `NVS write failing; update reboot deferred` | NVS full or failing; the reboot waits until the workflow state is stored. |
@@ -447,7 +458,7 @@ The SDK logs at `INFO`; change the level in `app_main()` for more detail.
 | az_mqtt adapter (MQTT 3.1.1 + 5) | `copts.mqtt_adapter = az_iot_az_mqtt_get_adapter()`, `mqtt_workspace` (sized from menuconfig) |
 | Crypto backend | `copts.crypto = az_iot_crypto_mbedtls()` |
 | OTA hooks, root keys | `az_iot_su_esp32_ota_get_platform_hooks()`, `az_iot_su_microsoft_root_keys()` |
-| Compatibility properties | `device_properties.manufacturer`, `device_properties.model` |
+| Compatibility properties | `device_properties.manufacturer`, `device_properties.model` (from menuconfig) |
 | Resume after the OTA reboot | `az_iot_su_client_resume()` |
 | Route selection | `app_request_check()`, `app_is_registered()` |
 | Poll loop and reboot | the `for (;;)` loop at the end of `app_main()`, `app_reboot_if_update_installed()` |
@@ -466,7 +477,7 @@ samples/software_update/esp32/
 ├── sdkconfig.qemu                   QEMU: OpenCores Ethernet instead of Wi-Fi
 └── main/
     ├── app_main.c                   network → DPS → software updates loop
-    ├── su_version.h                 firmware version
+    ├── su_version.h                 installed update id
     ├── Kconfig.projbuild            settings
     └── certs/trusted_ca.pem         optional server CA, compiled in
 ```

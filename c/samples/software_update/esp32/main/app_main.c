@@ -50,6 +50,9 @@
 #include "az_iot_certificate_provider_esp_secure_cert.h"
 #include "az_iot_crypto_mbedtls.h"
 #include "az_iot_su_esp32_ota.h"
+#ifdef CONFIG_SU_TRUST_TEST_ROOT_KEYS
+#include "e2e_su_test_roots.h"
+#endif
 
 static const char* TAG = "su_esp32";
 
@@ -138,6 +141,26 @@ static const char* su_state_name(az_iot_su_state s)
       return "Failed";
     case AZ_IOT_SU_STATE_DELEGATED:
       return "Delegated";
+    default:
+      return "?";
+  }
+}
+
+/** @brief Name of a workflow outcome, for the log. */
+static const char* su_outcome_name(az_iot_su_outcome o)
+{
+  switch (o)
+  {
+    case AZ_IOT_SU_OUTCOME_IN_PROGRESS:
+      return "InProgress";
+    case AZ_IOT_SU_OUTCOME_SUCCEEDED:
+      return "Succeeded";
+    case AZ_IOT_SU_OUTCOME_FAILED:
+      return "Failed";
+    case AZ_IOT_SU_OUTCOME_CANCELED:
+      return "Canceled";
+    case AZ_IOT_SU_OUTCOME_SKIPPED:
+      return "Skipped";
     default:
       return "?";
   }
@@ -243,6 +266,14 @@ static void on_su_event(const az_iot_su_event* event, void* ctx)
         "new update deferred until %s",
         event->state == AZ_IOT_SU_STATE_IDLE ? "the device reboots" : "the current one ends");
   }
+  else if (event->kind == AZ_IOT_SU_EVENT_WORKFLOW_COMPLETED)
+  {
+    ESP_LOGI(
+        TAG,
+        "update workflow completed: %s, final report %s",
+        event->report != NULL ? su_outcome_name(event->report->outcome) : "?",
+        event->reason == AZ_IOT_OK ? "accepted" : "rejected");
+  }
 }
 
 /**
@@ -311,6 +342,8 @@ void app_main(void)
   copts.workspace_size = sizeof(connection_workspace);
   copts.dps.id_scope = CONFIG_SU_DPS_ID_SCOPE;
   copts.dps.registration_id = CONFIG_SU_DPS_REGISTRATION_ID;
+  copts.dps.global_endpoint
+      = CONFIG_SU_DPS_GLOBAL_ENDPOINT[0] != '\0' ? CONFIG_SU_DPS_GLOBAL_ENDPOINT : NULL;
   copts.certificate_provider = &certs.base;
   copts.crypto = az_iot_crypto_mbedtls();
   /* The az_mqtt adapter builds each session's MQTT client in this workspace, one at a time:
@@ -348,10 +381,29 @@ void app_main(void)
 
   size_t root_key_count = 0;
   const az_iot_su_root_key* root_keys = az_iot_su_microsoft_root_keys(&root_key_count);
+#ifdef CONFIG_SU_TRUST_TEST_ROOT_KEYS
+  /* e2e tests only: the Microsoft roots, then the Device Update test roots. */
+  static az_iot_su_root_key trusted_root_keys[AZ_IOT_SU_DEFAULT_MAX_ROOT_KEYS];
+  size_t test_root_key_count = 0;
+  const az_iot_su_root_key* test_root_keys = e2e_su_test_roots(&test_root_key_count);
+  if (root_key_count + test_root_key_count > AZ_IOT_SU_DEFAULT_MAX_ROOT_KEYS)
+  {
+    ESP_LOGE(TAG, "too many root keys");
+    esp_restart();
+  }
+  memcpy(trusted_root_keys, root_keys, root_key_count * sizeof(*root_keys));
+  memcpy(
+      trusted_root_keys + root_key_count,
+      test_root_keys,
+      test_root_key_count * sizeof(*test_root_keys));
+  root_keys = trusted_root_keys;
+  root_key_count += test_root_key_count;
+  ESP_LOGW(TAG, "also trusting the Device Update test root keys: never on a production device");
+#endif
 
   az_iot_su_device_properties device_properties = { 0 };
-  device_properties.manufacturer = "Espressif";
-  device_properties.model = "ESP32-WROOM";
+  device_properties.manufacturer = CONFIG_SU_DEVICE_MANUFACTURER;
+  device_properties.model = CONFIG_SU_DEVICE_MODEL;
   device_properties.installed_update_id.provider = SU_UPDATE_PROVIDER;
   device_properties.installed_update_id.name = SU_UPDATE_NAME;
   device_properties.installed_update_id.version = SU_UPDATE_VERSION;
@@ -521,7 +573,11 @@ void app_main(void)
   }
 
   ESP_LOGI(
-      TAG, "connected; reporting Espressif/ESP32-WROOM installedUpdateId=%s", SU_UPDATE_VERSION);
+      TAG,
+      "connected; reporting %s/%s installedUpdateId=%s",
+      CONFIG_SU_DEVICE_MANUFACTURER,
+      CONFIG_SU_DEVICE_MODEL,
+      SU_UPDATE_VERSION);
   ESP_LOGI(TAG, "checking for updates every %d s", CONFIG_SU_POLL_INTERVAL_S);
 
   /* Poll on the regular route while no deployment is in flight. Tick

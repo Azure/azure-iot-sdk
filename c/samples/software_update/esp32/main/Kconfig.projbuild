@@ -13,6 +13,44 @@ menu "Software Updates ESP32 Sample Configuration"
             DPS registration id. Must match the CN of the embedded device
             certificate and the device's X.509 enrollment.
 
+    config SU_DPS_GLOBAL_ENDPOINT
+        string "DPS global endpoint"
+        default ""
+        help
+            DPS global device endpoint host name. Empty: global.azure-devices-provisioning.net.
+
+    config SU_DEVICE_MANUFACTURER
+        string "Device manufacturer (compatibility)"
+        default "Espressif"
+        help
+            Manufacturer a deployed update's compatibility must name for this
+            device to be offered it.
+
+    config SU_DEVICE_MODEL
+        string "Device model (compatibility)"
+        default "ESP32-WROOM"
+        help
+            Model a deployed update's compatibility must name for this device
+            to be offered it.
+
+    config SU_UPDATE_VERSION
+        string "Firmware update version"
+        default "1.0.0"
+        help
+            Version of this firmware: the installedUpdateId version it reports,
+            and the version an offered update is compared with to tell whether
+            it is installed. Raise it for each update image, and import the
+            image under the same version.
+
+    config SU_TRUST_TEST_ROOT_KEYS
+        bool "Also trust the Device Update test root keys (e2e tests only)"
+        default n
+        help
+            Adds the Device Update test root keys
+            (c/tests/e2e/tests/e2e_su_test_roots.c) to the Microsoft
+            production roots, so test-signed updates verify too. For the
+            e2e tests only: never on a production device.
+
     config SU_POLL_INTERVAL_S
         int "Update check interval (seconds)"
         range 10 86400
