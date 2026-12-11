@@ -399,7 +399,7 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
                 COMMAND az_iot_tests_e2e_samples ${_group}_${_name} $<TARGET_FILE:${_target}>
                     ${_work_directory}
                 WORKING_DIRECTORY ${_work_directory})
-            # The test stops the sample first: its own limit is at most 480 s, plus the checks.
+            # The test stops the sample first: its own limit is at most 660 s, plus the checks.
             set_tests_properties(${_test} PROPERTIES LABELS ${_label} TIMEOUT 900)
         endforeach()
         foreach(_sample IN LISTS _mqttv5_samples)
