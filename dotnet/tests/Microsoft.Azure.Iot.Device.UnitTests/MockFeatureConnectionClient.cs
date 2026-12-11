@@ -359,11 +359,42 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         /// <summary>Deliver the given inbound publish event args to whatever feature clients have subscribed to this connection.</summary>
         public async Task SimulateReceiveAsync(MqttPublishReceivedEventArgs args)
         {
-            if (PublishReceivedAsync != null)
+            if (AcknowledgesReceivedPublishes && args.Publish.QualityOfServiceLevel != MqttQualityOfServiceLevel.AtMostOnce)
             {
-                await PublishReceivedAsync.Invoke(args);
+                args.AcknowledgeOnReceivingConnectionAsync = async () =>
+                {
+                    try
+                    {
+                        await args.AcknowledgeAsync(CancellationToken.None);
+                    }
+                    catch (Exception)
+                    {
+                        // The connection layer never throws from an acknowledgement
+                    }
+                };
+            }
+
+            try
+            {
+                if (PublishReceivedAsync != null)
+                {
+                    await PublishReceivedAsync.Invoke(args);
+                }
+            }
+            finally
+            {
+                if (AcknowledgesReceivedPublishes)
+                {
+                    await args.ReleaseAcknowledgementHoldAsync();
+                }
             }
         }
+
+        /// <summary>
+        /// Whether <see cref="SimulateReceiveAsync(MqttPublishReceivedEventArgs)"/> acknowledges QoS 1 or higher publishes
+        /// as the connection layer does: once the receive handlers return and every acknowledgement they deferred is released.
+        /// </summary>
+        public bool AcknowledgesReceivedPublishes { get; init; }
 
         public void Dispose()
         {
