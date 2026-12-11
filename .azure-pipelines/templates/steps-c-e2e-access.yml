@@ -23,7 +23,8 @@ parameters:
   - name: dotnet
     type: boolean
     default: false
-  # The device index is deviceIndexOs * 4 + deviceIndexGroup.
+  # The device index is deviceIndexOs * 4 + deviceIndexGroup. Without csr, deviceIndexGroup may be
+  # comma-separated: one device per group index.
   - name: deviceIndexOs
     type: string
     default: $(osIndex)
