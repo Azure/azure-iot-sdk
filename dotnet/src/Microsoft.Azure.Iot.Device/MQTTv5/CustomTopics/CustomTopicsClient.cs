@@ -95,13 +95,20 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
 
         private readonly AsyncEvent<MqttPublishReceivedEventArgs> _customTopicPublishReceived = new();
 
+        // Chains publish deliveries so that they reach the handlers one at a time, in the order they were received
+        private readonly object _publishDeliveryLock = new();
+        private Task _lastPublishDelivery = Task.CompletedTask;
+
         /// <summary>
         /// Raised when a publish matches a subscribed custom topic.
         /// </summary>
         /// <remarks>
-        /// Every handler is invoked and awaited in the order it was added, even if an earlier one throws.
-        /// The publish is acknowledged only if no handler throws and this client has not been disposed.
-        /// Handlers that have not started are skipped if this client is disposed.
+        /// Handlers run off the connection's receive path, one publish at a time in the order the publishes were received,
+        /// so they may wait on other operations of this client, including ones that wait for a lost connection to be
+        /// re-established. Every handler is invoked and awaited in the order it was added, even if an earlier one throws.
+        /// The connection client acknowledges the publish once every handler has finished, even if one throws, unless this
+        /// client has been disposed by then. Handlers that have not started are skipped if this client is disposed, and
+        /// the publish is then not acknowledged, so IoT hub delivers it again on a later connection.
         /// </remarks>
         public event Func<MqttPublishReceivedEventArgs, Task>? CustomTopicPublishReceivedAsync
         {
@@ -446,8 +453,15 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                             MqttTopicFilter? requestedFilter = subscribe.TopicFilters.Count == suback.Items.Count
                                 ? subscribe.TopicFilters[index]
                                 : subscribe.TopicFilters.FirstOrDefault(topicFilter => topicFilter.Topic == trackedTopic);
-                            if (requestedFilter != null && builder.Contains(trackedTopic))
+                            if (requestedFilter != null)
                             {
+                                // Re-subscribing upon reconnecting may have rejected this topic while this SUBSCRIBE was in
+                                // flight and stopped tracking it. The SUBSCRIBE was then re-sent and granted, so track it again.
+                                if (!builder.Contains(trackedTopic))
+                                {
+                                    builder.Add(trackedTopic);
+                                }
+
                                 qosBuilder[trackedTopic] = requestedFilter.QualityOfServiceLevel;
                             }
                         }
@@ -457,6 +471,22 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                         }
 
                         index++;
+                    }
+
+                    // MQTT replaces an existing subscription to the same topic filter, so keep tracking each topic only
+                    // once. Duplicates are only kept while a SUBSCRIBE is in flight, so that rolling it back leaves a
+                    // pre-existing subscription to the same topic tracked.
+                    HashSet<string> seenTopics = new(StringComparer.Ordinal);
+                    for (int i = 0; i < builder.Count;)
+                    {
+                        if (seenTopics.Add(builder[i]))
+                        {
+                            i++;
+                        }
+                        else
+                        {
+                            builder.RemoveAt(i);
+                        }
                     }
                 });
 
@@ -592,41 +622,48 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                     _pendingUnsubscribe = pendingUnsubscribe;
                 }
 
-                MqttUnsubscribeAck unsuback;
+                MqttUnsubscribeAck? unsuback = null;
                 try
                 {
                     unsuback = await _connection.UnsubscribeAsync(unsubscribe, cancellationToken);
                 }
                 finally
                 {
+                    // Apply the outcome before clearing the pending marker, under the same lock, so that a reconnection
+                    // cannot re-subscribe to a topic that this UNSUBSCRIBE removed and then stop tracking it.
                     lock (_subscribedCustomTopicsLock)
                     {
+                        UpdateSubscribedTopics((builder, _) =>
+                        {
+                            // A reconnection without a resumed session that skipped these topics left them unsubscribed on
+                            // the service, whatever the outcome of this UNSUBSCRIBE, so stop tracking them.
+                            if (pendingUnsubscribe.WasSkippedByResubscription)
+                            {
+                                builder.RemoveAll(pendingUnsubscribe.Topics.Contains);
+                            }
+
+                            if (unsuback == null)
+                            {
+                                return;
+                            }
+
+                            int index = 0;
+                            foreach (var unsubackItem in unsuback.Items)
+                            {
+                                // NoSubscriptionExisted means the service no longer considers this client subscribed, so stop tracking it too
+                                if (unsubackItem.ReasonCode == MqttClientUnsubscribeReasonCode.Success || unsubackItem.ReasonCode == MqttClientUnsubscribeReasonCode.NoSubscriptionExisted)
+                                {
+                                    string trackedTopic = GetTrackedTopic(unsubscribe.TopicFilters, unsuback.Items.Count, index, unsubackItem.TopicFilter);
+                                    builder.RemoveAll(subscribedTopic => subscribedTopic == trackedTopic);
+                                }
+
+                                index++;
+                            }
+                        });
+
                         _pendingUnsubscribe = null;
                     }
-
-                    // A reconnection without a resumed session that skipped these topics left them unsubscribed on the
-                    // service, whatever the outcome of this UNSUBSCRIBE, so stop tracking them.
-                    if (pendingUnsubscribe.WasSkippedByResubscription)
-                    {
-                        UpdateSubscribedTopics((builder, _) => builder.RemoveAll(pendingUnsubscribe.Topics.Contains));
-                    }
                 }
-
-                UpdateSubscribedTopics((builder, _) =>
-                {
-                    int index = 0;
-                    foreach (var unsubackItem in unsuback.Items)
-                    {
-                        // NoSubscriptionExisted means the service no longer considers this client subscribed, so stop tracking it too
-                        if (unsubackItem.ReasonCode == MqttClientUnsubscribeReasonCode.Success || unsubackItem.ReasonCode == MqttClientUnsubscribeReasonCode.NoSubscriptionExisted)
-                        {
-                            string trackedTopic = GetTrackedTopic(unsubscribe.TopicFilters, unsuback.Items.Count, index, unsubackItem.TopicFilter);
-                            builder.RemoveAll(subscribedTopic => subscribedTopic == trackedTopic);
-                        }
-
-                        index++;
-                    }
-                });
 
                 return unsuback;
             }
@@ -813,12 +850,12 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
             GC.SuppressFinalize(this);
         }
 
-        private async Task HandleReceivedMqttPublish(MqttPublishReceivedEventArgs args)
+        private Task HandleReceivedMqttPublish(MqttPublishReceivedEventArgs args)
         {
             // The connection may still be mid-dispatch of a publish when this client is disposed
             if (_isDisposed)
             {
-                return;
+                return Task.CompletedTask;
             }
 
             // Subscribed topics may hold the device ID placeholder, which must be matched using this device's current ID
@@ -840,47 +877,65 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                 }
 
                 // Overlapping subscriptions (for example, through wildcards) can match one publish more than once, but the
-                // publish is still only exposed to the user, and acknowledged, once
+                // publish is still only exposed to the user once
                 if (DoesTopicMatchFilter(args.Publish.Topic, subscribedCustomTopicFilter))
                 {
-                    Task? callbackTask = null;
-                    lock (_subscribedCustomTopicsLock)
+                    if (!_customTopicPublishReceived.HasHandlers)
                     {
-                        // The snapshot above may predate a concurrent Dispose, so check again before calling into user code
-                        if (_isDisposed)
-                        {
-                            return;
-                        }
-
-                        // Read and invoke the event under the disposal lock so disposal cannot return between the check and callback start.
-                        if (_customTopicPublishReceived.HasHandlers)
-                        {
-                            callbackTask = _customTopicPublishReceived.InvokeAsync(args, InvokePublishHandlerUnlessDisposedAsync);
-                        }
-                        else
-                        {
-                            Trace.TraceError("Received a publish on a custom topic, but user did not setup CustomTopicPublishReceivedAsync to receive it. The publish will be acknowledged and will not be re-delivered.");
-                        }
+                        Trace.TraceError("Received a publish on a custom topic, but user did not setup CustomTopicPublishReceivedAsync to receive it. The publish will be acknowledged and will not be re-delivered.");
+                        return Task.CompletedTask;
                     }
 
-                    if (callbackTask != null)
+                    // Not awaited: the underlying MQTT client reports a lost connection, and so reconnects, only once received
+                    // publish handlers return, so a handler waiting here for a reconnection would wait forever. Acknowledged
+                    // by the connection layer only once delivered.
+                    Func<Task> acknowledgeAsync = args.DeferAcknowledgement();
+                    lock (_publishDeliveryLock)
                     {
-                        await callbackTask;
+                        _lastPublishDelivery = DeliverPublishAfterAsync(_lastPublishDelivery, args, acknowledgeAsync);
                     }
-
-                    // The user's handler may have run long enough for this client (and possibly the connection) to be disposed
-                    if (_isDisposed)
-                    {
-                        return;
-                    }
-
-                    // For now, just ack for the user (regardless of if they have callback set). Probably needs more thought
-                    await args.AcknowledgeAsync(CancellationToken.None);
 
                     // Don't execute message received callback again even if that same message satisfies multiple topic strings
                     break;
                 }
             }
+
+            return Task.CompletedTask;
+        }
+
+        // Delivers a publish once the previous delivery finishes, so that publishes reach the handlers one at a time and in
+        // the order they were received, off the underlying MQTT client's receive path, then releases its acknowledgement.
+        // Skipped, and not acknowledged, once this client is disposed. Never faults.
+        private async Task DeliverPublishAfterAsync(Task previousDelivery, MqttPublishReceivedEventArgs args, Func<Task> acknowledgeAsync)
+        {
+            await previousDelivery;
+
+            try
+            {
+                await Task.Run(() =>
+                {
+                    lock (_subscribedCustomTopicsLock)
+                    {
+                        // Read and invoke the event under the disposal lock so disposal cannot return between the check and callback start.
+                        return _isDisposed ? Task.CompletedTask : _customTopicPublishReceived.InvokeAsync(args, InvokePublishHandlerUnlessDisposedAsync);
+                    }
+                });
+            }
+            catch (Exception e)
+            {
+                Trace.TraceError("A custom topic publish handler threw an exception. {0}", e);
+            }
+
+            // The user's handlers may have run long enough for this client (and possibly the connection) to be disposed
+            if (_isDisposed)
+            {
+                Trace.TraceWarning("Did not acknowledge a custom topic publish because the custom topics client was disposed. IoT hub delivers it again on a later connection.");
+                return;
+            }
+
+            // Acknowledged even if a handler threw: a device cannot reject a publish over MQTT, so withholding the
+            // acknowledgement would only make IoT hub deliver it again.
+            await acknowledgeAsync();
         }
 
         private Task InvokePublishHandlerUnlessDisposedAsync(Func<Task> handler)

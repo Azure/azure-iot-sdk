@@ -42,6 +42,12 @@ internal class Program
         string customPublishingTopic = $"foo/{IConnectionClient.DeviceIdPlaceholder}";
         string customReceivingTopic = $"bar/{IConnectionClient.DeviceIdPlaceholder}";
 
+        // Register the handler before subscribing so that no publish on the subscribed topic is missed
+        customTopicsClient.CustomTopicPublishReceivedAsync += receivedArgs =>
+        {
+            Console.WriteLine($"Received a publish on custom topic {receivedArgs.Publish.Topic}: {Encoding.UTF8.GetString(receivedArgs.Publish.Payload)}");
+            return Task.CompletedTask;
+        };
 
         var subackReasonCode = await customTopicsClient.SubscribeAsync(customReceivingTopic, MqttQualityOfServiceLevel.AtLeastOnce, cts.Token);
         if (subackReasonCode != MqttClientSubscribeReasonCode.GrantedQoS0 && subackReasonCode != MqttClientSubscribeReasonCode.GrantedQoS1 && subackReasonCode != MqttClientSubscribeReasonCode.GrantedQoS2)
