@@ -1077,7 +1077,8 @@ static void the_sample_runs_and_the_service_sees_its_work(void** state)
   }
 
   start_sample(NULL);
-  if (sample->action != NULL)
+  /* The service-side waits below start once connected: connecting may take up to 180 s. */
+  if (sample->action != NULL || sample->runs_until_stopped)
   {
     if (!az_iot_e2e_process_wait_for_output(
             &s_sample,
@@ -1088,6 +1089,9 @@ static void the_sample_runs_and_the_service_sees_its_work(void** state)
     {
       fail_msg("the sample did not print \"%s\"", E2E_SAMPLE_HUB_CONNECTED_MARKER);
     }
+  }
+  if (sample->action != NULL)
+  {
     sample->action();
     assert_true(s_run.action_succeeded);
   }

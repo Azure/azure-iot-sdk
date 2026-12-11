@@ -811,7 +811,6 @@ int main(int argc, char** argv)
         file_write_atomically_fails_and_keeps_the_destination, setup, teardown),
     cmocka_unit_test_setup_teardown(
         file_complete_atomic_write_replaces_only_complete_contents, setup, teardown),
-    cmocka_unit_test(stop_handler_records_sigterm_and_sigint),
     cmocka_unit_test_setup_teardown(
         pipeline_begin_and_end_print_markers_and_return_rc, setup, teardown),
     cmocka_unit_test_setup_teardown(
@@ -821,6 +820,8 @@ int main(int argc, char** argv)
     cmocka_unit_test(run_deadline_runs_from_the_first_connect),
     cmocka_unit_test_setup_teardown(run_deadline_ends_when_a_stop_is_requested, setup, teardown),
     cmocka_unit_test(run_deadline_ends_when_not_connected_in_time),
+    /* Last: on Windows it leaves the stop request set, which ends any run deadline. */
+    cmocka_unit_test(stop_handler_records_sigterm_and_sigint),
   };
   return cmocka_run_group_tests(tests, NULL, NULL);
 }
