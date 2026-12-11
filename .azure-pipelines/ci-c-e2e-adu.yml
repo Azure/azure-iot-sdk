@@ -16,7 +16,10 @@
 # The service connection's principal reads the E2E-MQTTV5-SHARED-* secrets of sharedKeyVault and
 # needs Device Update Administrator on the Device Update account, Storage Blob Data Contributor on
 # the update storage account, and Contributor on the environment's resource group (ADR jobs).
-trigger: none
+# Merge queue entries (GitHub's gh-readonly-queue/* branches) run like pull requests.
+trigger:
+  branches:
+    include: ['gh-readonly-queue/releases/*/*']
 pr:
   drafts: false
   branches:

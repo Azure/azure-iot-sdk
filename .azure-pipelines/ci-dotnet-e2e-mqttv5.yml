@@ -4,11 +4,14 @@
 # Requires a trusted ARM service connection with resource creation/deletion and
 # role-assignment write permissions, and a subscription enabled for MQTTv5.
 # For Azure Repos, configure PR build validation through branch policies.
-# PR runs test on the shared, long-lived MQTTv5 environment of ci-c-e2e-mqttv5 (its
+# PR and merge queue runs test on the shared, long-lived MQTTv5 environment of ci-c-e2e-mqttv5 (its
 # E2E-MQTTV5-SHARED-* secrets in sharedKeyVault); scheduled and manual runs provision their own
 # (parameter environment). E2E-MQTTV5-SHARED-SAS-GROUP-KEY, the DPS group the certificate-management
 # tests provision through, is set up once by scripts/ensure-mqttv5-certificate-signing.ps1 -KeyVaultName.
-trigger: none
+# Merge queue entries (GitHub's gh-readonly-queue/* branches) run like pull requests.
+trigger:
+  branches:
+    include: ['gh-readonly-queue/releases/*/*']
 pr:
   drafts: false
   autoCancel: true
@@ -29,7 +32,7 @@ parameters:
   - name: azureLocation
     type: string
     default: centraluseuap
-  # auto: the shared environment for pull requests, a provisioned one otherwise.
+  # auto: the shared environment for pull requests and merge queue runs, a provisioned one otherwise.
   - name: environment
     type: string
     default: auto
@@ -43,5 +46,5 @@ jobs:
     parameters:
       azureServiceConnection: ${{ parameters.azureServiceConnection }}
       azureLocation: ${{ parameters.azureLocation }}
-      sharedEnvironment: ${{ or(eq(parameters.environment, 'shared'), and(eq(parameters.environment, 'auto'), eq(variables['Build.Reason'], 'PullRequest'))) }}
+      sharedEnvironment: ${{ or(eq(parameters.environment, 'shared'), and(eq(parameters.environment, 'auto'), or(eq(variables['Build.Reason'], 'PullRequest'), startsWith(variables['Build.SourceBranch'], 'refs/heads/gh-readonly-queue/')))) }}
       sharedKeyVault: ${{ parameters.sharedKeyVault }}

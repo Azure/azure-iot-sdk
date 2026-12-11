@@ -8,7 +8,7 @@
 # environment; main, scheduled and manual runs provision their own (parameter environment).
 trigger:
   branches:
-    include: [main, 'gh-readonly-queue/main/*']
+    include: [main, 'gh-readonly-queue/main/*', 'gh-readonly-queue/releases/*/*']
 pr:
   drafts: false
   autoCancel: true

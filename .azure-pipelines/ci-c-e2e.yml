@@ -2,10 +2,10 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 # No push trigger on main: what merges is what its pull request or merge queue run tested. Merge
-# queue runs (GitHub's gh-readonly-queue/main/* branches) run like pull requests.
+# queue runs (GitHub's gh-readonly-queue/<target branch>/* branches) run like pull requests.
 trigger:
   branches:
-    include: ['gh-readonly-queue/main/*']
+    include: ['gh-readonly-queue/main/*', 'gh-readonly-queue/releases/*/*']
 # PR and merge queue runs test on the shared, long-lived environment; scheduled and manual runs
 # provision their own (parameter environment).
 pr:

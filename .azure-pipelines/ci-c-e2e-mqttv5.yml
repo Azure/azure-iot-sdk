@@ -20,7 +20,10 @@
 # or Event Hubs key, and the tests reach the hub (IoT Hub Data Contributor) and the Event Hub it
 # routes telemetry to (Azure Event Hubs Data Receiver) with its Microsoft Entra tokens. No SAS
 # device: mqttv5 hubs accept X.509 only.
-trigger: none
+# Merge queue entries (GitHub's gh-readonly-queue/* branches) run like pull requests.
+trigger:
+  branches:
+    include: ['gh-readonly-queue/releases/*/*']
 pr:
   drafts: false
   branches:
