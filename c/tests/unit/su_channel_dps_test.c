@@ -1089,6 +1089,27 @@ static void a_typed_body_takes_precedence_over_the_status(void** state)
   assert_int_equal(fx->last_error_code, 400000);
 }
 
+/**
+ * @brief Fills five compatibility properties at the service's 32-character name and 64-character
+ *   value limits with @p fill, each name starting with a distinct letter.
+ */
+static void fill_longest_custom_properties(
+    char names[5][33],
+    char values[5][65],
+    az_iot_su_custom_property custom[5],
+    char fill)
+{
+  for (int i = 0; i < 5; ++i)
+  {
+    memset(names[i], fill, 32);
+    names[i][0] = (char)('a' + i);
+    names[i][32] = '\0';
+    memset(values[i], fill, 64);
+    values[i][64] = '\0';
+    custom[i] = (az_iot_su_custom_property){ names[i], values[i] };
+  }
+}
+
 static void invalid_replacements_preserve_channel_state_and_outstanding_body(void** state)
 {
   fixture* fx = (fixture*)*state;
@@ -1105,23 +1126,29 @@ static void invalid_replacements_preserve_channel_state_and_outstanding_body(voi
   az_iot_su_custom_property six[]
       = { { "a", "1" }, { "b", "2" }, { "c", "3" }, { "d", "4" }, { "e", "5" }, { "f", "6" } };
   az_iot_su_custom_property duplicate[] = { { "manufacturer", "other" } };
-  char oversized[AZ_IOT_SU_DEVICE_PROPERTIES_BUFFER_SIZE + 1]; /* one byte over a channel copy */
-  memset(oversized, 'x', sizeof(oversized) - 1);
-  oversized[sizeof(oversized) - 1] = '\0';
-  char escaped_compat[256];
-  char escaped_provider[188];
-  memset(escaped_compat, '\1', sizeof(escaped_compat) - 1);
-  escaped_compat[sizeof(escaped_compat) - 1] = '\0';
-  memset(escaped_provider, '\1', sizeof(escaped_provider) - 1);
-  escaped_provider[sizeof(escaped_provider) - 1] = '\0';
+  /* Valid, but over a channel copy of AZ_IOT_SU_DEVICE_PROPERTIES_BUFFER_SIZE bytes. */
+  char long_names[5][33];
+  char long_values[5][65];
+  az_iot_su_custom_property longest[5];
+  fill_longest_custom_properties(long_names, long_values, longest, 'x');
+  char long_part[65];
+  memset(long_part, 'p', sizeof(long_part) - 1);
+  long_part[sizeof(long_part) - 1] = '\0';
+  /* Valid, but over the update-check body once escaped. */
+  char escaped_names[5][33];
+  char escaped_values[5][65];
+  az_iot_su_custom_property escaped[5];
+  fill_longest_custom_properties(escaped_names, escaped_values, escaped, '\1');
   az_iot_su_device_properties cases[] = {
     { 0 },
     { .custom_properties_count = 1 },
     { .custom_properties = six, .custom_properties_count = 6 },
     { .manufacturer = "m", .custom_properties = duplicate, .custom_properties_count = 1 },
-    { .manufacturer = oversized },
-    { .manufacturer = "m", .installed_update_id = { "p", NULL, "v" } },
-    { .manufacturer = escaped_compat, .installed_update_id = { escaped_provider, "n", "v" } },
+    { .custom_properties = longest,
+      .custom_properties_count = 5,
+      .installed_update_id = { long_part, long_part, "1.0" } },
+    { .manufacturer = "m", .installed_update_id = { "p", NULL, "1.0" } },
+    { .custom_properties = escaped, .custom_properties_count = 5 },
   };
   const az_iot_result expected[] = {
     AZ_IOT_ERR_INVALID_ARG,      AZ_IOT_ERR_INVALID_ARG,      AZ_IOT_ERR_NOT_ENOUGH_SPACE,
@@ -1145,21 +1172,37 @@ static void invalid_replacements_preserve_channel_state_and_outstanding_body(voi
   assert_int_equal(fx->result_count, 0);
 }
 
-/* Accepted properties leave room in the update-check body for the longest installed ID, fully
- * escaped: the applied ID adopted after a successful update always fits. */
+/** @brief Spreads @p length escaped bytes over five values of up to 64 characters. */
+static void fill_escaped_values(char values[5][65], size_t length)
+{
+  for (size_t i = 0; i < 5; ++i)
+  {
+    size_t part = length > 64u * i ? length - 64u * i : 0u;
+    part = part > 64u ? 64u : part;
+    memset(values[i], '\1', part);
+    values[i][part] = '\0';
+  }
+}
+
+/* Accepted properties leave room in the update-check body for the longest installed ID: the
+ * applied ID adopted after a successful update always fits. */
 static void accepted_properties_leave_room_for_the_longest_installed_id(void** state)
 {
   fixture* fx = (fixture*)*state;
-  static char manufacturer[AZ_IOT_SU_DEVICE_PROPERTIES_BUFFER_SIZE];
-  az_iot_su_device_properties properties
-      = { .manufacturer = manufacturer, .installed_update_id = { "p", "n", "v" } };
+  static char values[5][65];
+  az_iot_su_custom_property custom[5] = {
+    { "a", values[0] }, { "b", values[1] }, { "c", values[2] },
+    { "d", values[3] }, { "e", values[4] },
+  };
+  az_iot_su_device_properties properties = { .custom_properties = custom,
+                                             .custom_properties_count = 5,
+                                             .installed_update_id = { "p", "n", "1.0" } };
 
-  /* Grow a fully escaped manufacturer until the channel refuses it. */
+  /* Grow fully escaped values until the channel refuses them. */
   size_t refused_length = 0;
-  for (size_t length = 1; length < sizeof(manufacturer) && refused_length == 0; ++length)
+  for (size_t length = 1; length <= 5u * 64u && refused_length == 0; ++length)
   {
-    memset(manufacturer, '\1', length);
-    manufacturer[length] = '\0';
+    fill_escaped_values(values, length);
     if (fx->channel.vtable->set_device_properties(fx->channel.ctx, &properties) != AZ_IOT_OK)
     {
       refused_length = length;
@@ -1168,30 +1211,32 @@ static void accepted_properties_leave_room_for_the_longest_installed_id(void** s
   assert_true(refused_length > 1);
 
   /* The refused set fits with its own short installed ID: room is reserved. */
-  az_iot_su_custom_property compatibility[1] = { { "manufacturer", manufacturer } };
   az_iot_su_agent_info agent = { 0 };
   agent.agent_sdk_version = AZ_IOT_SU_CLIENT_AGENT_VERSION;
   agent.agent_profile = 1;
-  agent.compatibility_properties = compatibility;
-  agent.compatibility_properties_count = 1;
-  az_iot_su_report_update_id short_id = { "p", "n", "v" };
+  agent.compatibility_properties = custom;
+  agent.compatibility_properties_count = 5;
+  az_iot_su_report_update_id short_id = { "p", "n", "1.0" };
   size_t body_length = 0;
   assert_int_equal(
       az_iot_su__fetch_request_size(&agent, &short_id, NULL, NULL, sizeof(fx->body), &body_length),
       AZ_IOT_OK);
 
-  /* The longest accepted set still takes the longest escaped installed ID. */
-  manufacturer[refused_length - 1] = '\0';
+  /* The longest accepted set still takes the longest installed ID. */
+  fill_escaped_values(values, refused_length - 1);
   assert_int_equal(
       fx->channel.vtable->set_device_properties(fx->channel.ctx, &properties), AZ_IOT_OK);
-  char longest_part[AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE / 3];
-  memset(longest_part, '\1', sizeof(longest_part) - 1);
-  longest_part[sizeof(longest_part) - 1] = '\0';
-  properties.installed_update_id
-      = (az_iot_su_update_id_info){ longest_part, longest_part, longest_part };
+  char long_part[65];
+  memset(long_part, 'p', sizeof(long_part) - 1);
+  long_part[sizeof(long_part) - 1] = '\0';
+  char long_version[AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE - 2 * sizeof(long_part)];
+  memset(long_version, '0', sizeof(long_version) - 1);
+  long_version[1] = '.';
+  long_version[sizeof(long_version) - 1] = '\0';
+  properties.installed_update_id = (az_iot_su_update_id_info){ long_part, long_part, long_version };
   assert_int_equal(
       fx->channel.vtable->set_device_properties(fx->channel.ctx, &properties), AZ_IOT_OK);
-  assert_string_equal(fx->channel_state.installed_update_id.version, longest_part);
+  assert_string_equal(fx->channel_state.installed_update_id.version, long_version);
 
   /* That boundary request is actually serialized and sent. */
   az_iot_mock_mqtt_client* m = open_and_bind(fx);
@@ -1226,10 +1271,9 @@ static void channel_keeps_all_five_custom_properties_and_owns_their_strings(void
   char value[] = "revision-2";
   az_iot_su_custom_property custom[]
       = { { "a", value }, { "b", "" }, { "c", "3" }, { "d", "4" }, { "e", "5" } };
-  az_iot_su_device_properties properties
-      = { .custom_properties = custom,
-          .custom_properties_count = 5,
-          .installed_update_id = { "provider", "name", "version" } };
+  az_iot_su_device_properties properties = { .custom_properties = custom,
+                                             .custom_properties_count = 5,
+                                             .installed_update_id = { "provider", "name", "1.0" } };
   assert_int_equal(
       fx->channel.vtable->set_device_properties(fx->channel.ctx, &properties), AZ_IOT_OK);
   memset(value, 'x', sizeof(value));
@@ -1243,8 +1287,7 @@ static void channel_keeps_all_five_custom_properties_and_owns_their_strings(void
   az_iot_su_channel_dps before;
   memcpy(&before, &fx->channel_state, sizeof(before));
   properties = fx->channel_state.device_properties;
-  properties.installed_update_id
-      = (az_iot_su_update_id_info){ "provider-2", "name-2", "version-2" };
+  properties.installed_update_id = (az_iot_su_update_id_info){ "provider-2", "name-2", "2.0" };
   assert_int_equal(
       fx->channel.vtable->set_device_properties(fx->channel.ctx, &properties),
       AZ_IOT_ERR_INVALID_ARG);
@@ -1255,12 +1298,12 @@ static void channel_keeps_all_five_custom_properties_and_owns_their_strings(void
   properties = (az_iot_su_device_properties){
     .custom_properties = again,
     .custom_properties_count = 5,
-    .installed_update_id = { "provider-2", "name-2", "version-2" },
+    .installed_update_id = { "provider-2", "name-2", "2.0" },
   };
   assert_int_equal(
       fx->channel.vtable->set_device_properties(fx->channel.ctx, &properties), AZ_IOT_OK);
   assert_string_equal(fx->channel_state.compat[0].value, "revision-2");
-  assert_string_equal(fx->channel_state.installed_update_id.version, "version-2");
+  assert_string_equal(fx->channel_state.installed_update_id.version, "2.0");
   properties.installed_update_id = (az_iot_su_update_id_info){ 0 };
   assert_int_equal(
       fx->channel.vtable->set_device_properties(fx->channel.ctx, &properties), AZ_IOT_OK);
@@ -1379,12 +1422,16 @@ static void malformed_saved_state_is_refused(void** state)
  * survives the drop escaped. */
 static void assert_oversized_cached_etags_are_dropped(fixture* fx, az_iot_su_operation operation)
 {
-  char manufacturer[101];
+  char manufacturer[65];
   memset(manufacturer, '\1', sizeof(manufacturer) - 1);
   manufacturer[sizeof(manufacturer) - 1] = '\0';
+  char model[37];
+  memset(model, '\1', sizeof(model) - 1);
+  model[sizeof(model) - 1] = '\0';
   az_iot_su_device_properties properties
       = { .manufacturer = manufacturer,
-          .installed_update_id = { "Contoso\"\\", "Foo\tbar", "1.0\n" } };
+          .model = model,
+          .installed_update_id = { "Contoso", "Foobar", "1.0" } };
 
   /* Worst-case escaped ETags already cached. */
   memset(fx->channel_state.agent_info_etag, '\1', sizeof(fx->channel_state.agent_info_etag) - 1);
@@ -1407,7 +1454,7 @@ static void assert_oversized_cached_etags_are_dropped(fixture* fx, az_iot_su_ope
   body[pub->payload_len] = '\0';
   assert_null(strstr(body, "Etag"));
   assert_non_null(strstr(body, "manufacturer"));
-  assert_installed_id_on_wire(pub, "Contoso\"\\", "Foo\tbar", "1.0\n");
+  assert_installed_id_on_wire(pub, "Contoso", "Foobar", "1.0");
   assert_string_equal(fx->channel_state.agent_info_etag, "");
   assert_string_equal(fx->channel_state.service_config_etag, "");
 }
@@ -1436,11 +1483,22 @@ static void public_replacement_is_atomic_when_properties_do_not_fit(void** state
   az_iot_su_client client;
   assert_int_equal(az_iot_su_client_init(&client, &fx->client, &options), AZ_IOT_OK);
 
-  /* One byte over az_iot_su_limits::device_properties_size. */
-  char oversized[AZ_IOT_SU_DEVICE_PROPERTIES_BUFFER_SIZE + 1];
-  memset(oversized, 'x', sizeof(oversized) - 1);
-  oversized[sizeof(oversized) - 1] = '\0';
-  properties.manufacturer = oversized;
+  /* Valid, but over az_iot_su_limits::device_properties_size. */
+  char names[5][33];
+  char values[5][65];
+  az_iot_su_custom_property longest[5];
+  fill_longest_custom_properties(names, values, longest, 'x');
+  char long_part[65];
+  memset(long_part, 'p', sizeof(long_part) - 1);
+  long_part[sizeof(long_part) - 1] = '\0';
+  properties = (az_iot_su_device_properties){
+    .custom_properties = longest,
+    .custom_properties_count = 5,
+    .installed_update_id = { long_part, long_part, "1.0" },
+  };
+  assert_true(
+      az_iot_su_device_properties_buffer_size(&properties)
+      > AZ_IOT_SU_DEVICE_PROPERTIES_BUFFER_SIZE);
 
   az_iot_su_client before;
   memcpy(&before, &client, sizeof(before));
@@ -1486,15 +1544,16 @@ static void update_check_body_log_gives_the_smallest_accepted_capacity(void** st
 {
   fixture* fx = (fixture*)*state;
   az_iot_su_platform_hooks hooks = { 0 };
-  static char manufacturer[3001];
-  memset(manufacturer, 'm', sizeof(manufacturer) - 1u);
-  manufacturer[sizeof(manufacturer) - 1u] = '\0';
-  az_iot_su_device_properties properties = { .manufacturer = manufacturer };
+  char names[5][33];
+  char values[5][65];
+  az_iot_su_custom_property escaped[5];
+  fill_longest_custom_properties(names, values, escaped, '\1');
+  az_iot_su_device_properties properties
+      = { .custom_properties = escaped, .custom_properties_count = 5 };
   static uint8_t workspace[4u * AZ_IOT_SU_WORKSPACE_DEFAULT_SIZE];
   az_iot_su_client_config_options options = az_iot_su_client_config_options_default();
   options.hooks = &hooks;
   options.device_properties = &properties;
-  options.limits.device_properties_size = sizeof(manufacturer);
   options.workspace = workspace;
   options.workspace_size = sizeof(workspace);
   az_iot_su_client client;

@@ -369,6 +369,60 @@ static void fetch_enforces_the_compatibility_property_contract(void** state)
       AZ_IOT_ERR_INVALID_ARG);
 }
 
+/* Compatibility properties the service refuses are rejected locally: names over 32 characters,
+ * values over 64 characters (counted as UTF-8 code points), and names equal ignoring case. */
+static void fetch_rejects_compatibility_properties_the_service_refuses(void** state)
+{
+  (void)state;
+  char name_32[33];
+  char name_33[34];
+  char value_64[65];
+  char value_65[66];
+  memset(name_32, 'n', sizeof(name_32) - 1);
+  name_32[sizeof(name_32) - 1] = '\0';
+  memset(name_33, 'n', sizeof(name_33) - 1);
+  name_33[sizeof(name_33) - 1] = '\0';
+  memset(value_64, 'v', sizeof(value_64) - 1);
+  value_64[sizeof(value_64) - 1] = '\0';
+  memset(value_65, 'v', sizeof(value_65) - 1);
+  value_65[sizeof(value_65) - 1] = '\0';
+  /* 64 and 65 two-byte code points (U+00E9). */
+  char wide_64[2 * 64 + 1];
+  char wide_65[2 * 65 + 1];
+  for (size_t i = 0; i < 65; ++i)
+  {
+    if (i < 64)
+    {
+      memcpy(&wide_64[2 * i], "\xC3\xA9", 2);
+    }
+    memcpy(&wide_65[2 * i], "\xC3\xA9", 2);
+  }
+  wide_64[sizeof(wide_64) - 1] = '\0';
+  wide_65[sizeof(wide_65) - 1] = '\0';
+
+  struct
+  {
+    az_iot_su_custom_property properties[2];
+    az_iot_result expected;
+  } cases[] = {
+    { { { name_32, value_64 }, { "other", wide_64 } }, AZ_IOT_OK },
+    { { { name_33, "v" }, { "other", "v" } }, AZ_IOT_ERR_INVALID_ARG },
+    { { { "key", value_65 }, { "other", "v" } }, AZ_IOT_ERR_INVALID_ARG },
+    { { { "key", "v" }, { "other", wide_65 } }, AZ_IOT_ERR_INVALID_ARG },
+    { { { "Manufacturer", "1" }, { "manufacturer", "2" } }, AZ_IOT_ERR_INVALID_ARG },
+  };
+  az_iot_su_agent_info agent = make_agent_info();
+  uint8_t json[1024];
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+  {
+    agent.compatibility_properties = cases[i].properties;
+    agent.compatibility_properties_count = 2;
+    assert_int_equal(
+        az_iot_su__build_fetch_request(&agent, NULL, NULL, NULL, json, sizeof(json), NULL),
+        cases[i].expected);
+  }
+}
+
 /* The size-only fetch check accepts and rejects exactly what the builder does
  * for a contiguous buffer of the same size, including the writer's headroom. */
 static void fetch_request_size_matches_the_builder(void** state)
@@ -1615,6 +1669,7 @@ int main(void)
     cmocka_unit_test(a_partial_installed_update_id_is_rejected),
     cmocka_unit_test(a_short_request_buffer_is_rejected),
     cmocka_unit_test(fetch_enforces_the_compatibility_property_contract),
+    cmocka_unit_test(fetch_rejects_compatibility_properties_the_service_refuses),
     cmocka_unit_test(fetch_validates_ids_and_output_capacity),
     cmocka_unit_test(fetch_request_size_matches_the_builder),
     cmocka_unit_test(report_carries_workflow_id_and_install_result),

@@ -720,11 +720,19 @@ extern "C"
 /** @brief Maximum compatibility properties: manufacturer, model and custom ones combined. */
 #define AZ_IOT_SU_MAX_COMPATIBILITY_PROPERTIES 5
 
-  /** @brief A custom compatibility property. */
+  /**
+   * @brief A custom compatibility property.
+   *
+   * The service compares names and values ignoring case.
+   */
   typedef struct az_iot_su_custom_property
   {
-    const char* name; /**< Nonempty; unique across the emitted properties. */
-    const char* value; /**< May be empty, not NULL. */
+    /**
+     * Nonempty, at most 32 characters; unique across the emitted properties. The SDK compares
+     * names ignoring ASCII case only: names differing only in non-ASCII case are not detected.
+     */
+    const char* name;
+    const char* value; /**< May be empty, not NULL; at most 64 characters. */
   } az_iot_su_custom_property;
 
   /**
@@ -740,16 +748,22 @@ extern "C"
    *
    * The managed client requires 1 to AZ_IOT_SU_MAX_COMPATIBILITY_PROPERTIES
    * compatibility properties: manufacturer and model count one each when
-   * non-NULL, plus the custom ones. The installed update ID takes at most
-   * AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE bytes, NUL terminators included. All copied strings take
-   * az_iot_su_device_properties_buffer_size() bytes, at most
+   * non-NULL, plus the custom ones. Manufacturer and model follow the az_iot_su_custom_property
+   * value rules, and their names count as "manufacturer" and "model". The installed update ID
+   * takes at most AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE bytes, NUL terminators included. All copied
+   * strings take az_iot_su_device_properties_buffer_size() bytes, at most
    * az_iot_su_limits::device_properties_size.
+   *
+   * Properties the service refuses are rejected locally with AZ_IOT_ERR_INVALID_ARG.
    */
   typedef struct az_iot_su_device_properties
   {
     const char* manufacturer; /**< Compatibility property; NULL to omit. */
     const char* model; /**< Compatibility property; NULL to omit. */
-    /** All NULL (nothing installed), or a complete nonempty triple. */
+    /**
+     * All NULL (nothing installed), or a complete triple: provider and name of 1 to 64
+     * characters from [a-zA-Z0-9.-], version of 2 to 4 dot-separated numbers up to 2147483647.
+     */
     az_iot_su_update_id_info installed_update_id;
     const az_iot_su_custom_property* custom_properties; /**< May be NULL if count is 0. */
     size_t custom_properties_count; /**< Entries in custom_properties. */
@@ -1656,7 +1670,8 @@ extern "C"
    * @return AZ_IOT_OK on success.
    * @retval AZ_IOT_ERR_INVALID_ARG A required field is NULL, the connection
    *   client has no crypto backend, or the device properties are malformed
-   *   (including zero compatibility properties), replacement_policy is not
+   *   (including zero compatibility properties, or properties the service refuses; see
+   *   az_iot_su_device_properties), replacement_policy is not
    *   an az_iot_su_replacement_policy value, a limit is out of range, or a download handler is
    *   invalid (NULL id or hook, bad or duplicate id, no read_file_fn, library_mode). Also
    *   returned, with an error log and the client untouched, when any
@@ -2029,7 +2044,8 @@ extern "C"
    * @param[in] device_properties New properties; may be changed or freed after return.
    * @return AZ_IOT_OK on success. On failure the previous properties and pending
    *   work are unchanged.
-   * @retval AZ_IOT_ERR_INVALID_ARG Malformed properties, or strings pointing into the client's
+   * @retval AZ_IOT_ERR_INVALID_ARG Malformed properties (including properties the service
+   *   refuses; see az_iot_su_device_properties), or strings pointing into the client's
    *   copy of them.
    * @retval AZ_IOT_ERR_NOT_ENOUGH_SPACE The count limit, AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE,
    *   az_iot_su_limits::device_properties_size or the update-check body capacity would be

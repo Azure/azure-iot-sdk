@@ -20,17 +20,29 @@ extern "C"
  */
 #define AZ_IOT_SU_MAX_JSON_STRING_SIZE (1000000000 / 6)
 
+/** @brief Longest compatibility property name the service accepts, in characters. */
+#define AZ_IOT_SU_MAX_COMPATIBILITY_NAME_LENGTH 32
+
+/** @brief Longest compatibility property value the service accepts, in characters. */
+#define AZ_IOT_SU_MAX_COMPATIBILITY_VALUE_LENGTH 64
+
+/** @brief Longest update ID provider or name the service accepts, in characters. */
+#define AZ_IOT_SU_MAX_UPDATE_ID_NAME_LENGTH 64
+
   /**
    * @brief Validates the compatibility properties of an update check.
+   *
+   * Rejects what the service refuses. Names are compared ignoring ASCII case, as the service
+   * lower-cases them.
    *
    * @param[in] properties Properties to check.
    * @param[in] count Entries in @p properties.
    * @return AZ_IOT_OK if valid.
-   * @retval AZ_IOT_ERR_INVALID_ARG NULL or empty list, empty or duplicate name,
-   *   or NULL value.
+   * @retval AZ_IOT_ERR_INVALID_ARG NULL or empty list, empty name, NULL value, a name over
+   *   AZ_IOT_SU_MAX_COMPATIBILITY_NAME_LENGTH or a value over
+   *   AZ_IOT_SU_MAX_COMPATIBILITY_VALUE_LENGTH characters, or names differing only in case.
    * @retval AZ_IOT_ERR_NOT_ENOUGH_SPACE More than
-   *   AZ_IOT_SU_MAX_COMPATIBILITY_PROPERTIES entries, or a string over
-   *   AZ_IOT_SU_MAX_JSON_STRING_SIZE.
+   *   AZ_IOT_SU_MAX_COMPATIBILITY_PROPERTIES entries.
    */
   az_iot_result az_iot_su__validate_compatibility_properties(
       const az_iot_su_custom_property* properties,
@@ -48,6 +60,10 @@ extern "C"
 
   /**
    * @brief Validates @p properties and measures their strings.
+   *
+   * Also rejects an installed update ID the service refuses on an update check: provider and
+   * name must be 1 to AZ_IOT_SU_MAX_UPDATE_ID_NAME_LENGTH of `[a-zA-Z0-9.-]`, version 2 to 4
+   * dot-separated decimal numbers up to 2147483647.
    *
    * @param[in] properties Properties to check.
    * @param[out] out_strings_size Bytes az_iot_su__copy_device_properties() writes, NUL
