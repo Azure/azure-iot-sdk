@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-# Runs one C samples job (jobs-c-e2e.yml): the samples of its adapter (and shard), serially, on the
+# Runs one C samples job (jobs-c-e2e.yml): the samples of its adapter, serially, on the
 # device of its slot. Each sample is a CTest test (c/tests/e2e/tests/e2e_samples_test.c) that starts
 # the sample, waits for its end and checks what the service saw, with Microsoft Entra tokens:
 # IOTHUB_SERVICE_ACCESS_TOKEN for hub service calls, IOTHUB_EVENTHUB_ACCESS_TOKEN to read the Event
@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 $csr = $env:E2E_SAMPLES_CSR -eq 'true'
 $required = @('IOTHUB_SERVICE_ACCESS_TOKEN', 'IOTHUB_EVENTHUB_ACCESS_TOKEN', 'E2E_CONFIG_DIRECTORY', 'E2E_PRESET',
               'E2E_SAMPLES_ADAPTER', 'E2E_SAMPLES_SLOT', 'E2E_RESULTS_DIRECTORY', 'E2E_LOGS_DIRECTORY')
-if (-not $csr) { $required += @('E2E_SAMPLES_SHARD', 'E2E_PROXY_VENV') }
+if (-not $csr) { $required += @('E2E_PROXY_VENV') }
 foreach ($name in $required) {
     if (-not (Get-Item "env:$name" -ErrorAction SilentlyContinue).Value) { throw "$name is not set." }
 }
@@ -120,16 +120,14 @@ try {
         Start-Sleep -Seconds $wait
     }
 
-    # Shard 0; shard 1 is every other test. Unified samples run ~70 s each.
-    $shard0 = '^az_iot_samples_e2e_(unified_(telemetry|connect_first|websockets|proxy|multithreaded_telemetry)|authentication_(dps_sas_key|user_provided_sas_token))_'
     if ($csr) {
         $label = 'samples_csr'
         $select = @('-R', "_$adapter$")
         $leg = "csr-$($env:AGENT_OS)-$adapter"
     } else {
         $label = 'samples_mqttv3'
-        $select = if ($env:E2E_SAMPLES_SHARD -eq '0') { @('-R', "$shard0$adapter$") } else { @('-R', "_$adapter$", '-E', $shard0) }
-        $leg = "$($env:AGENT_OS)-$adapter-$($env:E2E_SAMPLES_SHARD)"
+        $select = @('-R', "_$adapter$")
+        $leg = "$($env:AGENT_OS)-$adapter"
     }
     New-Item -ItemType Directory -Path $env:E2E_RESULTS_DIRECTORY -Force | Out-Null
     ctest --test-dir $buildDirectory -C Debug -L $label @select --verbose --no-tests=error `
