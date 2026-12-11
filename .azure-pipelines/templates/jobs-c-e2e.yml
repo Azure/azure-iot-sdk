@@ -95,7 +95,7 @@ parameters:
         configArtifact: samples-csr-test-config
         timeoutInMinutes: 60
   # The CSR jobs, each on its own bootstrap device of the certificate-management environment: device
-  # index groupIndex (0..1). Their OpenSSL builds are the openssl job's.
+  # index groupIndex (0..1). They share the test jobs' cached OpenSSL builds.
   - name: csrPlatforms
     type: object
     default:
@@ -201,36 +201,19 @@ jobs:
               targetPath: $(Agent.TempDirectory)/test-config/test-config.encrypted
               artifact: ${{ suite.configArtifact }}
 
-  # Builds OpenSSL into the cache once per image, so the test jobs restore it.
-  - job: openssl
-    displayName: OpenSSL
-    dependsOn: changes
-    condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
-    timeoutInMinutes: 60
-    strategy:
-      matrix:
-        ${{ each platform in parameters.platforms }}:
-          ${{ if ne(platform.openssl, 'system') }}:
-            ${{ platform.name }}:
-              vmImage: ${{ platform.vmImage }}
-              openssl: ${{ platform.openssl }}
-    pool:
-      vmImage: $(vmImage)
-    steps:
-      - checkout: self
-        fetchDepth: '1'
-        persistCredentials: false
-      - template: steps-c-toolchain.yml
-
+  # Each test job restores OpenSSL from the pipeline cache (steps-c-toolchain.yml) and builds it only
+  # on a cache miss, so no job waits for a separate OpenSSL job's agent.
   - job: test
     displayName: Run C e2e tests
     ${{ if parameters.sharedEnvironment }}:
-      dependsOn: [openssl]
+      dependsOn: [changes]
     ${{ else }}:
-      dependsOn: [setup, openssl]
+      dependsOn: [changes, setup]
       variables:
         configKey: $[ dependencies.setup.outputs['configure.configKey'] ]
-    timeoutInMinutes: 45
+    condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
+    # Windows: room for an OpenSSL build on a cache miss.
+    timeoutInMinutes: 75
     strategy:
       matrix:
         ${{ each platform in parameters.platforms }}:
@@ -259,11 +242,12 @@ jobs:
   - job: test_csr
     displayName: Run C CSR e2e tests
     ${{ if parameters.sharedEnvironment }}:
-      dependsOn: [openssl]
+      dependsOn: [changes]
     ${{ else }}:
-      dependsOn: [setup_csr, openssl]
+      dependsOn: [changes, setup_csr]
       variables:
         configKey: $[ dependencies.setup_csr.outputs['configure.configKey'] ]
+    condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
     # Windows: room for an OpenSSL build on a cache miss.
     timeoutInMinutes: 75
     strategy:
@@ -581,10 +565,10 @@ jobs:
       parameters:
         displayName: C e2e gate
         teardownJobs: []
-        jobs: [openssl, test, test_csr, coverage, esp32_qemu, samples, samples_csr]
+        jobs: [test, test_csr, coverage, esp32_qemu, samples, samples_csr]
   - ${{ else }}:
     - template: jobs-e2e-gate.yml
       parameters:
         displayName: C e2e gate
         teardownJobs: [teardown, teardown_csr, teardown_samples, teardown_samples_csr]
-        jobs: [setup, setup_csr, setup_samples, setup_samples_csr, openssl, test, test_csr, coverage, esp32_qemu, samples, samples_csr]
+        jobs: [setup, setup_csr, setup_samples, setup_samples_csr, test, test_csr, coverage, esp32_qemu, samples, samples_csr]
