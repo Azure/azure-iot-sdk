@@ -293,7 +293,10 @@ tokens only. Each job takes the pipeline service connection principal's tokens f
 `https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`), `https://eventhubs.azure.net`
 (`IOTHUB_EVENTHUB_ACCESS_TOKEN`) and `https://azure-devices-provisioning.net`
 (`IOT_DPS_SERVICE_ACCESS_TOKEN`) right before the tests, which run without the Azure CLI login. The
-tokens are not refreshed and live 60-90 minutes, longer than a job. The CSR suites make no hub or DPS
+tokens live 60-90 minutes. The CSR samples acquire fresh tokens before each of three serial
+batches, each limited to 45 minutes of CTest timeouts; the build verifies that every CSR sample
+belongs to exactly one batch. Results are published together, and any failed batch fails the job.
+Other jobs acquire tokens once. The CSR suites make no hub or DPS
 service calls, so `test_csr` takes no tokens. The built-in Event
 Hub-compatible endpoint accepts only shared access keys, so device messages are routed to an Event
 Hub (`telemetry`, 4 partitions, consumer groups `e2e-0`..`e2e-11`) in a namespace with local
@@ -311,6 +314,13 @@ token) and **Azure Event Hubs Data Receiver** on the Event Hub, and creates one
 consumer group per device (`e2e-<index>`). Those role assignments take up to five minutes to apply,
 so each test job waits until five minutes after them before it runs the suites. The configuration
 is published encrypted, its key passed to the test jobs as a secret output.
+
+The service connection must be allowed to create these role assignments on every new resource
+group. If its delegated role-assignment permission has an allowlist condition, retain the existing
+roles and include **Device Provisioning Service Data Contributor**
+(`dfce44e4-17b7-4bd1-a6d1-04996ec95633`) in the request (write) and resource (delete) role lists.
+An Owner or User Access Administrator must update that condition. Shared-environment PR runs do
+not exercise this provisioning permission.
 
 **Shared environment (pull requests).** Pull request runs (and manual runs with pipeline parameter
 `environment` set to `shared`) skip `setup` and `teardown` and use a
@@ -517,8 +527,9 @@ Each test:
 1. gives the sample only the variables it reads (its README): the leg's X.509 device, or a
    registration ID of its own (`<leg registration ID>-<suffix>`), and a work directory. The
    service connection strings are removed from its environment;
-2. starts it, lets it run to its own end (each sample waits up to 180 s to connect, DPS
-   included; the unified samples then run 60 s, the one-shot samples their own timeouts), and stops
+2. starts it, lets it run to its own end (each sample waits up to 360 s to connect: the e2e suites'
+   300 s DPS allowance plus 60 s for the hub; the unified samples then run 60 s, the one-shot
+   samples their own timeouts), and stops
    it only past the test's own limit;
 3. requires `sample-pipeline: end rc=0` and exit code 0, then the check below.
 

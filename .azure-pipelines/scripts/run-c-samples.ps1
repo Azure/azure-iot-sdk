@@ -15,6 +15,12 @@
 # Copies each sample's output and the proxy's log to E2E_LOGS_DIRECTORY and then sets variable
 # samplesLogs.
 
+param(
+    [string] $TestFilter = '',
+    [ValidatePattern('^[a-z][a-z-]*$')]
+    [string] $BatchName = 'all'
+)
+
 $ErrorActionPreference = 'Stop'
 
 $csr = $env:E2E_SAMPLES_CSR -eq 'true'
@@ -123,13 +129,13 @@ try {
 
     if ($csr) {
         $label = 'samples_csr'
-        $select = @('-R', "_$adapter$")
         $leg = "csr-$($env:AGENT_OS)-$adapter"
     } else {
         $label = 'samples_mqttv3'
-        $select = @('-R', "_$adapter$")
         $leg = "$($env:AGENT_OS)-$adapter"
     }
+    $select = @('-R', "${TestFilter}_$adapter$")
+    if ($BatchName -ne 'all') { $leg += "-$BatchName" }
     New-Item -ItemType Directory -Path $env:E2E_RESULTS_DIRECTORY -Force | Out-Null
     ctest --test-dir $buildDirectory -C Debug -L $label @select --verbose --no-tests=error `
         --output-junit (Join-Path $env:E2E_RESULTS_DIRECTORY "c-samples-$leg.xml")

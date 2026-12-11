@@ -17,6 +17,11 @@ parameters:
   - name: csr
     type: boolean
     default: false
+  - name: batches
+    type: object
+    default:
+      - name: all
+        filter: ''
 
 steps:
   - checkout: self
@@ -45,6 +50,24 @@ steps:
       if ($LASTEXITCODE -ne 0) { throw "CMake configure failed ($LASTEXITCODE)." }
       cmake --build --preset $env:PRESET --config Debug --target az_iot_tests_e2e_samples
       if ($LASTEXITCODE -ne 0) { throw "Build failed ($LASTEXITCODE)." }
+      if ($env:E2E_CSR -eq 'true') {
+        $registered = ctest --test-dir "build/$($env:PRESET)" -C Debug -L samples_csr `
+          -R "_$($env:ADAPTER)$" --show-only=json-v1 --no-tests=error | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw "Could not list CSR tests ($LASTEXITCODE)." }
+        $batches = $env:E2E_SAMPLE_BATCHES | ConvertFrom-Json
+        foreach ($test in $registered.tests) {
+          $selectedBatches = @($batches | Where-Object { $test.name -match "$($_.filter)_$($env:ADAPTER)$" })
+          if ($selectedBatches.Count -ne 1) { throw "$($test.name) must belong to exactly one CSR batch." }
+        }
+        foreach ($batch in $batches) {
+          $tests = @($registered.tests | Where-Object { $_.name -match "$($batch.filter)_$($env:ADAPTER)$" })
+          $timeouts = @($tests.properties | Where-Object name -eq TIMEOUT | ForEach-Object value)
+          if ($tests.Count -eq 0 -or $timeouts.Count -ne $tests.Count -or
+              ($timeouts | Measure-Object -Sum).Sum -gt 2700) {
+            throw "CSR batch $($batch.name) must contain tests with at most 45 minutes of CTest timeouts."
+          }
+        }
+      }
       # Linux: hsm_pkcs11 is built for both adapters, dps_tpm_tss where tpm2-tss is found.
       if ($IsLinux -and $env:E2E_CSR -ne 'true') {
         foreach ($name in 'hsm_pkcs11', 'dps_tpm_tss') {
@@ -59,6 +82,7 @@ steps:
       PRESET: $(preset)
       ADAPTER: $(adapter)
       E2E_CSR: ${{ parameters.csr }}
+      E2E_SAMPLE_BATCHES: ${{ convertToJson(parameters.batches) }}
   - ${{ if not(parameters.csr) }}:
     # proxy.py, for unified/proxy; its log shows the tunnels the sample opened. run-c-samples.ps1
     # starts it.
@@ -72,44 +96,54 @@ steps:
       displayName: Install the HTTP proxy
       env:
         PROXY_VENV: $(Agent.TempDirectory)/proxy-venv
-  - ${{ if not(parameters.sharedEnvironment) }}:
-    - task: DownloadPipelineArtifact@2
-      displayName: Download encrypted test configuration
+  - ${{ each batch in parameters.batches }}:
+    # Import consumes the configuration; restore it for each provisioned batch.
+    - ${{ if not(parameters.sharedEnvironment) }}:
+      - task: DownloadPipelineArtifact@2
+        displayName: Download encrypted test configuration
+        inputs:
+          buildType: current
+          artifactName: ${{ iif(parameters.csr, 'samples-csr-test-config', 'samples-test-config') }}
+          targetPath: $(Agent.TempDirectory)/test-config
+    # Each CSR batch is at most 45 minutes; acquire fresh tokens just before it. The tests still
+    # run without the Azure CLI login, which the access task removes.
+    - template: steps-c-e2e-access.yml
+      parameters:
+        azureServiceConnection: ${{ parameters.azureServiceConnection }}
+        ${{ if parameters.sharedEnvironment }}:
+          sharedKeyVault: ${{ parameters.sharedKeyVault }}
+          samplesSlot: $(slot)
+          csr: ${{ parameters.csr }}
+    - task: PowerShell@2
+      displayName: Run the samples (${{ batch.name }})
+      # Finish every CSR batch after a test failure; the gate below makes any failure fatal.
+      continueOnError: ${{ parameters.csr }}
       inputs:
-        buildType: current
-        artifactName: ${{ iif(parameters.csr, 'samples-csr-test-config', 'samples-test-config') }}
-        targetPath: $(Agent.TempDirectory)/test-config
-  # Taken after the build, so its 60-90 minutes cover the samples. They run without the Azure CLI
-  # login, which this task removes.
-  - template: steps-c-e2e-access.yml
-    parameters:
-      azureServiceConnection: ${{ parameters.azureServiceConnection }}
-      ${{ if parameters.sharedEnvironment }}:
-        sharedKeyVault: ${{ parameters.sharedKeyVault }}
-        samplesSlot: $(slot)
-        csr: ${{ parameters.csr }}
-  - task: PowerShell@2
-    displayName: Run the samples
-    inputs:
-      pwsh: true
-      targetType: filePath
-      filePath: .azure-pipelines/scripts/run-c-samples.ps1
-      workingDirectory: $(Build.SourcesDirectory)
-    env:
-      ${{ if not(parameters.sharedEnvironment) }}:
-        CONFIG_KEY: $(configKey)
-      ${{ if not(parameters.csr) }}:
-        E2E_PROXY_VENV: $(Agent.TempDirectory)/proxy-venv
-      E2E_SAMPLES_CSR: ${{ parameters.csr }}
-      IOTHUB_SERVICE_ACCESS_TOKEN: $(hubAccessToken)
-      IOTHUB_EVENTHUB_ACCESS_TOKEN: $(eventHubsAccessToken)
-      IOT_DPS_SERVICE_ACCESS_TOKEN: $(dpsAccessToken)
-      E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/test-config
-      E2E_PRESET: $(preset)
-      E2E_SAMPLES_ADAPTER: $(adapter)
-      E2E_SAMPLES_SLOT: $(slot)
-      E2E_RESULTS_DIRECTORY: $(Common.TestResultsDirectory)
-      E2E_LOGS_DIRECTORY: $(Build.ArtifactStagingDirectory)/samples-logs
+        pwsh: true
+        targetType: filePath
+        filePath: .azure-pipelines/scripts/run-c-samples.ps1
+        arguments: -TestFilter '${{ batch.filter }}' -BatchName '${{ batch.name }}'
+        workingDirectory: $(Build.SourcesDirectory)
+      env:
+        ${{ if not(parameters.sharedEnvironment) }}:
+          CONFIG_KEY: $(configKey)
+        ${{ if not(parameters.csr) }}:
+          E2E_PROXY_VENV: $(Agent.TempDirectory)/proxy-venv
+        E2E_SAMPLES_CSR: ${{ parameters.csr }}
+        IOTHUB_SERVICE_ACCESS_TOKEN: $(hubAccessToken)
+        IOTHUB_EVENTHUB_ACCESS_TOKEN: $(eventHubsAccessToken)
+        IOT_DPS_SERVICE_ACCESS_TOKEN: $(dpsAccessToken)
+        E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/test-config
+        E2E_PRESET: $(preset)
+        E2E_SAMPLES_ADAPTER: $(adapter)
+        E2E_SAMPLES_SLOT: $(slot)
+        E2E_RESULTS_DIRECTORY: $(Common.TestResultsDirectory)
+        E2E_LOGS_DIRECTORY: $(Build.ArtifactStagingDirectory)/samples-logs
+  - ${{ if parameters.csr }}:
+    - pwsh: |
+        if ($env:AGENT_JOBSTATUS -ne 'Succeeded') { throw 'One or more CSR sample batches failed.' }
+      displayName: Require every CSR sample batch
+      condition: succeededOrFailed()
   - task: PublishTestResults@2
     displayName: Publish test results
     condition: always()
