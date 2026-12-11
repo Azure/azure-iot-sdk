@@ -9,6 +9,7 @@ trigger:
 # PR and merge queue runs test on the shared, long-lived environment; scheduled and manual runs
 # provision their own (parameter environment).
 pr:
+  drafts: false
   branches:
     include: [main, releases/public-preview]
 # Azure Pipelines reads each branch's schedules from that branch's copy of this file.
