@@ -66,11 +66,11 @@ if ($env:E2E_SUITE -in $dotnetSuites) {
     $arguments.EnableFileUpload = $env:E2E_SUITE -ne 'longhaul'
 }
 if ($env:E2E_SUITE -in @('c-e2e', 'c-samples')) {
-    # One enrollment per job (c-e2e: test device index 0..11; c-samples: samples slot 0..7), a
+    # One enrollment per job (c-e2e: test device index 0..11; c-samples: samples slot 0..3), a
     # symmetric-key group for the SAS suite and samples, and file upload. Local authentication is
     # disabled on the hub and the DPS, so the tests authorize hub and DPS service calls with Microsoft
     # Entra tokens.
-    $arguments.DpsX509IndividualEnrollments = if ($env:E2E_SUITE -eq 'c-e2e') { 12 } else { 8 }
+    $arguments.DpsX509IndividualEnrollments = if ($env:E2E_SUITE -eq 'c-e2e') { 12 } else { 4 }
     $arguments.DpsX509GroupEnrollmentDevices = 0
     $arguments.DpsSymmKeyGroupEnrollmentDevices = 1
     $arguments.EnableFileUpload = $true
@@ -93,8 +93,7 @@ if ($env:E2E_SUITE -in @('c-e2e-csr', 'c-samples-csr')) {
 # 5 readers per partition per consumer group.
 $consumerGroups = @(switch ($env:E2E_SUITE) {
     'c-e2e' { 0..11 | ForEach-Object { "e2e-$_" } }
-    'c-samples' { 0..7 | ForEach-Object { "samples-$_" } }
-    'c-samples-csr' { 0..3 | ForEach-Object { "samples-$_" } }
+    { $_ -in 'c-samples', 'c-samples-csr' } { 0..3 | ForEach-Object { "samples-$_" } }
 })
 $testEnvironment = New-AzIotTestEnvironment @arguments
 
