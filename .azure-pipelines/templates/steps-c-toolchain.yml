@@ -3,8 +3,9 @@
 
 # The C build environment of an e2e job. On Windows, the MSVC x64 developer environment. Unless
 # variable `openssl` is 'system', OpenSSL $(openssl) built by c/eng/install-openssl.sh (cached per
-# image) and selected for CMake through OPENSSL_ROOT_DIR, PATH and, on Linux, PKG_CONFIG_PATH and
-# the distribution's CA bundle (SSL_CERT_FILE), as .github/actions/install-openssl does.
+# image and install path, which the build embeds) and selected for CMake through OPENSSL_ROOT_DIR,
+# PATH and, on Linux, PKG_CONFIG_PATH and the distribution's CA bundle (SSL_CERT_FILE), as
+# .github/actions/install-openssl does.
 
 steps:
   - pwsh: |
@@ -35,7 +36,7 @@ steps:
     displayName: Restore OpenSSL $(openssl)
     condition: and(succeeded(), ne(variables['openssl'], 'system'))
     inputs:
-      key: '"openssl-$(openssl)" | "$(Agent.OS)" | "$(Agent.OSArchitecture)" | "$(vmImage)" | c/eng/install-openssl.sh'
+      key: '"openssl-$(openssl)" | "$(Agent.OS)" | "$(Agent.OSArchitecture)" | "$(vmImage)" | "$(Pipeline.Workspace)" | c/eng/install-openssl.sh'
       path: $(Pipeline.Workspace)/openssl-$(openssl)
       cacheHitVar: OPENSSL_RESTORED
 
