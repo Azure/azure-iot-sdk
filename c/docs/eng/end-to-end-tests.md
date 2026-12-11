@@ -280,7 +280,7 @@ changes nothing under `c/`, `common/` (Markdown aside) or `.azure-pipelines/`, a
 | `test_csr` | ubuntu (OpenSSL 3.0) + windows (4.1.0) | builds and runs the CSR suites (`e2e_csr`, both adapters) on its own bootstrap device; the Linux job publishes `coverage-trace-e2e-csr` |
 | `coverage_combined` | ubuntu | not on pull requests, nor in the gate: the combined coverage report ([code-coverage.md](code-coverage.md#nightly-combined-coverage)) |
 | `esp32_qemu` | ubuntu, esp32, esp32c3 and esp32s3 (matrix) | the ESP32 IoT Hub sample in QEMU, always on the shared environment ([ESP32 in QEMU](#esp32-in-qemu)) |
-| `samples` | ubuntu + windows, 2 adapters x 2 shards each | the connecting samples (`samples_mqttv3`, [Samples](#samples)) |
+| `samples` | ubuntu + windows, 2 adapters each | the connecting samples (`samples_mqttv3`, [Samples](#samples)) |
 | `samples_csr` | ubuntu + windows, 2 adapters each | the certificate-management samples (`samples_csr`) |
 | `teardown`, `teardown_csr`, `teardown_samples`, `teardown_samples_csr` | ubuntu | scheduled and manual runs only: delete the resource groups, even when a job failed or the run was canceled |
 
@@ -334,7 +334,7 @@ symmetric-key enrollment group. Its secrets:
 
 The principal needs **Key Vault Secrets User** on the vault, **IoT Hub Data Contributor** on the
 hub, **Device Provisioning Service Data Contributor** on the DPS and **Azure Event Hubs Data Receiver** on the Event Hub, which needs consumer groups
-`e2e-0`..`e2e-11` and, for the samples, `samples-0`..`samples-7`. Jobs pick consumer groups from the build ID and device index, so a run uses
+`e2e-0`..`e2e-11` and, for the samples, `samples-0`..`samples-3`. Jobs pick consumer groups from the build ID and device index, so a run uses
 each at most twice. The hub routes device messages to that Event Hub and to the built-in
 endpoint, and needs file upload with notifications. The TPM suite deletes its enrollment and
 device; other devices the runs register stay in the shared hub. Pull requests from forks get no
@@ -543,17 +543,15 @@ Each test:
 CI: the `samples` and `samples_csr` jobs of [`ci-c-e2e`](#ci-c-e2e-azure-pipelines), with the
 service connection principal's Microsoft Entra tokens ([`run-c-samples.ps1`](../../../.azure-pipelines/scripts/run-c-samples.ps1)).
 
-- Jobs: {ubuntu-24.04, windows-latest} x {paho, az_mqtt} x shard {0, 1}, with the image's OpenSSL.
-  Shard 0 is telemetry, connect_first, websockets, proxy, multithreaded_telemetry, dps_sas_key
-  and user_provided_sas_token; shard 1 the rest. A job runs its samples one after the other on
-  its device.
-- Slot = os-index * 4 + adapter-index * 2 + shard (0..7). Each job reads events on consumer group
+- Jobs: {ubuntu-24.04, windows-latest} x {paho, az_mqtt}, with the image's OpenSSL. A job runs
+  its adapter's samples one after the other on its device.
+- Slot = os-index * 2 + adapter-index (0..3). Each job reads events on consumer group
   `samples-<slot>`.
 - Pull requests use the shared environment: device index = slot, registration ID
   `ci-ado-samples-<build>-<attempt>-<slot>` (`e2e-shared-device.ps1 -EntraAuthentication`).
-- Scheduled and manual runs provision `CSDKE2ESamples-Ado-<project>-<build>` (8 X.509
+- Scheduled and manual runs provision `CSDKE2ESamples-Ado-<project>-<build>` (4 X.509
   enrollments, the SAS group, file upload, device messages routed to an Event Hub with consumer
-  groups `samples-0`..`samples-7`) and always delete it. Its own hub, since the samples' file-upload
+  groups `samples-0`..`samples-3`) and always delete it. Its own hub, since the samples' file-upload
   watchers would compete with the e2e tests'.
 - Each job publishes its JUnit and, as an artifact, each sample's `sample-output.log` and the
   proxy log.
