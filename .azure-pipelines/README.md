@@ -19,18 +19,18 @@ each entry point below. All pipelines also support **Run pipeline**.
 | YAML file | Work |
 | --- | --- |
 | `ci-dotnet-build.yml` | Release build and unit tests on Linux and Windows |
-| `ci-dotnet.yml` | Linux/Windows end-to-end tests, including file upload, excluding certificate management and longhaul: on pull requests against the shared mqttv3 environment of `ci-c-e2e` (without the re-provisioning-after-deletion tests), on `main` and daily at 11:00 UTC against its own |
-| `ci-dotnet-e2e-csr.yml` | Certificate-management tests, including file upload with an issued certificate, on Linux/Windows, serialized: on pull requests against the shared CSR environment of `ci-c-e2e`, on `main` and daily at 11:00 UTC against its own |
+| `ci-dotnet.yml` | Linux/Windows end-to-end tests, including file upload, excluding certificate management and longhaul: on pull requests and merge queue entries against the shared mqttv3 environment of `ci-c-e2e` (without the re-provisioning-after-deletion tests), on `main` and daily at 11:00 UTC against its own |
+| `ci-dotnet-e2e-csr.yml` | Certificate-management tests, including file upload with an issued certificate, on Linux/Windows, serialized: on pull requests and merge queue entries against the shared CSR environment of `ci-c-e2e`, on `main` and daily at 11:00 UTC against its own |
 | `longhaul-dotnet.yml` | Manual longhaul with duration, OS, success-rate and memory-growth parameters: the MQTTv3 scenario (stage `mqttv3`) and the MQTTv5 scenarios (stage `mqttv5`, one job each), in parallel, each stage on hubs it provisions per run with local authentication disabled |
-| `ci-c-e2e.yml` | C end-to-end tests (Linux on OpenSSL 3.0 and 4.1.0, Windows on 4.1.0, four groups each; the certificate-management (CSR) suites on Linux and Windows; the connecting samples and the CSR samples on Linux and Windows; the ESP32 sample in QEMU; merged Linux coverage and, outside pull requests, the coverage combined with the unit tests') against IoT Hubs with local authentication disabled: on pull requests the shared environments, daily at 11:00 UTC on `main` and 14:00 UTC on `releases/public-preview` its own |
-| `ci-c-e2e-adu.yml` | C software updates e2e tests (Linux and Windows, each adapter), and an over-the-air update of the ESP32 software updates sample in QEMU (esp32, esp32c3), on the shared MQTTv5 environment's Device Update instance (`c/docs/eng/end-to-end-tests.md`); pull requests to `releases/public-preview`, and daily at 15:00 UTC on it. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault`, **Device Update Administrator** on the Device Update account, **Storage Blob Data Contributor** on the update storage account and **Contributor** on the environment's resource group |
-| `ci-c-e2e-mqttv5.yml` | C MQTTv5 e2e suites (custom topics, twin, connection, telemetry, direct methods, transport, key custody) and the connecting mqttv5 and unified samples on Linux and Windows, each adapter, on the shared MQTTv5 environment (`c/docs/eng/end-to-end-tests.md`); pull requests to `releases/public-preview`, and daily at 14:30 UTC on it. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault`, **IoT Hub Data Contributor** on the hub and **Azure Event Hubs Data Receiver** on the telemetry Event Hub |
+| `ci-c-e2e.yml` | C end-to-end tests (Linux on OpenSSL 3.0 and 4.1.0, Windows on 4.1.0, one job each running four groups at the same time; the certificate-management (CSR) suites on Linux and Windows; the connecting samples and the CSR samples on Linux and Windows; the ESP32 sample in QEMU; Linux coverage and, outside pull requests and merge queue entries, the coverage combined with the unit tests') against IoT Hubs with local authentication disabled: on pull requests and `main` merge queue entries the shared environments, daily at 11:00 UTC on `main` and 14:00 UTC on `releases/public-preview` its own |
+| `ci-c-e2e-adu.yml` | C software updates e2e tests (Linux and Windows, each adapter), and an over-the-air update of the ESP32 software updates sample in QEMU (esp32, esp32c3), on the shared MQTTv5 environment's Device Update instance (`c/docs/eng/end-to-end-tests.md`); pull requests to `releases/public-preview` and its merge queue entries, and daily at 15:00 UTC on it. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault`, **Device Update Administrator** on the Device Update account, **Storage Blob Data Contributor** on the update storage account and **Contributor** on the environment's resource group |
+| `ci-c-e2e-mqttv5.yml` | C MQTTv5 e2e suites (custom topics, twin, connection, telemetry, direct methods, transport, key custody) and the connecting mqttv5 and unified samples on Linux and Windows, each adapter, on the shared MQTTv5 environment (`c/docs/eng/end-to-end-tests.md`); pull requests to `releases/public-preview` and its merge queue entries, and daily at 14:30 UTC on it. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault`, **IoT Hub Data Contributor** on the hub and **Azure Event Hubs Data Receiver** on the telemetry Event Hub |
 | `cleanup-e2e-resources.yml` | Age-gated cleanup of leaked Azure Pipelines e2e resources; also daily at 02:00 UTC |
 | `e2e-mqttv5-adr-namespace.yml` | Keeps the shared MQTTv5 environment's ADR namespace present and linked (`c/docs/eng/end-to-end-tests.md`); every 15 minutes on `releases/public-preview`. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault` and **Contributor** on the environment's resource group |
 
 On `releases/public-preview`, these pipelines cover only the classic (MQTTv3) IoT
 hub: the e2e and CSR filters exclude tests with trait `Hub=MQTTv5`. MQTTv5 IoT hub
-tests run in `ci-dotnet-e2e-mqttv5.yml` (pull requests against the shared MQTTv5 environment of
+tests run in `ci-dotnet-e2e-mqttv5.yml` (pull requests and merge queue entries against the shared MQTTv5 environment of
 `ci-c-e2e-mqttv5`, whose `E2E-MQTTV5-SHARED-IOTHUB-HOSTNAME`, `-DPS-CS`, `-ID-SCOPE` and `-DPS-HOST`
 secrets `scripts/run-mqttv5-e2e.ps1` reads; daily at 11:45 UTC on `releases/public-preview` and
 manual runs against MQTTv5 resources provisioned per run; parameter `environment`), and the
@@ -41,13 +41,18 @@ the shared MQTTv5 environment has no symmetric-key enrollment group for them.
 ## Required configuration
 
 1. Connect the GitHub repository to Azure Pipelines, or import it into Azure Repos.
-   For GitHub, YAML `pr` triggers validate all target branches. For Azure Repos,
+   For GitHub, YAML `pr` triggers validate all target branches, but not draft PRs
+   (`drafts: false`): a draft runs once it is marked ready for review. For Azure Repos,
    configure **Build validation** branch policies instead: Azure Repos does not
    implement YAML `pr` triggers. Make the build and
    `ci-dotnet`/`ci-dotnet-e2e-csr`/`ci-c-e2e` pipelines required as appropriate;
    they always report a gate, even for unrelated PRs, and skip their work when a
-   PR changes none of their inputs. Do not add a PR path filter to these required
-   pipeline definitions: a required check that never runs blocks the PR.
+   PR changes none of their inputs. Do not add a path filter to these required
+   pipeline definitions: a required check that never runs blocks the PR. Their CI
+   triggers include GitHub's merge queue branches (`gh-readonly-queue/main/*` and
+   `gh-readonly-queue/releases/*/*`), new
+   branches that a path filter would not trigger; such runs skip their work like a
+   PR when their commit changes none of their inputs. Pushes to `main` always run.
    The e2e pipelines need the service connection, which fork PR builds should not
    get (see 4), so fork PRs that change their inputs cannot pass them as-is.
 2. Use the Azure Resource Manager service connection named
@@ -90,8 +95,8 @@ the shared MQTTv5 environment has no symmetric-key enrollment group for them.
 
 The .NET pipelines install .NET 10 explicitly and call the existing .NET build
 and test commands. `ci-c-e2e` builds the C e2e tests with
-the existing CMake presets; OpenSSL 4.1.0 is built once per image by
-`c/eng/install-openssl.sh` and cached. Relevant-change detection skips expensive
+the existing CMake presets; each test job restores OpenSSL 4.1.0 from the pipeline
+cache and, on a miss, builds it with `c/eng/install-openssl.sh`. Relevant-change detection skips expensive
 checks, provisioning and tests only on unrelated PRs; main, manual and scheduled runs execute them.
 A PR is relevant to a pipeline when it changes its source directory (`c/` or
 `dotnet/`, except Markdown), `common/` where used, its GitHub workflow, or one of

@@ -13,6 +13,7 @@ on:
   # reported"). A job skipped by a job-level `if:` still reports a check run,
   # and GitHub treats that as satisfied.
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 # A new push to a pull request cancels that pull request's older run. Other
@@ -58,6 +59,9 @@ jobs:
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         id: filter
         with:
+          # Merge queue runs: the changes since the target branch (empty otherwise: the defaults).
+          base: ${{ github.event.merge_group.base_sha }}
+          ref: ${{ github.event.merge_group.head_sha }}
           # `every`: a file counts only if it matches all patterns of a filter,
           # so the `!` patterns exclude Markdown. Hence one filter per path root.
           predicate-quantifier: every
@@ -81,7 +85,7 @@ jobs:
   build:
     name: ${{ matrix.preset }} / ${{ matrix.build_type }}${{ matrix.with_paho == 'OFF' && ' / no Paho' || '' }}
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     strategy:
       fail-fast: false
       matrix:
@@ -237,7 +241,7 @@ jobs:
   openssl-4:
     name: ${{ matrix.preset }} / OpenSSL ${{ matrix.openssl }}
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     strategy:
       fail-fast: false
       matrix:
@@ -324,7 +328,7 @@ jobs:
   conventions:
     name: coding conventions (c/src)
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -363,7 +367,7 @@ jobs:
   c-standards:
     name: ${{ matrix.std }}-strict (gcc -pedantic)
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -471,7 +475,7 @@ jobs:
   valgrind:
     name: linux-gcc / valgrind
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: ubuntu-24.04
     services:
       mosquitto:
@@ -553,7 +557,7 @@ jobs:
   race-detector:
     name: linux-gcc / ${{ matrix.tool }}
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -612,7 +616,7 @@ jobs:
   asan-windows:
     name: windows-msvc / ASan
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -648,7 +652,7 @@ jobs:
   asan-ubsan-linux:
     name: linux-clang / ASan + UBSan
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -707,7 +711,7 @@ jobs:
   tsan-linux:
     name: linux-gcc / TSan
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -762,7 +766,7 @@ jobs:
   crypto-mbedtls:
     name: crypto / mbedTLS ${{ matrix.mbedtls }}
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -804,7 +808,7 @@ jobs:
   az-mqtt:
     name: az_mqtt adapter / ${{ matrix.tls }}
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -902,7 +906,7 @@ jobs:
   deps-isolation:
     name: deps-isolation / az_mqtt + mbedTLS (no Paho, OpenSSL, libcurl)
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -964,7 +968,7 @@ jobs:
   windows-no-openssl:
     name: windows-msvc / az_mqtt + Schannel (no OpenSSL)
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -997,7 +1001,7 @@ jobs:
   hardening-linux:
     name: linux-${{ matrix.compiler }}${{ matrix.shared == 'ON' && '-shared' || '' }} / hardening (RelWithDebInfo)
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     strategy:
       fail-fast: false
       matrix:
@@ -1040,7 +1044,7 @@ jobs:
   hardening-windows:
     name: windows-msvc${{ matrix.shared == 'ON' && '-shared' || '' }} / hardening (RelWithDebInfo)
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     strategy:
       fail-fast: false
       matrix:
@@ -1085,7 +1089,7 @@ jobs:
   installed-deps-windows:
     name: windows-msvc / installed deps
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: windows-latest
     permissions:
       contents: read
@@ -1185,7 +1189,8 @@ jobs:
           echo "vcpkg archives: $before restored, $after now"
           echo "save=$([ "$after" -gt "$before" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - name: Save vcpkg binary cache
-        if: always() && steps.vcpkg-archives.outputs.save == 'true'
+        # Not from a merge queue entry: no later run restores its caches.
+        if: always() && steps.vcpkg-archives.outputs.save == 'true' && github.event_name != 'merge_group'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/vcpkg-archives
@@ -1466,7 +1471,7 @@ jobs:
   subproject:
     name: subproject / ${{ matrix.name }}
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     strategy:
       fail-fast: false
       matrix:
@@ -1521,7 +1526,7 @@ jobs:
   coverage-c:
     name: coverage (linux-gcc)
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: ubuntu-24.04
     env:
       # Exact number of CTest suites the coverage preset must register. An
@@ -1740,7 +1745,7 @@ jobs:
   esp-idf:
     name: esp-idf / ${{ matrix.sample }} / ${{ matrix.target }} / ${{ matrix.profile }}${{ matrix.idf == 'v6.0' && ' / v6.0' || '' }}
     needs: changes
-    if: needs.changes.outputs.c == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.c == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: ubuntu-24.04
     container:
       # espressif/idf, pinned by digest: v6.1 (the newest ESP-IDF 6 release), or v6.0.

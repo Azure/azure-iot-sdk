@@ -755,6 +755,38 @@ static void a_probe_is_accepted_and_answered_with_a_ready_id(void** state)
   probe_ack_ready_id(ack, ready_id);
 }
 
+/** @brief az_iot_crypto::random_bytes that writes 0xC5 to every byte. */
+static az_iot_result fill_c5_random_bytes(const az_iot_crypto* self, uint8_t* out, size_t len)
+{
+  (void)self;
+  memset(out, 0xC5, len);
+  return AZ_IOT_OK;
+}
+
+/* Ready ids come from the connection's crypto backend, so a device whose boot
+ * timing is deterministic does not reissue the ids of its previous run. */
+static void the_ready_id_comes_from_crypto_random_bytes(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  static const az_iot_crypto crypto = { .random_bytes = fill_c5_random_bytes };
+  fx->conn.opts.crypto = &crypto;
+  open_to_connected(fx);
+
+  probe_record probe = { 0 };
+  probe.answer = AZ_IOT_MQTTV5_DM_PROBE_ACCEPT;
+  assert_int_equal(
+      az_iot_mqttv5_direct_method_client_set_probe_handler(&fx->dm, on_probe, &probe), AZ_IOT_OK);
+
+  uint8_t request_id[16];
+  make_request_id(request_id, 0x11);
+  uint8_t ready_id[16];
+  probe_and_accept(fx, request_id, "reboot", 300, ready_id);
+
+  uint8_t expected[16];
+  memset(expected, 0xC5, sizeof(expected));
+  assert_memory_equal(ready_id, expected, sizeof(expected));
+}
+
 static void the_probe_ack_carries_the_protocol_envelope(void** state)
 {
   fixture* fx = (fixture*)*state;
@@ -3085,6 +3117,7 @@ static void announce_identity_change(az_iot_connection_client* conn)
                                                   NULL,
                                                   AZ_IOT_CONNECTION_SESSION_END_LOST,
                                                   NULL,
+                                                  NULL,
                                                   NULL };
   for (size_t i = 0; i < conn->opts.limits.max_feature_observers; ++i)
   {
@@ -5376,6 +5409,7 @@ int main(void)
         init_does_not_subscribe_a_redundant_methods_filter, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_probe_is_accepted_and_answered_with_a_ready_id, setup, teardown),
+    cmocka_unit_test_setup_teardown(the_ready_id_comes_from_crypto_random_bytes, setup, teardown),
     cmocka_unit_test_setup_teardown(the_probe_ack_carries_the_protocol_envelope, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_declared_method_is_accepted_without_a_probe_handler, setup, teardown),

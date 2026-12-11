@@ -390,9 +390,6 @@ extern "C"
        * authoritative. Empty before the first connect. */
       char inbound_topic[AZ_IOT_MQTTV5_DM_TOPIC_MAX];
       char outbound_topic[AZ_IOT_MQTTV5_DM_TOPIC_MAX];
-      /* Ready-id generator state. Uniqueness, not unpredictability: the token
-       * is single-use and the service only knows it because we sent it. */
-      uint64_t rng_state;
       /* Probe rejections and abandons kept until their PUBACK: limits.max_queued_notices
        * entries, in the workspace. */
       az_iot_mqttv5_direct_method_notice* notices;
