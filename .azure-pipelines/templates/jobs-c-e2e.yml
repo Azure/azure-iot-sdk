@@ -308,8 +308,8 @@ jobs:
       variables:
         configKey: $[ dependencies.setup_samples_csr.outputs['configure.configKey'] ]
     condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
-    # Build ~10 min (Windows, libcurl not cached: ~20), the CSR samples ~10 min.
-    timeoutInMinutes: 50
+    # Uncached Windows build 20 min + serial CTest limits 100 min + setup/reporting 10 min.
+    timeoutInMinutes: 130
     strategy:
       matrix:
         ${{ each leg in parameters.samplesCsrLegs }}:
