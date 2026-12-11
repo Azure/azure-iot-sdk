@@ -1,10 +1,10 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-# The steps of a C e2e test job (jobs-c-e2e.yml): build, get the job's device, run its suites
+# The steps of a C e2e test job (jobs-c-e2e.yml): build, get the job's devices, run its suites
 # (scripts/run-c-e2e.ps1), publish the results and, for preset linux-gcc-e2e-coverage, the coverage
-# tracefile. Reads the job's matrix variables vmImage, openssl, preset, osIndex, group, groupIndex,
-# tests and, but with csr, testsExclude.
+# tracefile. Reads the job's matrix variables vmImage, openssl, preset, osIndex and, with csr, group,
+# groupIndex and tests.
 
 parameters:
   - name: azureServiceConnection
@@ -17,6 +17,11 @@ parameters:
   - name: csr
     type: boolean
     default: false
+  # But with csr: the groups (name, groupIndex, tests, testsExclude), run at the same time, each on
+  # its own device.
+  - name: groups
+    type: object
+    default: []
 
 steps:
   - checkout: self
@@ -82,6 +87,8 @@ steps:
       parameters:
         azureServiceConnection: ${{ parameters.azureServiceConnection }}
         csr: ${{ parameters.csr }}
+        ${{ if not(parameters.csr) }}:
+          deviceIndexGroup: ${{ join(',', parameters.groups.*.groupIndex) }}
         ${{ if parameters.sharedEnvironment }}:
           sharedKeyVault: ${{ parameters.sharedKeyVault }}
   - task: PowerShell@2
@@ -98,14 +105,15 @@ steps:
         IOTHUB_SERVICE_ACCESS_TOKEN: $(hubAccessToken)
         IOTHUB_EVENTHUB_ACCESS_TOKEN: $(eventHubsAccessToken)
         IOT_DPS_SERVICE_ACCESS_TOKEN: $(dpsAccessToken)
-        E2E_TESTS_EXCLUDE: $(testsExclude)
+        E2E_GROUPS: ${{ convertToJson(parameters.groups) }}
+      ${{ else }}:
+        E2E_GROUP: $(group)
+        E2E_DEVICE_INDEX_GROUP: $(groupIndex)
+        E2E_TESTS: $(tests)
       E2E_CONFIG_DIRECTORY: $(Agent.TempDirectory)/test-config
       E2E_OPENSSL: $(openssl)
       E2E_PRESET: $(preset)
-      E2E_GROUP: $(group)
       E2E_DEVICE_INDEX_OS: $(osIndex)
-      E2E_DEVICE_INDEX_GROUP: $(groupIndex)
-      E2E_TESTS: $(tests)
       E2E_RUN_ID: $(Build.BuildId)-$(System.JobAttempt)
       E2E_RESULTS_DIRECTORY: $(Common.TestResultsDirectory)
   - task: PublishTestResults@2
@@ -122,10 +130,10 @@ steps:
     condition: and(succeeded(), eq(variables['preset'], 'linux-gcc-e2e-coverage'))
     workingDirectory: c
     env:
-      TRACE: ${{ iif(parameters.csr, 'e2e-csr', 'e2e-linux') }}
+      TRACE: ${{ iif(parameters.csr, 'e2e-csr', 'e2e') }}
   - task: PublishPipelineArtifact@1
     displayName: Publish coverage tracefile (Linux)
     condition: and(succeeded(), eq(variables['preset'], 'linux-gcc-e2e-coverage'))
     inputs:
-      targetPath: c/coverage/${{ iif(parameters.csr, 'e2e-csr', 'e2e-linux') }}.json
-      artifact: ${{ iif(parameters.csr, 'coverage-trace-e2e-csr', 'coverage-trace-e2e-linux-$(group)') }}
+      targetPath: c/coverage/${{ iif(parameters.csr, 'e2e-csr', 'e2e') }}.json
+      artifact: ${{ iif(parameters.csr, 'coverage-trace-e2e-csr', 'coverage-trace-e2e') }}

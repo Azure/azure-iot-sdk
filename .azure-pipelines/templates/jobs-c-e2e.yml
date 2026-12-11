@@ -2,7 +2,7 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 # The C e2e tests, the certificate-management (CSR) e2e tests, the samples, the ESP32 sample in
-# QEMU, their merged Linux coverage and, outside pull requests, the coverage report combined with
+# QEMU, their Linux coverage and, outside pull requests, the coverage report combined with
 # the unit tests'. The test jobs run against a per-run IoT Hub with local authentication disabled:
 # setup provisions it and grants the service connection's principal IoT Hub Data Contributor, and
 # teardown deletes it; setup_csr and teardown_csr do the same for a certificate-management
@@ -23,7 +23,7 @@ parameters:
     default: false
   - name: sharedKeyVault
     type: string
-  # Device index of a job: osIndex * 4 + groupIndex (0..11).
+  # One test job each. Device index of a group: osIndex * 4 + groupIndex (0..11).
   - name: platforms
     type: object
     default:
@@ -43,8 +43,9 @@ parameters:
         openssl: 4.1.0
         preset: linux-gcc-debug
         osIndex: 2
-  # Each group on its own device; transport and sas are the slow suites. ctest -R/-E patterns:
-  # custody runs separately (scripts/run-c-e2e.ps1), after its key is moved into a PKCS#11 token.
+  # Run at the same time in each test job, each in its own process on its own device; transport and
+  # sas are the slow suites. ctest -R/-E patterns: custody runs separately (scripts/run-c-e2e.ps1),
+  # after its key is moved into a PKCS#11 token.
   - name: groups
     type: object
     default:
@@ -202,7 +203,9 @@ jobs:
               artifact: ${{ suite.configArtifact }}
 
   # Each test job restores OpenSSL from the pipeline cache (steps-c-toolchain.yml) and builds it only
-  # on a cache miss, so no job waits for a separate OpenSSL job's agent.
+  # on a cache miss, so no job waits for a separate OpenSSL job's agent. It builds the e2e tests once
+  # and runs every group at the same time: one agent per platform, not per group. The
+  # linux-gcc-e2e-coverage job publishes its groups' coverage (coverage-trace-e2e) when all passed.
   - job: test
     displayName: Run C e2e tests
     ${{ if parameters.sharedEnvironment }}:
@@ -217,16 +220,11 @@ jobs:
     strategy:
       matrix:
         ${{ each platform in parameters.platforms }}:
-          ${{ each group in parameters.groups }}:
-            ${{ format('{0}_{1}', platform.name, group.name) }}:
-              vmImage: ${{ platform.vmImage }}
-              openssl: ${{ platform.openssl }}
-              preset: ${{ platform.preset }}
-              osIndex: ${{ platform.osIndex }}
-              group: ${{ group.name }}
-              groupIndex: ${{ group.groupIndex }}
-              tests: ${{ group.tests }}
-              testsExclude: ${{ group.testsExclude }}
+          ${{ platform.name }}:
+            vmImage: ${{ platform.vmImage }}
+            openssl: ${{ platform.openssl }}
+            preset: ${{ platform.preset }}
+            osIndex: ${{ platform.osIndex }}
     pool:
       vmImage: $(vmImage)
     steps:
@@ -235,6 +233,7 @@ jobs:
           azureServiceConnection: ${{ parameters.azureServiceConnection }}
           sharedEnvironment: ${{ parameters.sharedEnvironment }}
           sharedKeyVault: ${{ parameters.sharedKeyVault }}
+          groups: ${{ parameters.groups }}
 
   # The certificate-management suites: a bootstrap device under the X.509 enrollment group asks DPS
   # for an operational certificate with a CSR, then connects to the hub with it; the SAS suites do
@@ -339,46 +338,6 @@ jobs:
           sharedKeyVault: ${{ parameters.sharedKeyVault }}
           csr: true
 
-  # Only when every test job succeeded: a failed group leaves partial coverage, and merging it would
-  # understate coverage for an unrelated reason.
-  - job: coverage
-    displayName: Merge Linux coverage
-    dependsOn: test
-    condition: succeeded()
-    pool:
-      vmImage: ubuntu-24.04
-    steps:
-      - checkout: self
-        fetchDepth: '1'
-        persistCredentials: false
-      - bash: python3 -m pip install --upgrade 'gcovr==7.2'
-        displayName: Install gcovr
-      - task: DownloadPipelineArtifact@2
-        displayName: Download coverage tracefiles
-        inputs:
-          buildType: current
-          itemPattern: coverage-trace-e2e-linux-*/**
-          targetPath: $(Agent.TempDirectory)/traces
-      - bash: |
-          set -euo pipefail
-          mapfile -t files < <(find "$TRACES" -name '*.json' | sort)
-          if [ "${#files[@]}" -ne 4 ]; then
-            echo "##vso[task.logissue type=error]Expected 4 Linux tracefiles, got ${#files[@]}."
-            exit 1
-          fi
-          args=()
-          for f in "${files[@]}"; do echo "  $f"; args+=(--add-tracefile "$f"); done
-          mkdir -p c/coverage
-          gcovr --root c "${args[@]}" --merge-mode-functions=separate --json c/coverage/e2e.json
-        displayName: Merge tracefiles
-        env:
-          TRACES: $(Agent.TempDirectory)/traces
-      - task: PublishPipelineArtifact@1
-        displayName: Publish merged coverage tracefile
-        inputs:
-          targetPath: c/coverage/e2e.json
-          artifact: coverage-trace-e2e
-
   # The ESP32 IoT Hub sample (samples/unified/esp32) in QEMU: the firmware is the device,
   # az_iot_tests_e2e_esp32_qemu the service (c/eng/esp-idf-qemu-e2e.sh). esp32 keeps its key in
   # flash; esp32c3 and esp32s3 in the Digital Signature peripheral, its key burned into an emulated
@@ -472,8 +431,8 @@ jobs:
   # The CSR tracefile is left out, with a warning, when its tests failed.
   - job: coverage_combined
     displayName: Combine coverage with the unit tests
-    dependsOn: [coverage, test_csr]
-    condition: and(eq(dependencies.coverage.result, 'Succeeded'), ne(variables['Build.Reason'], 'PullRequest'))
+    dependsOn: [test, test_csr]
+    condition: and(eq(dependencies.test.result, 'Succeeded'), ne(variables['Build.Reason'], 'PullRequest'))
     timeoutInMinutes: 30
     pool:
       vmImage: ubuntu-24.04
@@ -563,10 +522,10 @@ jobs:
       parameters:
         displayName: C e2e gate
         teardownJobs: []
-        jobs: [test, test_csr, coverage, esp32_qemu, samples, samples_csr]
+        jobs: [test, test_csr, esp32_qemu, samples, samples_csr]
   - ${{ else }}:
     - template: jobs-e2e-gate.yml
       parameters:
         displayName: C e2e gate
         teardownJobs: [teardown, teardown_csr, teardown_samples, teardown_samples_csr]
-        jobs: [setup, setup_csr, setup_samples, setup_samples_csr, test, test_csr, coverage, esp32_qemu, samples, samples_csr]
+        jobs: [setup, setup_csr, setup_samples, setup_samples_csr, test, test_csr, esp32_qemu, samples, samples_csr]
