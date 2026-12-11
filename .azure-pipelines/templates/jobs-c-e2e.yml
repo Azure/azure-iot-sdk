@@ -322,9 +322,6 @@ jobs:
     # Build ~10 min (Windows, libcurl not cached: ~20), the CSR samples ~10 min.
     timeoutInMinutes: 50
     strategy:
-      # Two at a time: with all four registering with a CSR at once, DPS left some registrations
-      # unanswered past the samples' 60 s.
-      maxParallel: 2
       matrix:
         ${{ each leg in parameters.samplesCsrLegs }}:
           ${{ leg.name }}:
