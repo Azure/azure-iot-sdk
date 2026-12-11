@@ -171,7 +171,7 @@ jobs:
           condition: always()
           inputs:
             targetPath: $(Common.TestResultsDirectory)/mqttv5
-            artifact: test-report-mqttv5-$(Agent.OS)
+            artifact: test-report-mqttv5-$(Agent.OS)-$(System.JobAttempt)
 
   - ${{ else }}:
     # One job per MQTTv5 longhaul scenario (LonghaulScenarioTests.cs), in parallel on this run's hub.
@@ -240,7 +240,7 @@ jobs:
           condition: always()
           inputs:
             targetPath: $(Common.TestResultsDirectory)
-            artifact: test-report-$(scenario)-$(Agent.OS)
+            artifact: test-report-$(scenario)-$(Agent.OS)-$(System.JobAttempt)
 
   - ${{ if not(parameters.sharedEnvironment) }}:
     - job: teardown
