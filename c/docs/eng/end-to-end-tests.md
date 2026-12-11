@@ -198,7 +198,8 @@ ctest --test-dir build/windows-msvc-debug -C Debug -R e2e --output-on-failure
 
 [`.azure-pipelines/ci-c-e2e.yml`](../../../.azure-pipelines/ci-c-e2e.yml)
 ([`templates/jobs-c-e2e.yml`](../../../.azure-pipelines/templates/jobs-c-e2e.yml)) runs on every
-pull request to `main` and `releases/public-preview`, every `main` merge queue entry (its
+pull request to `main` and `releases/public-preview` that is not a draft (a draft runs once it
+is marked ready for review), every `main` merge queue entry (its
 `gh-readonly-queue/main/*` branch, like a pull request), nightly (11:00 UTC on `main`, 14:00 UTC on
 `releases/public-preview`) and on demand. It has no push trigger: what merges is what a pull request
 or merge queue run tested. A `changes` job skips the work of a pull request or merge queue entry that
