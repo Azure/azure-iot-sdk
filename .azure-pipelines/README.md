@@ -41,7 +41,8 @@ the shared MQTTv5 environment has no symmetric-key enrollment group for them.
 ## Required configuration
 
 1. Connect the GitHub repository to Azure Pipelines, or import it into Azure Repos.
-   For GitHub, YAML `pr` triggers validate all target branches. For Azure Repos,
+   For GitHub, YAML `pr` triggers validate all target branches, but not draft PRs
+   (`drafts: false`): a draft runs once it is marked ready for review. For Azure Repos,
    configure **Build validation** branch policies instead: Azure Repos does not
    implement YAML `pr` triggers. Make the build and
    `ci-dotnet`/`ci-dotnet-e2e-csr`/`ci-c-e2e` pipelines required as appropriate;

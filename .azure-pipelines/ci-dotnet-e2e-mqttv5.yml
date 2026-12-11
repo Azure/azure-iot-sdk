@@ -13,6 +13,7 @@ trigger:
   branches:
     include: ['gh-readonly-queue/releases/*/*']
 pr:
+  drafts: false
   autoCancel: true
   branches:
     include: ['*']

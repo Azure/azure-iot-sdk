@@ -21,6 +21,7 @@ trigger:
   branches:
     include: ['gh-readonly-queue/releases/*/*']
 pr:
+  drafts: false
   branches:
     include: [releases/public-preview]
 schedules:
