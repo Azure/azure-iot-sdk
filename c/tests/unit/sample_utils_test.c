@@ -609,6 +609,16 @@ static bool pipeline_request_stop_holds(void)
   return !before && sample_is_stop_requested();
 }
 
+/** @brief Pipeline scenario: a stop request ends a run that still had time left. */
+static bool pipeline_stop_ends_run_deadline_holds(void)
+{
+  sample_run_deadline deadline;
+  sample_run_deadline_start(&deadline, 60000u);
+  bool const before = sample_run_deadline_has_time_left(&deadline, true);
+  sample_pipeline_checks_request_stop("test reason");
+  return before && !sample_run_deadline_has_time_left(&deadline, true);
+}
+
 /** @brief A pipeline scenario, run in a new process so the stop request starts false. */
 typedef struct pipeline_scenario
 {
@@ -620,6 +630,8 @@ static const pipeline_scenario s_pipeline_begin_and_end
     = { "pipeline-begin-and-end", pipeline_begin_and_end_holds };
 static const pipeline_scenario s_pipeline_request_stop
     = { "pipeline-request-stop", pipeline_request_stop_holds };
+static const pipeline_scenario s_pipeline_stop_ends_run_deadline
+    = { "pipeline-stop-ends-run-deadline", pipeline_stop_ends_run_deadline_holds };
 
 /** @brief Run @p scenario with stdout written to PIPELINE_OUTPUT_FILE. @return true if it holds. */
 static bool pipeline_scenario_run(const pipeline_scenario* scenario)
@@ -671,6 +683,13 @@ static void pipeline_request_stop_prints_reason_and_requests_stop(void** state)
   (void)state;
   assert_true(pipeline_scenario_holds_in_new_process(&s_pipeline_request_stop));
   assert_file_holds(PIPELINE_OUTPUT_FILE, "sample-pipeline: stop test reason\n");
+}
+
+static void run_deadline_ends_when_a_stop_is_requested(void** state)
+{
+  (void)state;
+  assert_true(pipeline_scenario_holds_in_new_process(&s_pipeline_stop_ends_run_deadline));
+  assert_file_holds(PIPELINE_OUTPUT_FILE, "sample-pipeline: stop test reason\nStop requested.\n");
 }
 
 static void sleep_until_tick_end_waits_out_the_rest_of_the_tick(void** state)
@@ -742,7 +761,8 @@ static void is_plain_file_name_refuses_names_that_leave_the_directory(void** sta
 int main(int argc, char** argv)
 {
   /* Windows: a pipeline scenario's new process. */
-  const pipeline_scenario* scenarios[] = { &s_pipeline_begin_and_end, &s_pipeline_request_stop };
+  const pipeline_scenario* scenarios[]
+      = { &s_pipeline_begin_and_end, &s_pipeline_request_stop, &s_pipeline_stop_ends_run_deadline };
   for (size_t i = 0; argc == 2 && i < sizeof(scenarios) / sizeof(scenarios[0]); i++)
   {
     if (strcmp(argv[1], scenarios[i]->name) == 0)
@@ -799,6 +819,7 @@ int main(int argc, char** argv)
     cmocka_unit_test(sleep_until_tick_end_waits_out_the_rest_of_the_tick),
     cmocka_unit_test(sleep_until_tick_end_returns_at_once_after_the_tick),
     cmocka_unit_test(run_deadline_runs_from_the_first_connect),
+    cmocka_unit_test_setup_teardown(run_deadline_ends_when_a_stop_is_requested, setup, teardown),
     cmocka_unit_test(run_deadline_ends_when_not_connected_in_time),
   };
   return cmocka_run_group_tests(tests, NULL, NULL);

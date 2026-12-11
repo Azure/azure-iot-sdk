@@ -390,16 +390,18 @@ Each test:
 1. gives the sample only the variables it reads (its README): the leg's X.509 device, or a
    registration ID of its own (`<leg registration ID>-<suffix>`), and a work directory. The
    service connection strings are removed from its environment;
-2. starts it, lets it run to its own end (each sample waits up to 180 s to connect, DPS
-   included; the unified samples then run 60 s, the one-shot samples their own timeouts), and stops
-   it only past the test's own limit;
+2. starts it (each sample waits up to 180 s to connect, DPS included). The one-shot samples run to
+   their own end and are stopped only past the test's own limit. The unified samples but
+   `file_upload` run 60 s once connected unless stopped: once their action succeeded, the sample
+   printed what it received or reported, and their telemetry reached the service, the test asks them
+   to stop (SIGTERM, CTRL_BREAK on Windows), and fails if they do not end within 15 s;
 3. requires `sample-pipeline: end rc=0` and exit code 0, then the check below.
 
 | Sample | Check |
 | --- | --- |
 | `unified/telemetry`, `connect_first`, `websockets`, `multithreaded_telemetry` | Telemetry of that device reaches the Event Hub endpoint, enqueued after the test started (the watcher filters on `iothub-connection-device-id`). |
 | `unified/proxy` | Same, and the proxy's log shows a `CONNECT` to port 8883 ([proxy.py](https://github.com/abhinavsingh/proxy.py), log in `AZ_IOT_SAMPLES_E2E_PROXY_LOG`). |
-| `unified/twin_get_patch` | A twin GET shows reported `sample` = `hello`, `$lastUpdated` after the start. |
+| `unified/twin_get_patch` | The sample prints a round with GET and reported patch `AZ_IOT_OK`; after it stopped, a twin GET shows reported `sample` = `hello`, `$lastUpdated` after the start. |
 | `unified/direct_method_responder`, `direct_method_slow_responder` | Once the hub session is up, `echo` (`slowEcho`) answers 200 with the payload echoed; retried while the device is not subscribed. |
 | `unified/c2d_receiver` | Once the hub session is up, one C2D message is sent; the sample prints it and `Received N message(s).`, N >= 1. |
 | `unified/file_upload` | The hub's file-upload notification for that device and `sample-data/test.txt`, within 240 s: watchers of concurrent runs compete for the hub-wide endpoint. A lost watcher is reattached; on a miss, the test lists every notification delivered to it (device, blob, enqueued time, AMQP delivery count, disposition). |
