@@ -423,7 +423,7 @@ static void an_unknown_workflow_report_is_not_treated_as_delivered(void** state)
   report.outcome = AZ_IOT_SU_OUTCOME_SUCCEEDED;
   report.failure_origin = AZ_IOT_SU_FAILURE_ORIGIN_NOT_APPLICABLE;
   report.result_code = 700;
-  report.extended_result_codes = "";
+  report.extended_result_codes = "0";
   report.result_details = "e2e";
 
   /* A retryable result (a 5xx or no answer in time) is not the service's verdict: resent, as the
