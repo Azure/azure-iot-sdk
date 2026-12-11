@@ -293,7 +293,10 @@ tokens only. Each job takes the pipeline service connection principal's tokens f
 `https://iothubs.azure.net` (`IOTHUB_SERVICE_ACCESS_TOKEN`), `https://eventhubs.azure.net`
 (`IOTHUB_EVENTHUB_ACCESS_TOKEN`) and `https://azure-devices-provisioning.net`
 (`IOT_DPS_SERVICE_ACCESS_TOKEN`) right before the tests, which run without the Azure CLI login. The
-tokens are not refreshed and live 60-90 minutes, longer than a job. The CSR suites make no hub or DPS
+tokens live 60-90 minutes. The CSR samples acquire fresh tokens before each of three serial
+batches, each limited to 45 minutes of CTest timeouts; the build verifies that every CSR sample
+belongs to exactly one batch. Results are published together, and any failed batch fails the job.
+Other jobs acquire tokens once. The CSR suites make no hub or DPS
 service calls, so `test_csr` takes no tokens. The built-in Event
 Hub-compatible endpoint accepts only shared access keys, so device messages are routed to an Event
 Hub (`telemetry`, 4 partitions, consumer groups `e2e-0`..`e2e-11`) in a namespace with local

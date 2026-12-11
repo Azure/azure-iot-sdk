@@ -328,6 +328,13 @@ jobs:
           sharedEnvironment: ${{ parameters.sharedEnvironment }}
           sharedKeyVault: ${{ parameters.sharedKeyVault }}
           csr: true
+          batches:
+            - name: enrollment
+              filter: '^az_iot_samples_e2e_authentication_(dps_csr_managed|custom_certificate_provider)'
+            - name: renewal
+              filter: '^az_iot_samples_e2e_authentication_hub_renew'
+            - name: persistence
+              filter: '^az_iot_samples_e2e_authentication_(dps_persist_assignment|dps_sas_key_issued_cert)'
 
   # The ESP32 IoT Hub sample (samples/unified/esp32) in QEMU: the firmware is the device,
   # az_iot_tests_e2e_esp32_qemu the service (c/eng/esp-idf-qemu-e2e.sh). esp32 keeps its key in
