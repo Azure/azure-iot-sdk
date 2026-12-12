@@ -319,14 +319,15 @@ az_iot_add_e2e_suite(az_iot_tests_e2e_fileupload
 # checked for): one test per sample and adapter, labelled samples_mqttv3, or samples_csr for the
 # samples that need a CA-linked enrollment (certificate management). Label samples_mqttv5 is for a
 # device of an mqttv5 hub (ci-c-e2e-mqttv5): the mqttv5 samples, and the unified samples as
-# az_iot_samples_e2e_unified_<name>_on_mqttv5_<adapter>. A sample that is in scope but not built
-# fails the configure rather than dropping its test.
+# az_iot_samples_e2e_unified_<name>_on_mqttv5_<adapter>. Label samples_su is for the software
+# updates samples (the mqttv5 environment's Device Update; ci-c-e2e-adu). A sample that is in scope
+# but not built fails the configure rather than dropping its test.
 # ---------------------------------------------------------------------------
 if(AZ_IOT_BUILD_E2E_SAMPLES)
     az_iot_add_cmocka_test(az_iot_tests_e2e_samples NO_CTEST
         tests/e2e_samples_test.c)
     target_link_libraries(az_iot_tests_e2e_samples PRIVATE
-        az_iot_e2e_service az_iot_e2e_process OpenSSL::Crypto)
+        az_iot_e2e_service az_iot_e2e_process az_iot_e2e_su_offer_script OpenSSL::Crypto)
 
     # <group>/<name>: unified/<name> is target az_iot_sample_unified_<name>, authentication/<name>
     # az_iot_sample_auth_<name>; az_mqtt adds _az_mqtt.
@@ -344,6 +345,12 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
         authentication/dps_csr_managed authentication/custom_certificate_provider
         authentication/dps_persist_assignment authentication/hub_renew
         authentication/dps_sas_key_issued_cert)
+    # Software updates (pc/<name>, target az_iot_sample_software_update_<name>): each on its own
+    # device and offer. Labelled samples_su.
+    set(_su_samples
+        software_update/simulated_onboarding software_update/simulated_regular
+        software_update/http_download software_update/library_mode software_update/multi_step
+        software_update/reboot_resume)
     # samples_mqttv5: on an mqttv5 hub, unified/c2d_receiver and unified/file_upload must say their
     # feature is not available (tests/e2e_samples_test.c). unified/proxy needs AZ_IOT_PROXY_* there
     # too. No SAS samples: mqttv5 hubs accept X.509 only.
@@ -375,7 +382,7 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
         if(NOT _adapter STREQUAL "paho")
             set(_suffix _${_adapter})
         endif()
-        foreach(_sample IN LISTS _samples _optional_samples _csr_samples)
+        foreach(_sample IN LISTS _samples _optional_samples _csr_samples _su_samples)
             string(REPLACE "/" ";" _parts "${_sample}")
             list(GET _parts 0 _group)
             list(GET _parts 1 _name)
@@ -404,15 +411,21 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
             set(_work_directory ${CMAKE_CURRENT_BINARY_DIR}/samples/${_test})
             file(MAKE_DIRECTORY ${_work_directory})
             set(_label samples_mqttv3)
+            # The test stops the sample first: its own limit is at most 480 s, plus the checks.
+            set(_timeout 900)
             if(_sample IN_LIST _csr_samples)
                 set(_label samples_csr)
+            elseif(_sample IN_LIST _su_samples)
+                # Registration and the sample's own limit (15 min each, twice for reboot_resume),
+                # staging and deleting the offer (15 min each) and the service's result (12 min).
+                set(_label samples_su)
+                set(_timeout 5400)
             endif()
             add_test(NAME ${_test}
                 COMMAND az_iot_tests_e2e_samples ${_group}_${_name} $<TARGET_FILE:${_target}>
                     ${_work_directory}
                 WORKING_DIRECTORY ${_work_directory})
-            # The test stops the sample first: its own limit is at most 480 s, plus the checks.
-            set_tests_properties(${_test} PROPERTIES LABELS ${_label} TIMEOUT 900)
+            set_tests_properties(${_test} PROPERTIES LABELS ${_label} TIMEOUT ${_timeout})
         endforeach()
         foreach(_sample IN LISTS _mqttv5_samples)
             string(REPLACE "/" ";" _parts "${_sample}")
@@ -439,8 +452,10 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
     unset(_samples)
     unset(_optional_samples)
     unset(_csr_samples)
+    unset(_su_samples)
     unset(_mqttv5_samples)
     unset(_label)
+    unset(_timeout)
 endif()
 
 # ---------------------------------------------------------------------------

@@ -16,9 +16,15 @@ calls Azure as the service connection's principal.
                 E2E_RESULTS_DIRECTORY. The offer suite stages, checks and deletes its regular-route
                 offer itself (c/tests/e2e/scripts/su-e2e-offer.ps1), with SU_OFFERS_STATE.
   CheckResults  checks what the service recorded for each offer suite's device (onboarding route).
+  IssueSampleDevices  issues a device per software updates sample into E2E_SU_DEVICES and sets the
+                pipeline variables RunSamples reads.
+  RunSamples    runs the software updates samples of the E2E_SAMPLES_ADAPTER build (CTest label
+                samples_su), each test staging, checking and deleting its own offer, with JUnit
+                results in E2E_RESULTS_DIRECTORY.
 #>
 param(
-    [Parameter(Mandatory)][ValidateSet('StageOffers', 'IssueDevices', 'RunTests', 'CheckResults')][string]$Step
+    [Parameter(Mandatory)][ValidateSet('StageOffers', 'IssueDevices', 'RunTests', 'CheckResults', 'IssueSampleDevices', 'RunSamples')]
+    [string]$Step
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,6 +60,35 @@ function Set-SuE2EServiceConfiguration {
 
 function Get-DeviceVariable([string]$Device) { 'SU_REG_ID_' + $Device.Replace('-', '_').ToUpperInvariant() }
 
+# Registration ID suffixes of the software updates samples' devices: registration_suffix of each
+# software_update_* entry of c/tests/e2e/tests/e2e_samples_test.c.
+$sampleDevices = 'su-onb', 'su-reg', 'su-http', 'su-lib', 'su-multi', 'su-reboot'
+
+# Reads the mqttv5 environment's DPS and enrollment group CA (the devices' issuer).
+function Set-SharedDpsConfiguration {
+    $env:E2E_MQTTV5_SHARED_GROUP_CA = Get-SharedValue GROUP-CA -Secret
+    $env:E2E_MQTTV5_SHARED_ID_SCOPE = Get-SharedValue ID-SCOPE
+    $env:E2E_MQTTV5_SHARED_DPS_HOST = Get-SharedValue DPS-HOST
+}
+
+# Issues the device -RegistrationId from the shared enrollment group's CA into -CertPath and -KeyPath.
+function New-SharedDevice([string]$RegistrationId, [string]$CertPath, [string]$KeyPath) {
+    $config = Join-Path (Split-Path $CertPath) "$RegistrationId.ps1"
+    & (Join-Path $PSScriptRoot '../../c/eng/e2e-shared-device.ps1') -Prefix E2E_MQTTV5_SHARED `
+        -DeviceOnly -RegistrationId $RegistrationId -OutFile $config
+    . $config
+    [IO.File]::WriteAllBytes($CertPath, [Convert]::FromBase64String($env:IOT_DPS_INDIVIDUAL_X509_CERTIFICATE_0))
+    [IO.File]::WriteAllBytes($KeyPath, [Convert]::FromBase64String($env:IOT_DPS_INDIVIDUAL_X509_KEY_0))
+    Remove-Item $config
+    if (-not $IsWindows) { chmod 600 $KeyPath }
+}
+
+# Creates the devices directory -Path, private to this user.
+function New-DevicesDirectory([string]$Path) {
+    New-Item -ItemType Directory -Force -Path $Path | Out-Null
+    if (-not $IsWindows) { chmod 700 $Path }
+}
+
 switch ($Step) {
     'StageOffers' {
         Set-SuE2EServiceConfiguration
@@ -62,25 +97,14 @@ switch ($Step) {
     }
     'IssueDevices' {
         # GROUP_CA signs devices that the shared enrollment group admits.
-        $env:E2E_MQTTV5_SHARED_GROUP_CA = Get-SharedValue GROUP-CA -Secret
-        $env:E2E_MQTTV5_SHARED_ID_SCOPE = Get-SharedValue ID-SCOPE
-        $env:E2E_MQTTV5_SHARED_DPS_HOST = Get-SharedValue DPS-HOST
+        Set-SharedDpsConfiguration
         $directory = $env:E2E_SU_DEVICES
-        New-Item -ItemType Directory -Force -Path $directory | Out-Null
-        if (-not $IsWindows) { chmod 700 $directory }
+        New-DevicesDirectory $directory
         # A new device per suite execution: an offer reaches a device once, and the offer suite
         # starts from a device with no registration.
         foreach ($device in $devices.Keys) {
             $registrationId = "ci-ado-su-$device-$($env:E2E_RUN_ID)-$($env:E2E_OS_TAG)"
-            $config = Join-Path $directory "$device.ps1"
-            & (Join-Path $PSScriptRoot '../../c/eng/e2e-shared-device.ps1') -Prefix E2E_MQTTV5_SHARED `
-                -DeviceOnly -RegistrationId $registrationId -OutFile $config
-            . $config
-            $key = Join-Path $directory "$device-key.pem"
-            [IO.File]::WriteAllBytes((Join-Path $directory "$device-cert.pem"), [Convert]::FromBase64String($env:IOT_DPS_INDIVIDUAL_X509_CERTIFICATE_0))
-            [IO.File]::WriteAllBytes($key, [Convert]::FromBase64String($env:IOT_DPS_INDIVIDUAL_X509_KEY_0))
-            Remove-Item $config
-            if (-not $IsWindows) { chmod 600 $key }
+            New-SharedDevice $registrationId (Join-Path $directory "$device-cert.pem") (Join-Path $directory "$device-key.pem")
             Write-Host "##vso[task.setvariable variable=$(Get-DeviceVariable $device)]$registrationId"
         }
         $trustedCa = & (Join-Path $PSScriptRoot '../../c/eng/e2e-trusted-ca.ps1') -Path (Join-Path $directory 'trusted-ca.pem')
@@ -125,5 +149,35 @@ switch ($Step) {
             catch { Write-Host "##vso[task.logissue type=error]$registrationId`: $_"; $failed += $registrationId }
         }
         if ($failed) { throw "Unexpected job results for $($failed -join ', ')." }
+    }
+    'IssueSampleDevices' {
+        Set-SharedDpsConfiguration
+        $directory = $env:E2E_SU_DEVICES
+        New-DevicesDirectory $directory
+        # The leg's registration ID; each sample's device is <it>-<suffix>, a new one per run and leg.
+        $leg = "ci-ado-sus-$($env:E2E_RUN_ID)-$($env:E2E_OS_TAG)"
+        foreach ($suffix in $sampleDevices) {
+            $registrationId = "$leg-$suffix"
+            New-SharedDevice $registrationId (Join-Path $directory "$registrationId-cert.pem") (Join-Path $directory "$registrationId-key.pem")
+        }
+        $trustedCa = & (Join-Path $PSScriptRoot '../../c/eng/e2e-trusted-ca.ps1') -Path (Join-Path $directory 'trusted-ca.pem')
+        Write-Host "##vso[task.setvariable variable=AZ_IOT_DPS_REGISTRATION_ID]$leg"
+        Write-Host "##vso[task.setvariable variable=AZ_IOT_SAMPLES_E2E_DEVICE_DIRECTORY]$directory"
+        Write-Host "##vso[task.setvariable variable=AZ_IOT_TRUSTED_CA]$trustedCa"
+        Write-Host "##vso[task.setvariable variable=AZ_IOT_DPS_ID_SCOPE]$($env:E2E_MQTTV5_SHARED_ID_SCOPE)"
+        Write-Host "##vso[task.setvariable variable=AZ_IOT_DPS_GLOBAL_ENDPOINT]$($env:E2E_MQTTV5_SHARED_DPS_HOST)"
+    }
+    'RunSamples' {
+        if (-not $env:AZ_IOT_DPS_REGISTRATION_ID) { throw 'No sample devices; run IssueSampleDevices first.' }
+        # For su-e2e-offer.ps1, which each sample's test runs.
+        Set-SuE2EServiceConfiguration
+        $env:AZ_IOT_E2E_SU_OFFERS_STATE = $env:SU_OFFERS_STATE
+        Export-SuE2EOfferVariables -RunId $runId
+        New-Item -ItemType Directory -Force -Path $env:E2E_RESULTS_DIRECTORY | Out-Null
+        # At most 3 at a time: each holds an ADR job run while it runs, and a namespace allows 50.
+        ctest --test-dir "c/build/$($env:E2E_PRESET)" -C Debug -L samples_su -R "_$($env:E2E_SAMPLES_ADAPTER)$" `
+            -j 3 --output-on-failure --no-tests=error `
+            --output-junit (Join-Path $env:E2E_RESULTS_DIRECTORY "samples-su-$($env:E2E_OS_TAG).xml")
+        if ($LASTEXITCODE -ne 0) { throw "Software updates samples failed ($LASTEXITCODE)." }
     }
 }
