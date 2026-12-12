@@ -6,7 +6,9 @@
 # keeps that link in place). Per MQTT adapter, each suite on its own new device:
 #   az_iot_tests_e2e_su        the DPS channel, with no update offered
 #   az_iot_tests_e2e_su_offer  offered updates through the whole client, delta ones on Linux also
-#                              with the real delta processor (c/eng/install-su-delta-processor.sh)
+#                              with the real delta processor (c/eng/install-su-delta-processor.sh);
+#                              its regular-route offer is staged once its device has registered, by
+#                              the suite itself (c/tests/e2e/scripts/su-e2e-offer.ps1)
 # then checks what the service recorded for each device and offer. The offers job stages the
 # standing offers (staged once per version of the code that defines them and reused by every run;
 # c/tests/e2e/scripts/SuE2E.psm1); the e2e_su job runs on Linux and on Windows (MSVC; Paho over
@@ -15,7 +17,8 @@
 #
 # The service connection's principal reads the E2E-MQTTV5-SHARED-* secrets of sharedKeyVault and
 # needs Device Update Administrator on the Device Update account, Storage Blob Data Contributor on
-# the update storage account, and Contributor on the environment's resource group (ADR jobs).
+# the update storage account, and Contributor on the environment's resource group (ADR groups and
+# jobs).
 # Merge queue entries (GitHub's gh-readonly-queue/* branches) run like pull requests.
 trigger:
   branches:
@@ -61,8 +64,8 @@ jobs:
             - templates/steps-c-toolchain.yml
             - scripts/run-c-e2e-adu.ps1
 
-  # Seconds when the offers are staged. Otherwise typically about 11 min; at most 11 x (10 min
-  # import + 5 min job) + 10 min to Active + 5 min grace, + 15 min to delete older offer sets.
+  # Seconds when the offers are staged. Otherwise typically about 90 min: the imports and jobs, then
+  # ADR refuses a new job's run for 60 to 80 min, waited out once for all jobs (at most 120 min).
   - job: offers
     displayName: Software updates offers
     dependsOn: changes
@@ -84,6 +87,8 @@ jobs:
           scriptPath: .azure-pipelines/scripts/run-c-e2e-adu.ps1
           arguments: -Step StageOffers
           visibleAzLogin: false
+          # Staging can outlast the sign-in's federated assertion.
+          keepAzSessionActive: true
         env:
           E2E_SHARED_KEY_VAULT: $(sharedKeyVault)
           SU_OFFERS_STATE: $(offersState)
@@ -98,7 +103,7 @@ jobs:
     displayName: Software updates e2e
     dependsOn: offers
     # Above the sum of the step budgets, so every step's own timeout fires first.
-    timeoutInMinutes: 300
+    timeoutInMinutes: 330
     strategy:
       matrix:
         # Linux builds instrumented for coverage.
@@ -165,10 +170,22 @@ jobs:
           E2E_SU_DEVICES: $(devicesDirectory)
           E2E_RUN_ID: $(Build.BuildId)-$(System.JobAttempt)
           E2E_OS_TAG: $(osTag)
-      - pwsh: .azure-pipelines/scripts/run-c-e2e-adu.ps1 -Step RunTests
+      # An Azure CLI task: the offer suite stages its regular-route offer itself.
+      - task: AzureCLI@2
         displayName: Run software updates e2e
-        timeoutInMinutes: 190
+        timeoutInMinutes: 260
+        inputs:
+          azureSubscription: ${{ parameters.azureServiceConnection }}
+          scriptType: pscore
+          scriptLocation: scriptPath
+          scriptPath: .azure-pipelines/scripts/run-c-e2e-adu.ps1
+          arguments: -Step RunTests
+          visibleAzLogin: false
+          # The regular-route steps run late in the suites, after the sign-in's federated assertion expired.
+          keepAzSessionActive: true
         env:
+          E2E_SHARED_KEY_VAULT: $(sharedKeyVault)
+          SU_OFFERS_STATE: $(offersState)
           E2E_SU_DEVICES: $(devicesDirectory)
           E2E_RESULTS_DIRECTORY: $(Common.TestResultsDirectory)
           E2E_PRESET: $(preset)
