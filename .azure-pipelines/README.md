@@ -86,7 +86,8 @@ the shared MQTTv5 environment has no symmetric-key enrollment group for them.
    included in each such pipeline's variables), whose images have the aliases
    `ubuntu-24.04`, `ubuntu-latest`, `windows-2025` and `windows-latest`. Authorize
    `ci-c-e2e`, `ci-c-e2e-mqttv5`, `ci-c-e2e-adu`, `ci-dotnet`, `ci-dotnet-build`, `ci-dotnet-e2e-csr`,
-   `ci-dotnet-e2e-mqttv5` and `longhaul-dotnet` to use that agent pool.
+   `ci-dotnet-e2e-mqttv5` and `longhaul-dotnet` to use that agent pool beforehand: the pool is named by a variable, so an unauthorized
+   pipeline fails instead of asking for permission.
    Longhaul requests three parallel 360-minute jobs (one per scenario), so the agent entitlement must permit that
    duration; Azure DevOps' free private-project hosted jobs are limited to
    60 minutes. Shorten `durationMinutes` to leave time for build/reporting if
