@@ -676,15 +676,20 @@ first. Once it has, the suite runs
 `e2e_su_offer_script.h` (`pwsh` on `PATH`, the Azure CLI logged in): `-Action StageRegular`
 (`New-SuE2ERegularOffer`) creates a `RegistryDevice` group whose filter selects that device by name or
 external device ID (deleted and created again until the device is a member), a `SoftwareUpdate` job
-on it and one run, and waits until the run is `Active`; `-Action Check` (`Test-SuE2EOffer`) waits
+on it and one run, and waits until the run is `Active`. ADR fails a run whose update no member of
+the group is recorded as compatible with (`UpdateNotCompatibleWithGroup`), and it records a device's
+compatibility from that device's update checks: so the device first asks once on the regular route
+(answered with no update), and a run failed that way is replaced every 20 s for up to 10 minutes
+while ADR catches up. `-Action Check` (`Test-SuE2EOffer`) waits
 for the device's result on that job, matched by its ADR resource ID; `-Action RemoveRegular`
 (`Remove-SuE2ERegularOffer`), after the scenario whatever its outcome, deletes the job, then the
 group. A group or job per device means a regular-route offer reaches no other device or run. Checks
 may be refused or answered empty for a few minutes after the run turns `Active`, so the device asks
 every 15 s until offered. A job offers nothing until it has a run, so
-each gets one run that starts at once. ADR refuses a run of a job created or modified within about
-the last hour (`JobRunCreationTemporarilyBlocked`, measured 60 to 80 minutes, with the time to retry
-at), so `New-SuE2EOffers` creates every missing job first, then the runs, waiting until that time
+each gets one run that starts at once. ADR refuses a run of a job just created or modified
+(`JobRunCreationTemporarilyBlocked`, with the time to retry at): measured 60 to 80 minutes for a job
+created right after its update was imported, 15 to 30 seconds for a regular-route job on an update
+imported earlier. So `New-SuE2EOffers` creates every missing job first, then the runs, waiting until that time
 (`New-SuE2EJobRunWhenUnblocked`, at most 120 minutes in all): staging a new set takes about 90
 minutes, once. Staging waits until every run is `Active`, then 5 more
 minutes (devices got `401000` for about 3 minutes after a run turned `Active`). An onboarding offer

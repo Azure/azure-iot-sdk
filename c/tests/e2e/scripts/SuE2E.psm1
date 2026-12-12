@@ -564,6 +564,8 @@ function New-SuE2EJobRun {
     return $run
 }
 
+# Longest wait for ADR to record a device's compatibility after its update check (New-SuE2ERegularOffer).
+$script:CompatibilityRecordMinutes = 10
 # Longest wait for a job's run to be accepted (New-SuE2EJobRunWhenUnblocked).
 $script:RunCreationBlockMaxMinutes = 120
 
@@ -573,8 +575,9 @@ $script:RunCreationBlockMaxMinutes = 120
     names ("retry run creation at or after ..."); otherwise $null.
 
 .DESCRIPTION
-    ADR refuses a run of a job modified, or created, within about the last
-    hour (measured: 60 to 80 minutes).
+    ADR refuses a run of a job just created or modified (measured: 60 to 80
+    minutes for a job created right after its update was imported, 15 to 30
+    seconds for one on an update imported earlier).
 #>
 function Get-SuE2EJobRunBlockedUntil([System.Management.Automation.ErrorRecord]$ErrorRecord) {
     $details = if ($ErrorRecord.ErrorDetails) { $ErrorRecord.ErrorDetails.Message } else { $null }
@@ -862,6 +865,8 @@ function Get-SuE2ERegularOfferName([string]$RegistrationId) {
     remote call, for Test-SuE2EOffer and Remove-SuE2ERegularOffer.
 
 .DESCRIPTION
+    The device must have checked for updates on the regular route first: ADR
+    starts a run only when a member is recorded as compatible with the update.
     Devices may be refused for a few minutes after a run turns Active, so the
     device asks again until it is offered the update.
 #>
@@ -891,11 +896,27 @@ function New-SuE2ERegularOffer {
     }
     catch {
         if (-not (Get-SuE2EJobRunBlockedUntil $_)) { throw }
-        # A new job's run is refused for about an hour.
+        # A new job's run is refused for a short while (measured: 15 to 30 s).
         $offer.Run = New-SuE2EJobRunWhenUnblocked -Config $config -JobName $name
     }
     & $save
-    Wait-SuE2EJobRuns -Config $config -Runs @(@{ Job = $name; Run = $offer.Run }) -GraceSeconds 0
+    # ADR fails a run whose update no member is recorded as compatible with: it records a device's
+    # compatibility from the device's update checks, a moment after one. So a run failed for that
+    # (UpdateNotCompatibleWithGroup) is replaced, until $script:CompatibilityRecordMinutes.
+    $deadline = (Get-Date).AddMinutes($script:CompatibilityRecordMinutes)
+    while ($true) {
+        try {
+            Wait-SuE2EJobRuns -Config $config -Runs @(@{ Job = $name; Run = $offer.Run }) -GraceSeconds 0
+            break
+        }
+        catch {
+            if ("$_" -notmatch 'UpdateNotCompatibleWithGroup' -or (Get-Date) -gt $deadline) { throw }
+            Write-Host "$Scenario`: no member of $name recorded as compatible yet; new run in 20 s"
+            Start-Sleep -Seconds 20
+            $offer.Run = New-SuE2EJobRunWhenUnblocked -Config $config -JobName $name
+            & $save
+        }
+    }
     Write-Host "$Scenario`: $update offered to $RegistrationId (job $name, run $($offer.Run))"
 }
 
