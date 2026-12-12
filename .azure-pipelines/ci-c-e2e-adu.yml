@@ -47,26 +47,24 @@ parameters:
     default: kv-aziotclb
 
 variables:
-  sharedKeyVault: ${{ parameters.sharedKeyVault }}
-  offersState: $(Pipeline.Workspace)/su-offers/su-offers.json
+  - template: templates/variables-agent-pool.yml
+  - name: sharedKeyVault
+    value: ${{ parameters.sharedKeyVault }}
+  - name: offersState
+    value: $(Pipeline.Workspace)/su-offers/su-offers.json
 
 jobs:
-  - job: changes
-    displayName: Detect changes
-    pool:
-      vmImage: ubuntu-latest
-    steps:
-      - template: templates/steps-detect-changes.yml
-        parameters:
-          includeCommon: false
-          workflow: ci-c-e2e-adu
-          sourceRoot: c
-          pipelineFiles:
-            - ci-c-e2e-adu.yml
-            - templates/jobs-e2e-gate.yml
-            - templates/steps-c-libcurl-windows.yml
-            - templates/steps-c-toolchain.yml
-            - scripts/run-c-e2e-adu.ps1
+  - template: templates/jobs-detect-changes.yml
+    parameters:
+      includeCommon: false
+      workflow: ci-c-e2e-adu
+      sourceRoot: c
+      pipelineFiles:
+        - ci-c-e2e-adu.yml
+        - templates/jobs-e2e-gate.yml
+        - templates/steps-c-libcurl-windows.yml
+        - templates/steps-c-toolchain.yml
+        - scripts/run-c-e2e-adu.ps1
 
   # Seconds when the offers are staged. Otherwise typically about 90 min: the imports and jobs, then
   # ADR refuses a new job's run for 60 to 80 min, waited out once for all jobs (at most 120 min).
@@ -76,7 +74,8 @@ jobs:
     condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
     timeoutInMinutes: 200
     pool:
-      vmImage: ubuntu-24.04
+      name: $(agentPool)
+      demands: ImageOverride -equals ubuntu-24.04
     steps:
       - checkout: self
         fetchDepth: '1'
@@ -122,7 +121,8 @@ jobs:
           preset: windows-msvc-debug
           osTag: w
     pool:
-      vmImage: $(vmImage)
+      name: $(agentPool)
+      demands: ImageOverride -equals $(vmImage)
     variables:
       devicesDirectory: $(Agent.TempDirectory)/su-devices
     steps:

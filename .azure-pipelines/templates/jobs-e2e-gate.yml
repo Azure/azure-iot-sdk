@@ -1,9 +1,10 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-# The job a required e2e pipeline reports: succeeds when change detection succeeded and every job
-# in `jobs` succeeded, or, for a PR with no relevant change, was skipped. Runs after the teardown
-# jobs, if any.
+# The job a required pipeline reports: succeeds when change detection succeeded and every job in
+# `jobs` succeeded, or, for a PR with no relevant change, was skipped. Runs after the teardown jobs,
+# if any, on the agent pool (variables-agent-pool.yml); not for a canceled run, which reports
+# canceled anyway.
 
 parameters:
   - name: displayName
@@ -15,10 +16,6 @@ parameters:
   - name: teardownJobs
     type: object
     default: [teardown]
-  - name: pool
-    type: object
-    default:
-      vmImage: ubuntu-latest
 
 jobs:
   - job: gate
@@ -29,8 +26,10 @@ jobs:
           - ${{ job }}
       - ${{ each job in parameters.jobs }}:
           - ${{ job }}
-    condition: always()
-    pool: ${{ parameters.pool }}
+    condition: not(canceled())
+    pool:
+      name: $(agentPool)
+      demands: ImageOverride -equals ubuntu-latest
     variables:
       changesResult: $[ dependencies.changes.result ]
       relevant: $[ dependencies.changes.outputs['filter.relevant'] ]
