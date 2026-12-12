@@ -75,7 +75,8 @@ each entry point below. All pipelines also support **Run pipeline**.
    Managed DevOps Pool `azure-iot-sdk-c-e2e` instead (`templates/variables-agent-pool.yml`,
    included in each such pipeline's variables), whose images have the aliases
    `ubuntu-24.04`, `ubuntu-latest`, `windows-2025` and `windows-latest`. Authorize
-   `ci-c-e2e`, `ci-dotnet`, `ci-dotnet-build` and `ci-dotnet-e2e-csr` to use that agent pool.
+   `ci-c-e2e`, `ci-dotnet`, `ci-dotnet-build` and `ci-dotnet-e2e-csr` to use that agent pool beforehand: the pool is named by a variable, so an unauthorized
+   pipeline fails instead of asking for permission.
    Longhaul requests a 360-minute job, so the agent entitlement must permit that
    duration; Azure DevOps' free private-project hosted jobs are limited to
    60 minutes. Shorten `durationMinutes` to leave time for build/reporting if
