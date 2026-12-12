@@ -10,6 +10,9 @@ pr:
   branches:
     include: ['*']
 
+variables:
+  - template: templates/variables-agent-pool.yml
+
 jobs:
   - template: templates/jobs-check.yml
     parameters:
