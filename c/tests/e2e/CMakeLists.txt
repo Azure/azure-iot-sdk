@@ -411,10 +411,14 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
             set(_work_directory ${CMAKE_CURRENT_BINARY_DIR}/samples/${_test})
             file(MAKE_DIRECTORY ${_work_directory})
             set(_label samples_mqttv3)
-            # The test stops the sample first: its own limit is at most 480 s, plus the checks.
+            # The test stops the sample first: its own limit is at most 540 s, plus the checks.
             set(_timeout 900)
             if(_sample IN_LIST _csr_samples)
                 set(_label samples_csr)
+                if(_sample STREQUAL "authentication/hub_renew")
+                    # The sample allows both connection phases and up to four renewal attempts.
+                    set(_timeout 2400)
+                endif()
             elseif(_sample IN_LIST _su_samples)
                 # Registration and the sample's own limit (15 min each, twice for reboot_resume),
                 # staging and deleting the offer (15 min each) and the service's result (12 min).
@@ -446,7 +450,12 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
                 COMMAND az_iot_tests_e2e_samples ${_group}_${_name} $<TARGET_FILE:${_target}>
                     ${_work_directory} mqttv5
                 WORKING_DIRECTORY ${_work_directory})
-            set_tests_properties(${_test} PROPERTIES LABELS samples_mqttv5 TIMEOUT 900)
+            set(_timeout 900)
+            if(_sample STREQUAL "mqttv5/twin_get_patch")
+                # A missing twin needs a preparation run, then a PATCH, a second run and GETs.
+                set(_timeout 1800)
+            endif()
+            set_tests_properties(${_test} PROPERTIES LABELS samples_mqttv5 TIMEOUT ${_timeout})
         endforeach()
     endforeach()
     unset(_samples)
