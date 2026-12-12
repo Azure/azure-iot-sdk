@@ -34,39 +34,20 @@ parameters:
     default: 64
 
 jobs:
-  - job: changes
-    displayName: Detect MQTTv5 test changes
-    pool:
-      vmImage: ubuntu-24.04
-    steps:
-      - checkout: self
-        fetchDepth: '0'
-        persistCredentials: false
-      - pwsh: |
-          $ErrorActionPreference = 'Stop'
-          $relevant = $true
-          # A PR validation build checks out a merge commit, and a merge queue entry (a CI run of its
-          # gh-readonly-queue/* branch) is one squash commit on its predecessor.
-          if ($env:BUILD_REASON -eq 'PullRequest' -or
-              $env:BUILD_SOURCEBRANCH -like 'refs/heads/gh-readonly-queue/*') {
-            $files = @(git diff --name-only HEAD^1 HEAD)
-            if ($LASTEXITCODE -ne 0) { throw 'Could not determine the changes.' }
-            $relevant = @($files | Where-Object {
-              ($_ -match '^(dotnet|common)/' -and $_ -notmatch '\.md$') -or
-              $_ -in @('c/eng/e2e-mqttv5-adr-namespace.ps1',
-                '.azure-pipelines/ci-dotnet-e2e-mqttv5.yml',
-                '.azure-pipelines/templates/jobs-e2e-mqttv5.yml',
-                '.azure-pipelines/templates/jobs-e2e-gate.yml',
-                '.azure-pipelines/scripts/ensure-mqttv5-certificate-signing.ps1',
-                '.azure-pipelines/scripts/import-test-config.ps1',
-                '.azure-pipelines/scripts/protect-test-config.ps1',
-                '.azure-pipelines/scripts/provision-mqttv5.ps1',
-                '.azure-pipelines/scripts/run-mqttv5-e2e.ps1')
-            }).Count -gt 0
-          }
-          Write-Host "##vso[task.setvariable variable=relevant;isOutput=true]$($relevant.ToString().ToLowerInvariant())"
-        name: filter
-        displayName: Detect relevant changes
+  - template: jobs-detect-changes.yml
+    parameters:
+      includeCommon: true
+      workflow: ci-dotnet-e2e-mqttv5
+      pipelineFiles:
+        - ci-dotnet-e2e-mqttv5.yml
+        - templates/jobs-e2e-mqttv5.yml
+        - templates/jobs-e2e-gate.yml
+        - scripts/ensure-mqttv5-certificate-signing.ps1
+        - scripts/import-test-config.ps1
+        - scripts/protect-test-config.ps1
+        - scripts/provision-mqttv5.ps1
+        - scripts/run-mqttv5-e2e.ps1
+        - ../c/eng/e2e-mqttv5-adr-namespace.ps1
 
   - ${{ if not(parameters.sharedEnvironment) }}:
     - job: setup

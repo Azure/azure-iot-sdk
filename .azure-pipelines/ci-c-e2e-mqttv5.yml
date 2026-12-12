@@ -42,27 +42,24 @@ parameters:
     default: kv-aziotclb
 
 variables:
-  sharedKeyVault: ${{ parameters.sharedKeyVault }}
+  - template: templates/variables-agent-pool.yml
+  - name: sharedKeyVault
+    value: ${{ parameters.sharedKeyVault }}
 
 jobs:
-  - job: changes
-    displayName: Detect changes
-    pool:
-      vmImage: ubuntu-latest
-    steps:
-      - template: templates/steps-detect-changes.yml
-        parameters:
-          includeCommon: false
-          workflow: ci-c-e2e-mqttv5
-          sourceRoot: c
-          pipelineFiles:
-            - ci-c-e2e-mqttv5.yml
-            - templates/jobs-e2e-gate.yml
-            - templates/steps-c-e2e-access.yml
-            - templates/steps-c-libcurl-windows.yml
-            - templates/steps-c-toolchain.yml
-            - scripts/get-c-e2e-access.ps1
-            - scripts/run-c-e2e-mqttv5.ps1
+  - template: templates/jobs-detect-changes.yml
+    parameters:
+      includeCommon: false
+      workflow: ci-c-e2e-mqttv5
+      sourceRoot: c
+      pipelineFiles:
+        - ci-c-e2e-mqttv5.yml
+        - templates/jobs-e2e-gate.yml
+        - templates/steps-c-e2e-access.yml
+        - templates/steps-c-libcurl-windows.yml
+        - templates/steps-c-toolchain.yml
+        - scripts/get-c-e2e-access.ps1
+        - scripts/run-c-e2e-mqttv5.ps1
 
   # Four legs per OS, each running its suite runs ("<suite>:<adapter>", adapter "both": the suite's
   # Paho and az_mqtt tests) one after the other, each on its own device: about 11-14 min of tests
@@ -83,7 +80,8 @@ jobs:
         windows_twin_paho: { vmImage: windows-latest, openssl: 4.1.0, suites: 'twin:paho custom_topic:paho' }
         windows_twin_az_mqtt: { vmImage: windows-latest, openssl: 4.1.0, suites: 'twin:az_mqtt custom_topic:az_mqtt connection:both' }
     pool:
-      vmImage: $(vmImage)
+      name: ${{ variables.agentPool }}
+      demands: ImageOverride -equals $(vmImage)
     variables:
       deviceDirectory: $(Agent.TempDirectory)/mqttv5-device
     steps:
@@ -150,7 +148,8 @@ jobs:
         windows_paho: { vmImage: windows-latest, openssl: 4.1.0, suites: 'samples:paho' }
         windows_az_mqtt: { vmImage: windows-latest, openssl: 4.1.0, suites: 'samples:az_mqtt' }
     pool:
-      vmImage: $(vmImage)
+      name: ${{ variables.agentPool }}
+      demands: ImageOverride -equals $(vmImage)
     variables:
       deviceDirectory: $(Agent.TempDirectory)/mqttv5-device
     steps:

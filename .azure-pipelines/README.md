@@ -81,7 +81,7 @@ the shared MQTTv5 environment has no symmetric-key enrollment group for them.
    `azureLocation` (default `centraluseuap`) sets the region of the environments
    the pipelines provision; the shared environment's region is fixed.
 3. Ensure the organization has Microsoft-hosted parallel-job capacity.
-   `ci-c-e2e`, and every pipeline's change detection and gate jobs, run on the
+   `ci-c-e2e`, `ci-c-e2e-mqttv5` and `ci-c-e2e-adu`, and every pipeline's change detection and gate jobs, run on the
    Managed DevOps Pool `azure-iot-sdk-c-e2e` instead (`templates/variables-agent-pool.yml`,
    included in each such pipeline's variables), whose images have the aliases
    `ubuntu-24.04`, `ubuntu-latest`, `windows-2025` and `windows-latest`. Authorize
