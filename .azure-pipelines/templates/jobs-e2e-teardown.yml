@@ -25,6 +25,10 @@ parameters:
   - name: displayName
     type: string
     default: Delete test resources
+  - name: pool
+    type: object
+    default:
+      vmImage: ubuntu-24.04
 
 jobs:
   - job: ${{ parameters.name }}
@@ -33,8 +37,7 @@ jobs:
     condition: and(always(), ne(dependencies.${{ parameters.setupJob }}.result, 'Skipped'))
     timeoutInMinutes: 15
     cancelTimeoutInMinutes: 15
-    pool:
-      vmImage: ubuntu-24.04
+    pool: ${{ parameters.pool }}
     variables:
       - template: variables-e2e-resource-group.yml
         parameters:
