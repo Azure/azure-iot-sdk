@@ -71,10 +71,12 @@ each entry point below. All pipelines also support **Run pipeline**.
    `azureLocation` (default `centraluseuap`) sets the region of the environments
    the pipelines provision; the shared environment's region is fixed.
 3. Ensure the organization has Microsoft-hosted parallel-job capacity.
-   `ci-c-e2e` runs on the Managed DevOps Pool `azure-iot-sdk-c-e2e` instead
-   (`agentPool` in `templates/jobs-c-e2e.yml`), whose images have the aliases
+   `ci-c-e2e`, and every pipeline's change detection and gate jobs, run on the
+   Managed DevOps Pool `azure-iot-sdk-c-e2e` instead (`templates/variables-agent-pool.yml`,
+   included in each such pipeline's variables), whose images have the aliases
    `ubuntu-24.04`, `ubuntu-latest`, `windows-2025` and `windows-latest`. Authorize
-   the pipeline to use that agent pool.
+   `ci-c-e2e`, `ci-dotnet`, `ci-dotnet-build` and `ci-dotnet-e2e-csr` to use that agent pool beforehand: the pool is named by a variable, so an unauthorized
+   pipeline fails instead of asking for permission.
    Longhaul requests a 360-minute job, so the agent entitlement must permit that
    duration; Azure DevOps' free private-project hosted jobs are limited to
    60 minutes. Shorten `durationMinutes` to leave time for build/reporting if
@@ -94,8 +96,8 @@ cache and, on a miss, builds it with `c/eng/install-openssl.sh`. Relevant-change
 checks, provisioning and tests only on unrelated PRs; main, manual and scheduled runs execute them.
 A PR is relevant to a pipeline when it changes its source directory (`c/` or
 `dotnet/`, except Markdown), `common/` where used, its GitHub workflow, or one of
-its `.azure-pipelines/` files: those in its `pipelineFiles` list and
-`templates/steps-detect-changes.yml`. When a pipeline starts using another
+its `.azure-pipelines/` files: those in its `pipelineFiles` list,
+`templates/jobs-detect-changes.yml` and `templates/variables-agent-pool.yml`. When a pipeline starts using another
 template or script, add it to that list; detection fails if a listed file is missing.
 Test results appear in Azure Pipelines' Tests tab, coverage in Code Coverage,
 and raw results in pipeline artifacts. Longhaul Markdown is also attached to
