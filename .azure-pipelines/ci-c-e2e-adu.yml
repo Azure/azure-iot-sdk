@@ -67,7 +67,7 @@ jobs:
     condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
     timeoutInMinutes: 200
     pool:
-      name: ${{ variables.agentPool }}
+      name: $(agentPool)
       demands: ImageOverride -equals ubuntu-24.04
     steps:
       - checkout: self
@@ -112,7 +112,7 @@ jobs:
           preset: windows-msvc-debug
           osTag: w
     pool:
-      name: ${{ variables.agentPool }}
+      name: $(agentPool)
       demands: ImageOverride -equals $(vmImage)
     variables:
       devicesDirectory: $(Agent.TempDirectory)/su-devices

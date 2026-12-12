@@ -28,7 +28,7 @@ jobs:
           - ${{ job }}
     condition: not(canceled())
     pool:
-      name: ${{ variables.agentPool }}
+      name: $(agentPool)
       demands: ImageOverride -equals ubuntu-latest
     variables:
       changesResult: $[ dependencies.changes.result ]

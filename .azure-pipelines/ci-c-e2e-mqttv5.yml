@@ -80,7 +80,7 @@ jobs:
         windows_twin_paho: { vmImage: windows-latest, openssl: 4.1.0, suites: 'twin:paho custom_topic:paho' }
         windows_twin_az_mqtt: { vmImage: windows-latest, openssl: 4.1.0, suites: 'twin:az_mqtt custom_topic:az_mqtt connection:both' }
     pool:
-      name: ${{ variables.agentPool }}
+      name: $(agentPool)
       demands: ImageOverride -equals $(vmImage)
     variables:
       deviceDirectory: $(Agent.TempDirectory)/mqttv5-device
@@ -148,7 +148,7 @@ jobs:
         windows_paho: { vmImage: windows-latest, openssl: 4.1.0, suites: 'samples:paho' }
         windows_az_mqtt: { vmImage: windows-latest, openssl: 4.1.0, suites: 'samples:az_mqtt' }
     pool:
-      name: ${{ variables.agentPool }}
+      name: $(agentPool)
       demands: ImageOverride -equals $(vmImage)
     variables:
       deviceDirectory: $(Agent.TempDirectory)/mqttv5-device
