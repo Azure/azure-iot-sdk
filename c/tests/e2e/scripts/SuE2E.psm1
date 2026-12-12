@@ -772,9 +772,12 @@ function New-SuE2EDeviceGroup {
         }
         $page = (Invoke-SuE2ERest -Method Post -Uri "$uri/listMembers?api-version=$script:ApiVersion" -Resource $script:ArmScope -Body @{}).Body
         # An empty group's answer may leave members out.
-        $members = if ($page -and $page.PSObject.Properties['members']) { @($page.members | ForEach-Object { $_.id }) } else { @() }
+        $members = @(if ($page -and $page.PSObject.Properties['members']) { $page.members | ForEach-Object { $_.id } })
         if ($members) {
             Write-Host "Group $GroupName`: $($members -join ', ')"
+            # The filter matches by name or external device ID, which two devices can share between
+            # them: the offer must reach this device only. The caller deletes the group.
+            if ($members.Count -gt 1) { throw "Group $GroupName has $($members.Count) members; it must have only $RegistrationId" }
             return , $members
         }
         $r = Invoke-SuE2ERest -Method Delete -Uri "$($uri)?api-version=$script:ApiVersion" -Resource $script:ArmScope
