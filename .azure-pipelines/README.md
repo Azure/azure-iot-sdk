@@ -23,7 +23,7 @@ each entry point below. All pipelines also support **Run pipeline**.
 | `ci-dotnet-e2e-csr.yml` | Certificate-management tests, including file upload with an issued certificate, on Linux/Windows, serialized: on pull requests and merge queue entries against the shared CSR environment of `ci-c-e2e`, on `main` and daily at 11:00 UTC against its own |
 | `longhaul-dotnet.yml` | Manual longhaul with duration, OS, success-rate and memory-growth parameters: the MQTTv3 scenario (stage `mqttv3`) and the MQTTv5 scenarios (stage `mqttv5`, one job each), in parallel, each stage on hubs it provisions per run with local authentication disabled |
 | `ci-c-e2e.yml` | C end-to-end tests (Linux on OpenSSL 3.0 and 4.1.0, Windows on 4.1.0, one job each running four groups at the same time; the certificate-management (CSR) suites on Linux and Windows; the connecting samples and the CSR samples on Linux and Windows; the ESP32 sample in QEMU; Linux coverage and, outside pull requests and merge queue entries, the coverage combined with the unit tests') against IoT Hubs with local authentication disabled: on pull requests and `main` merge queue entries the shared environments, daily at 11:00 UTC on `main` and 14:00 UTC on `releases/public-preview` its own |
-| `ci-c-e2e-adu.yml` | C software updates e2e tests (Linux and Windows, each adapter) on the shared MQTTv5 environment's Device Update instance (`c/docs/eng/end-to-end-tests.md`); pull requests to `releases/public-preview` and its merge queue entries, and daily at 15:00 UTC on it. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault`, **Device Update Administrator** on the Device Update account, **Storage Blob Data Contributor** on the update storage account and **Contributor** on the environment's resource group |
+| `ci-c-e2e-adu.yml` | C software updates e2e tests and the `c/samples/software_update/pc` samples (Linux and Windows, each adapter) on the shared MQTTv5 environment's Device Update instance (`c/docs/eng/end-to-end-tests.md`); pull requests to `releases/public-preview` and its merge queue entries, and daily at 15:00 UTC on it. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault`, **Device Update Administrator** on the Device Update account, **Storage Blob Data Contributor** on the update storage account and **Contributor** on the environment's resource group (ADR groups and jobs; the offer suite stages its regular-route offer from its test step, an Azure CLI task) |
 | `ci-c-e2e-mqttv5.yml` | C MQTTv5 e2e suites (custom topics, twin, connection, telemetry, direct methods, transport, key custody) and the connecting mqttv5 and unified samples on Linux and Windows, each adapter, on the shared MQTTv5 environment (`c/docs/eng/end-to-end-tests.md`); pull requests to `releases/public-preview` and its merge queue entries, and daily at 14:30 UTC on it. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault`, **IoT Hub Data Contributor** on the hub and **Azure Event Hubs Data Receiver** on the telemetry Event Hub |
 | `cleanup-e2e-resources.yml` | Age-gated cleanup of leaked Azure Pipelines e2e resources; also daily at 02:00 UTC |
 | `e2e-mqttv5-adr-namespace.yml` | Keeps the shared MQTTv5 environment's ADR namespace present and linked (`c/docs/eng/end-to-end-tests.md`); every 15 minutes on `releases/public-preview`. Its service connection principal needs **Key Vault Secrets User** on `sharedKeyVault` and **Contributor** on the environment's resource group |
@@ -88,6 +88,13 @@ the shared MQTTv5 environment has no symmetric-key enrollment group for them.
    `azureLocation` (default `centraluseuap`) sets the region of the environments
    the pipelines provision; the shared environment's region is fixed.
 3. Ensure the organization has Microsoft-hosted parallel-job capacity.
+   `ci-c-e2e`, `ci-c-e2e-mqttv5` and `ci-c-e2e-adu`, and every pipeline's change detection and gate jobs, run on the
+   Managed DevOps Pool `azure-iot-sdk-c-e2e` instead (`templates/variables-agent-pool.yml`,
+   included in each such pipeline's variables), whose images have the aliases
+   `ubuntu-24.04`, `ubuntu-latest`, `windows-2025` and `windows-latest`. Authorize
+   `ci-c-e2e`, `ci-c-e2e-mqttv5`, `ci-c-e2e-adu`, `ci-dotnet`, `ci-dotnet-build`, `ci-dotnet-e2e-csr`,
+   `ci-dotnet-e2e-mqttv5` and `longhaul-dotnet` to use that agent pool beforehand: the pool is named by a variable, so an unauthorized
+   pipeline fails instead of asking for permission.
    Longhaul requests three parallel 360-minute jobs (one per scenario), so the agent entitlement must permit that
    duration; Azure DevOps' free private-project hosted jobs are limited to
    60 minutes. Shorten `durationMinutes` to leave time for build/reporting if
@@ -107,8 +114,8 @@ cache and, on a miss, builds it with `c/eng/install-openssl.sh`. Relevant-change
 checks, provisioning and tests only on unrelated PRs; main, manual and scheduled runs execute them.
 A PR is relevant to a pipeline when it changes its source directory (`c/` or
 `dotnet/`, except Markdown), `common/` where used, its GitHub workflow, or one of
-its `.azure-pipelines/` files: those in its `pipelineFiles` list and
-`templates/steps-detect-changes.yml`. When a pipeline starts using another
+its `.azure-pipelines/` files: those in its `pipelineFiles` list,
+`templates/jobs-detect-changes.yml` and `templates/variables-agent-pool.yml`. When a pipeline starts using another
 template or script, add it to that list; detection fails if a listed file is missing.
 `ci-dotnet-e2e-mqttv5` keeps its own list in `templates/jobs-e2e-mqttv5.yml`.
 Test results appear in Azure Pipelines' Tests tab, coverage in Code Coverage,
