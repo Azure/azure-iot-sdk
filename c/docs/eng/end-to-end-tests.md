@@ -510,7 +510,9 @@ against a hub and checks its work from the service side. CMake option
 `samples_csr` for the samples that need a certificate-management environment. Label
 `samples_mqttv5` is for a device of an mqttv5 hub: the `mqttv5/` samples, and the unified samples
 again as `az_iot_samples_e2e_unified_<name>_on_mqttv5_<adapter>` (see
-[mqttv5 hub](#samples-on-an-mqttv5-hub)). A sample in scope that is not built fails the configure.
+[mqttv5 hub](#samples-on-an-mqttv5-hub)). Label `samples_su` is for the software updates samples, on the
+mqttv5 environment's Device Update ([below](#software-updates-samples)). A sample in scope that is
+not built fails the configure.
 
 Each test:
 
@@ -569,7 +571,7 @@ service connection principal's Microsoft Entra tokens ([`run-c-samples.ps1`](../
   some registrations unanswered past the samples' 60 s.
 
 Not in these jobs: the samples that do not connect, which are CTest tests of `ci-c` already;
-`unified/esp32` ([ESP32 in QEMU](#esp32-in-qemu)). Windows: see [Not run on Windows](#not-run-on-windows).
+`unified/esp32` ([ESP32 in QEMU](#esp32-in-qemu)); the software updates samples (below). Windows: see [Not run on Windows](#not-run-on-windows).
 
 ### Samples on an mqttv5 hub
 
@@ -610,6 +612,38 @@ cmake --build --preset linux-gcc-debug --target az_iot_tests_e2e_samples
 ctest --test-dir build/linux-gcc-debug -L samples_mqttv3 -R '_paho$' --no-tests=error --output-on-failure
 ```
 
+### Software updates samples
+
+Label `samples_su`: the six samples of
+[`samples/software_update/pc`](../../samples/software_update/pc), on the shared mqttv5 environment
+and its Device Update instance ([Software updates e2e](#software-updates-e2e)). Each runs on a new
+device of its own (`<leg registration ID>-su-<name>`, its certificate and key in
+`AZ_IOT_SAMPLES_E2E_DEVICE_DIRECTORY`) with its own offer, the `SAMPLE_<NAME>` scenario of
+`SuE2E.psm1` (zero-filled files, as the samples synthesize them), given through the variables the
+sample reads: `AZ_IOT_SU_MANUFACTURER` and `AZ_IOT_SU_MODEL` (the offer's compatibility) and
+`AZ_IOT_SU_POLL_INTERVAL_S` 30. There is no hub service: the service side is
+[`su-e2e-offer.ps1`](../../tests/e2e/scripts/su-e2e-offer.ps1), run by the test
+(`e2e_su_offer_script.h`). Built with the pipeline hooks, each sample stops once its update's final
+report is settled (`sample-pipeline: stop update workflow completed`), and the onboarding sample
+also when it is offered nothing. Each test then requires its success output, and that the service
+recorded `Succeeded` for the device (`-Action Check`).
+
+| Sample | Offer and run |
+| --- | --- |
+| `simulated_onboarding` | The standing onboarding offer; asks once, before registering. Prints `Update applied. Installed: sdke2es/...`. |
+| `simulated_regular`, `library_mode` | Regular route: once the sample's hub session is up (it registered), `-Action StageRegular` offers the update to its device; the sample's checks find it. Prints `Update applied. Installed: sdke2es/...`. |
+| `http_download` | Same, downloading the imported files for real (libcurl). Prints `Installed: sdke2es/...`. |
+| `multi_step` | Same, a three-step update. Prints `: SUCCEEDED, resultCode` for the final report. |
+| `reboot_resume` | Same; install step 1 asks for a reboot and the sample exits with the workflow saved (`Rebooting: ...`), then a second run reads it back (`[load] ...`), finishes it and prints `Workflow completed: outcome 1; final report accepted`. |
+
+The regular-route offer is deleted after the test whatever its outcome (`-Action RemoveRegular`).
+CI: job `samples_su` of [`ci-c-e2e-adu`](#software-updates-e2e), {ubuntu-24.04, windows-latest}
+x {paho, az_mqtt}, the image's OpenSSL, after the `offers` job. It issues the leg's six devices
+(`run-c-e2e-adu.ps1 -Step IssueSampleDevices`, registration IDs
+`ci-ado-sus-<build>-<attempt>-<os><adapter>-su-<name>`), then runs the tests three at a time in an
+Azure CLI task (`-Step RunSamples`: each holds an ADR job run while it runs), and publishes the
+JUnit and each sample's `sample-output.log`.
+
 ---
 
 ## Software updates e2e
@@ -644,6 +678,7 @@ Offered-update scenarios:
 | detached manifest: full manifest metadata over 4,096 bytes, so the service sends a mini manifest (`detachedManifestFileId`, with a URL in `fileUrls`); expected `Succeeded`: `download_fn` gets the detached manifest file and then the full manifest's files, each by its `fileUrls` URL; install and apply run; the report has the full manifest's steps | `AZ_IOT_E2E_SU_OFFER_MODEL_DETACHED` |
 | same, in library mode: expected `Succeeded`; the mini manifest is handed over, the test downloads the detached manifest file by its `fileUrls` URL and parses it with `az_iot_su_parse_detached_manifest()`, then downloads and hashes the full manifest's files and reports SUCCEEDED with one result per full manifest step | `AZ_IOT_E2E_SU_OFFER_MODEL_DETACHED_LIBRARY_MODE` |
 | detached manifest whose full manifest is a delta update (managed client, test handler, device holds the source): expected `Succeeded`; `download_fn` gets the detached manifest file and then only the related file, each by its `fileUrls` URL; the file is built from it; SUCCEEDED with no delta code | `AZ_IOT_E2E_SU_OFFER_MODEL_DETACHED_DELTA` |
+| regular route (last: it registers the device): once registered, the device asks with `az_iot_su_client_request_update()` until offered, installs, reports SUCCEEDED; the job's result for the device is `Succeeded` | `AZ_IOT_E2E_SU_OFFER_MODEL_REGULAR` |
 
 The detached offers pad their step's `handlerProperties` (kept by the service, unlike unknown import
 fields) to a full manifest of about 7 KB. Each scenario's `Expected` in `SuE2E.psm1` is the job result
@@ -666,9 +701,31 @@ the related file is downloaded, that the built file matches `target.swu`, and th
 holds `target.swu` in place of `source.swu`.
 
 The device identity is fixed by its certificate, so offers are told apart by compatibility:
-each is an update compatible only with `AZ_IOT_E2E_SU_OFFER_MANUFACTURER` and its model, with
-its own Azure Device Registry `OnboardingUpdate` job. A job offers nothing until it has a run, so
-each gets one run that starts at once; staging waits until every run is `Active`, then 5 more
+each is an update compatible only with `AZ_IOT_E2E_SU_OFFER_MANUFACTURER` and its model. An
+onboarding-route offer has its own Azure Device Registry `OnboardingUpdate` job. A regular-route
+offer (`Route = 'Regular'` in `SuE2E.psm1`) is the update only: a `SoftwareUpdate` job targets a
+group, and a group's membership is computed when it is created, so the device must have registered
+first. Once it has, the suite runs
+[`scripts/su-e2e-offer.ps1`](../../tests/e2e/scripts/su-e2e-offer.ps1) through
+`e2e_su_offer_script.h` (`pwsh` on `PATH`, the Azure CLI logged in): `-Action StageRegular`
+(`New-SuE2ERegularOffer`) creates a `RegistryDevice` group whose filter selects that device by name or
+external device ID (deleted and created again until the device is a member), a `SoftwareUpdate` job
+on it and one run, and waits until the run is `Active`. ADR fails a run whose update no member of
+the group is recorded as compatible with (`UpdateNotCompatibleWithGroup`), and it records a device's
+compatibility from that device's update checks: so the device first asks once on the regular route
+(answered with no update), and a run failed that way is replaced every 20 s for up to 10 minutes
+while ADR catches up. `-Action Check` (`Test-SuE2EOffer`) waits
+for the device's result on that job, matched by its ADR resource ID; `-Action RemoveRegular`
+(`Remove-SuE2ERegularOffer`), after the scenario whatever its outcome, deletes the job, then the
+group. A group or job per device means a regular-route offer reaches no other device or run. Checks
+may be refused or answered empty for a few minutes after the run turns `Active`, so the device asks
+every 15 s until offered. A job offers nothing until it has a run, so
+each gets one run that starts at once. ADR refuses a run of a job just created or modified
+(`JobRunCreationTemporarilyBlocked`, with the time to retry at): measured 60 to 80 minutes for a job
+created right after its update was imported, 15 to 30 seconds for a regular-route job on an update
+imported earlier. So `New-SuE2EOffers` creates every missing job first, then the runs, waiting until that time
+(`New-SuE2EJobRunWhenUnblocked`, at most 120 minutes in all): staging a new set takes about 90
+minutes, once. Staging waits until every run is `Active`, then 5 more
 minutes (devices got `401000` for about 3 minutes after a run turned `Active`). An onboarding offer
 reaches a device once: a device that reported it is not offered it again, so every execution of the
 offer suite (one per MQTT adapter) needs its own new device.
@@ -680,9 +737,14 @@ its `-RunId`, and only waits for runs it creates (or for what is left of the 5 m
 started less than 5 minutes ago). A reused job may hold several runs, so `Test-SuE2EOffers` looks for
 the device in every `Active` run, then in the newest. `Export-SuE2EOfferVariables` sets the offer
 variables for a `-RunId` without contacting Azure. `Get-SuE2EFixtureTag` hashes the code that defines the offers;
-appended to a reused `-RunId`, a change to that code stages a new set. Device Update allows 25 update
-names per provider, so before importing, `New-SuE2EOffers` deletes other runs' sets (jobs, updates,
-blobs), least recently used first, until the new set fits. Each staging run overwrites the blob
+appended to a reused `-RunId`, a change to that code stages a new set. The set also holds the
+`SAMPLE_*` offers of the [software updates samples](#samples), one per sample, under their own
+provider (`sdke2es`; the suites' is `sdke2e`): zero-filled files, as the samples synthesize them;
+`SAMPLE_SIMULATED_ONBOARDING` on the onboarding route, the others on the regular route, and
+`SAMPLE_MULTI_STEP` with three steps, its files 4096, 4097 and 4098 bytes (Device Update refuses an
+update whose files share a hash). Device Update allows 25 update names per provider, so before
+importing, `New-SuE2EOffers` deletes other runs' sets (jobs, updates, blobs, in every provider),
+least recently used first, until the new set fits in each provider. Each staging run overwrites the blob
 `sdke2e/used/<tag>` (`Remove-SuE2EOffers` deletes it); a set without one counts as used when imported. A set used in the last 8 h
 (longer than a workflow run) is never deleted; if the new set still does not fit, staging fails. With `-Reuse`, a failed import
 is treated as done if the update now exists (another run imported it), else retried up to 3 times.
@@ -704,14 +766,20 @@ per suite execution (4: each suite on each adapter) from the enrollment group's 
 (`e2e-shared-device.ps1 -DeviceOnly`), sets the offer variables (`Export-SuE2EOfferVariables`),
 runs the suites, then checks the offer devices' job results. The reference `microsoft/delta:1`
 handler is POSIX only: on Windows the offer suite skips the `MICROSOFT_DELTA` scenario, and the
-check skips its result (`Test-SuE2EOffers -Skip`).
-Nothing is deleted per run; offer sets staged by older fixture code are left in place. Inputs: the
+check skips its result (`Test-SuE2EOffers -Skip`). The tests run in an Azure CLI task, for the offer
+suite's regular-route steps, with `AZ_IOT_E2E_SU_OFFERS_STATE` the staged offers' state.
+`Test-SuE2EOffers` checks the onboarding-route offers only. The long Azure CLI tasks renew their
+sign-in (`keepAzSessionActive`). Staging also deletes regular-route offers (`su-e2e-r-*`: the job, then
+the group) whose job and group were both created over 8 h ago, which a test killed before its cleanup
+leaves behind; a failure there is a warning, not a staging failure
+(`Remove-SuE2EStaleRegularOffers`): each holds an `Active` run, and a namespace allows 50.
+Nothing else is deleted per run but the regular-route groups and jobs; offer sets staged by older fixture code are left in place. Inputs: the
 Key Vault secrets `E2E-MQTTV5-SHARED-SUBSCRIPTION-ID`, `-RESOURCE-GROUP`, `-LOCATION`,
 `-ADR-NAMESPACE`, `-SU-ENDPOINT`, `-SU-STORAGE-ACCOUNT`, `-SU-STORAGE-CONTAINER`, `-GROUP-CA`,
 `-ID-SCOPE` and `-DPS-HOST`; no IoT Hub or Event Hubs key. The service connection's principal
 calls Azure with Microsoft Entra tokens: it needs **Key Vault Secrets User** on the vault, **Device
 Update Administrator** on the Device Update account, **Storage Blob Data Contributor** on the update
-storage account and **Contributor** on the environment's resource group (ADR jobs).
+storage account and **Contributor** on the environment's resource group (ADR groups and jobs).
 
 Every variable is required; a missing one fails the suite or the scenario that needs it.
 
@@ -723,11 +791,13 @@ Every variable is required; a missing one fails the suite or the scenario that n
 | `AZ_IOT_E2E_SU_CERT` / `_KEY` | device certificate and key PEM paths |
 | `AZ_IOT_E2E_SU_TRUSTED_CA` | CA bundle PEM path |
 | `AZ_IOT_E2E_SU_OFFER_*` | offers, as above (set by `New-SuE2EOffers` or `Export-SuE2EOfferVariables`) |
+| `AZ_IOT_E2E_SU_OFFERS_STATE` | the offers' state (`New-SuE2EOffers -StatePath`), for the regular-route scenario's `su-e2e-offer.ps1` |
+| `AZ_IOT_E2E_SU_SUBSCRIPTION_ID` ... `_STORAGE_CONTAINER` | service configuration of `SuE2E.psm1`, for the same |
 
 `https_proxy`, when set, is used for the MQTT connection; libcurl reads it as well.
 
-Test root keys are pinned in `e2e_su_test_roots.c`. Not yet covered: the operational route,
-multi-step updates, and reboot/resume.
+Test root keys are pinned in `e2e_su_test_roots.c`. Not yet covered by the suites: multi-step
+updates and reboot/resume.
 
 ---
 

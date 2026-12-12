@@ -9,11 +9,11 @@
  * Usage: az_iot_tests_e2e_samples <sample> <executable> <work directory> [mqttv5]
  *
  * <sample> names an entry of k_samples ("<group>_<name>"); tests/e2e/CMakeLists.txt registers one
- * CTest test per sample and adapter, labelled samples_mqttv3, samples_csr for the CSR samples, or
- * samples_mqttv5 for the mqttv5 samples and the unified ones run on an mqttv5 hub. "mqttv5" says
- * the device is assigned to an mqttv5 hub: a sample of k_unavailable_on_mqttv5 must then say its
- * feature is not available there and exit 1.
- * The sample runs to its own end, in <work directory>, with the variables it reads; this test then
+ * CTest test per sample and adapter, labelled samples_mqttv3, samples_csr for the CSR samples,
+ * samples_mqttv5 for the mqttv5 samples and the unified ones run on an mqttv5 hub, or samples_su
+ * for the software updates samples. "mqttv5" says the device is assigned to an mqttv5 hub: a sample
+ * of k_unavailable_on_mqttv5 must then say its feature is not available there and exit 1. The
+ * sample runs to its own end, in <work directory>, with the variables it reads; this test then
  * checks its end marker, its exit code and what the service saw. Nothing is skipped: a missing
  * variable fails the test.
  *
@@ -29,7 +29,13 @@
  * AZ_IOT_DPS_GLOBAL_ENDPOINT; SAS samples: AZ_IOT_DPS_ENROLLMENT_GROUP_KEY; proxy:
  * AZ_IOT_PROXY_HOST, AZ_IOT_PROXY_PORT, and AZ_IOT_SAMPLES_E2E_PROXY_LOG, the proxy's log;
  *   hsm_pkcs11: AZ_IOT_CLIENT_KEY_URI, AZ_IOT_CRYPTO_ENGINE_ID, SOFTHSM2_CONF, and
- *     AZ_IOT_SAMPLES_E2E_PKCS11_OPENSSL_CONF, the OPENSSL_CONF given to that sample only. */
+ *     AZ_IOT_SAMPLES_E2E_PKCS11_OPENSSL_CONF, the OPENSSL_CONF given to that sample only;
+ *   software updates samples (no hub service; the service side is tests/e2e/scripts/
+ *     su-e2e-offer.ps1, see e2e_su_offer_script.h): AZ_IOT_SAMPLES_E2E_DEVICE_DIRECTORY, holding
+ *     <registration ID>-cert.pem and -key.pem for each sample's device;
+ *     AZ_IOT_E2E_SU_OFFER_MANUFACTURER and AZ_IOT_E2E_SU_SAMPLE_MODEL_<NAME>, the offer of each
+ *     sample (SuE2E.psm1 scenario SAMPLE_<NAME>); AZ_IOT_E2E_SU_OFFERS_STATE and the
+ *     AZ_IOT_E2E_SU_* service configuration, for su-e2e-offer.ps1. */
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -64,6 +70,7 @@
 #include "az_iot_e2e_service.h"
 #include "e2e_json.h"
 #include "e2e_notify_time.h"
+#include "e2e_su_offer_script.h"
 #include "support/e2e_process.h"
 #include "support/test_env.h"
 
@@ -85,6 +92,12 @@
 #define E2E_SAMPLE_STOP_GRACE_MS 5000
 /* Twin $lastUpdated may precede the start by the clock difference of runner and hub. */
 #define E2E_SAMPLE_CLOCK_SKEW_S 5
+/* Software updates: a regular-route sample's seconds between update checks; the longest wait for
+ * its offer to be staged (group, job, run Active); and for the service's result, which is projected
+ * asynchronously. */
+#define E2E_SAMPLE_SU_POLL_INTERVAL_S "30"
+#define E2E_SAMPLE_SU_STAGE_TIMEOUT_S 900
+#define E2E_SAMPLE_SU_CHECK_TIMEOUT_S 720
 
 /** @brief How a sample authenticates, and so what it is given. */
 typedef enum
@@ -95,6 +108,9 @@ typedef enum
   E2E_SAMPLE_IDENTITY_PKCS11, /**< The X.509 device, its key in a PKCS#11 token. */
   E2E_SAMPLE_IDENTITY_TPM_SIMULATED, /**< A TPM individual enrollment, AZ_IOT_TPM_SIM_STATE. */
   E2E_SAMPLE_IDENTITY_TPM_SWTPM, /**< A TPM individual enrollment, swtpm through tpm2-tss. */
+  /** @brief A software updates device of its own, from AZ_IOT_SAMPLES_E2E_DEVICE_DIRECTORY, given
+   * its sample's offer; no hub service. */
+  E2E_SAMPLE_IDENTITY_SU_X509,
 } e2e_sample_identity;
 
 /** @brief A step of a sample's test: see e2e_sample. */
@@ -132,6 +148,9 @@ static struct
   char cloud_to_device_marker[48];
   char desired_marker[48]; /**< The desired property the sample's twin GET must return. */
   bool action_succeeded;
+  char su_scenario[64]; /**< Software updates: the sample's SuE2E.psm1 scenario. */
+  char su_offer_path[1024]; /**< Its regular-route offer's record (su-e2e-offer.ps1 -OfferPath). */
+  bool su_offer_staged; /**< A regular-route offer to delete, staged or being staged. */
   /** @brief What the sample must print before it exits 1; NULL: it must succeed. */
   const char* unavailable_message;
 } s_run;
@@ -259,6 +278,47 @@ static void derive_device_key(
   out[written] = '\0';
 }
 
+/**
+ * @brief Software updates: names the sample's SuE2E.psm1 scenario, SAMPLE_<NAME> for
+ * software_update_<name>, and gives the sample its device's certificate and key, and that
+ * scenario's offer (compatibility) and a short poll interval. @p value is scratch.
+ */
+static void add_su_device_and_offer(char* value, size_t size)
+{
+  static const char prefix[] = "software_update_";
+  const char* name = s_run.sample->name;
+  assert_int_equal(strncmp(name, prefix, sizeof(prefix) - 1), 0);
+  name += sizeof(prefix) - 1;
+  char suffix[48];
+  size_t i = 0;
+  for (; name[i] != '\0' && i + 1 < sizeof(suffix); ++i)
+  {
+    suffix[i] = (char)toupper((unsigned char)name[i]);
+  }
+  assert_true(name[i] == '\0');
+  suffix[i] = '\0';
+  int n = snprintf(s_run.su_scenario, sizeof(s_run.su_scenario), "SAMPLE_%s", suffix);
+  assert_true(n > 0 && (size_t)n < sizeof(s_run.su_scenario));
+
+  char directory[512];
+  require_environment("AZ_IOT_SAMPLES_E2E_DEVICE_DIRECTORY", directory, sizeof(directory));
+  n = snprintf(value, size, "%s/%s-cert.pem", directory, s_run.registration_id);
+  assert_true(n > 0 && (size_t)n < size);
+  child_environment_add("AZ_IOT_CLIENT_CERT", value);
+  n = snprintf(value, size, "%s/%s-key.pem", directory, s_run.registration_id);
+  assert_true(n > 0 && (size_t)n < size);
+  child_environment_add("AZ_IOT_CLIENT_KEY", value);
+
+  require_environment("AZ_IOT_E2E_SU_OFFER_MANUFACTURER", value, size);
+  child_environment_add("AZ_IOT_SU_MANUFACTURER", value);
+  char variable[96];
+  n = snprintf(variable, sizeof(variable), "AZ_IOT_E2E_SU_SAMPLE_MODEL_%s", suffix);
+  assert_true(n > 0 && (size_t)n < sizeof(variable));
+  require_environment(variable, value, size);
+  child_environment_add("AZ_IOT_SU_MODEL", value);
+  child_environment_add("AZ_IOT_SU_POLL_INTERVAL_S", E2E_SAMPLE_SU_POLL_INTERVAL_S);
+}
+
 /** @brief Builds the sample's environment: its own values, without the service's. */
 static void make_child_environment(void)
 {
@@ -317,6 +377,9 @@ static void make_child_environment(void)
     case E2E_SAMPLE_IDENTITY_TPM_SIMULATED:
       child_environment_add("AZ_IOT_TPM_SIM_STATE", s_run.work_directory);
       break;
+    case E2E_SAMPLE_IDENTITY_SU_X509:
+      add_su_device_and_offer(value, sizeof(value));
+      break;
     case E2E_SAMPLE_IDENTITY_X509:
     case E2E_SAMPLE_IDENTITY_TPM_SWTPM: // AZ_IOT_TPM_TCTI: start_swtpm().
     default:
@@ -374,6 +437,10 @@ static void wait_for_sample_success(int timeout_s) { wait_for_sample_exit(timeou
 static void start_service(void)
 {
   const char* error = NULL;
+  if (s_run.sample->identity == E2E_SAMPLE_IDENTITY_SU_X509)
+  {
+    return; // On the mqttv5 environment: no hub service; su-e2e-offer.ps1 is the service side.
+  }
   s_run.service = az_iot_e2e_service_create(&error);
   if (s_run.service == NULL)
   {
@@ -885,6 +952,77 @@ static void register_and_save_assignment(void)
   require_output("[persist] no saved assignment");
 }
 
+/** @brief pump() for e2e_su_offer_script_run(). */
+static void pump_for_script(void* context)
+{
+  (void)context;
+  pump();
+}
+
+/** @brief Software updates: deletes what an earlier run of the sample left in its work directory
+ * (workflow state, installed update id, offer record), so it starts from nothing. */
+static void remove_su_files(void)
+{
+  static const char* const names[] = {
+    "su_sim_state.blob",        "su_sim_regular_state.blob", "su_reboot_state.bin",
+    "su_library_installed.txt", "su-regular-offer.json",
+  };
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+  {
+    char path[1024];
+    int const n = snprintf(path, sizeof(path), "%s/%s", s_run.work_directory, names[i]);
+    assert_true(n > 0 && (size_t)n < sizeof(path));
+    (void)remove(path);
+  }
+}
+
+/** @brief Software updates: offers the sample's regular-route update to its device, which has
+ * registered (its hub session is up). The sample's checks find it once the job's run is Active. */
+static void stage_su_regular_offer(void)
+{
+  int const n = snprintf(
+      s_run.su_offer_path,
+      sizeof(s_run.su_offer_path),
+      "%s/su-regular-offer.json",
+      s_run.work_directory);
+  assert_true(n > 0 && (size_t)n < sizeof(s_run.su_offer_path));
+  s_run.su_offer_staged = true; // Deleted by teardown() even if this fails part way.
+  s_run.action_succeeded = e2e_su_offer_script_run(
+      "StageRegular",
+      s_run.su_scenario,
+      s_run.registration_id,
+      s_run.su_offer_path,
+      E2E_SAMPLE_SU_STAGE_TIMEOUT_S,
+      pump_for_script,
+      NULL);
+}
+
+/** @brief Software updates: the service recorded the scenario's expected result (Succeeded) for
+ * the sample's device. */
+static void check_su_offer_result(void)
+{
+  assert_true(e2e_su_offer_script_run(
+      "Check",
+      s_run.su_scenario,
+      s_run.registration_id,
+      s_run.su_offer_staged ? s_run.su_offer_path : NULL,
+      E2E_SAMPLE_SU_CHECK_TIMEOUT_S,
+      NULL,
+      NULL));
+}
+
+/** @brief reboot_resume: the first run "rebooted" with the workflow saved; a second run resumes it
+ * and completes it; then check_su_offer_result(). */
+static void resume_after_reboot_and_check_su_offer_result(void)
+{
+  require_output("Rebooting: the workflow is saved");
+  start_sample(NULL);
+  wait_for_sample_success(s_run.sample->run_timeout_s);
+  require_output("[load] "); // The saved workflow was read back.
+  require_output("Workflow completed: outcome 1; final report accepted");
+  check_su_offer_result();
+}
+
 /* What each sample does and how long it runs: samples/<group>/<name>/main.c. Each waits up to
  * 180 s to connect (SAMPLE_CONNECT_TIMEOUT_MS, DPS included). */
 static const e2e_sample k_samples[] = {
@@ -1067,6 +1205,69 @@ static const e2e_sample k_samples[] = {
     NULL,
     300,
     NULL },
+  /* Software updates (samples_su), each on its own device and offer (SuE2E.psm1 SAMPLE_<NAME>),
+   * built with the pipeline hooks: each stops once its update's final report is settled. The
+   * onboarding sample asks once, before registering, for its standing onboarding offer. The
+   * regular-route samples register, then their offer is staged for their device; they check every
+   * 30 s until offered. The service's result for the device must be Succeeded. The applied update
+   * is provider sdke2es (SuE2E.psm1). */
+  { "software_update_simulated_onboarding",
+    E2E_SAMPLE_IDENTITY_SU_X509,
+    "su-onb",
+    NULL,
+    remove_su_files,
+    NULL,
+    check_su_offer_result,
+    300,
+    "Update applied. Installed: sdke2es/" },
+  { "software_update_simulated_regular",
+    E2E_SAMPLE_IDENTITY_SU_X509,
+    "su-reg",
+    NULL,
+    remove_su_files,
+    stage_su_regular_offer,
+    check_su_offer_result,
+    900,
+    "Update applied. Installed: sdke2es/" },
+  /* Downloads the imported files for real (libcurl). */
+  { "software_update_http_download",
+    E2E_SAMPLE_IDENTITY_SU_X509,
+    "su-http",
+    NULL,
+    remove_su_files,
+    stage_su_regular_offer,
+    check_su_offer_result,
+    900,
+    "Installed: sdke2es/" },
+  { "software_update_library_mode",
+    E2E_SAMPLE_IDENTITY_SU_X509,
+    "su-lib",
+    NULL,
+    remove_su_files,
+    stage_su_regular_offer,
+    check_su_offer_result,
+    900,
+    "Update applied. Installed: sdke2es/" },
+  /* Three steps, each reported. */
+  { "software_update_multi_step",
+    E2E_SAMPLE_IDENTITY_SU_X509,
+    "su-multi",
+    NULL,
+    remove_su_files,
+    stage_su_regular_offer,
+    check_su_offer_result,
+    900,
+    ": SUCCEEDED, resultCode" },
+  /* Install step 1 asks for a reboot: the first run exits with the workflow saved. */
+  { "software_update_reboot_resume",
+    E2E_SAMPLE_IDENTITY_SU_X509,
+    "su-reboot",
+    NULL,
+    remove_su_files,
+    stage_su_regular_offer,
+    resume_after_reboot_and_check_su_offer_result,
+    900,
+    NULL },
   /* mqttv5 (samples_mqttv5): one-shot but the method responders, which listen for 60 s. The hub
    * does not route custom topics yet: custom_topic_publisher is checked by its QoS 1
    * acknowledgement, which a topic matching no template does not get. */
@@ -1243,6 +1444,19 @@ static int teardown(void** state)
   }
   save_sample_output();
   (void)az_iot_e2e_process_stop(&s_swtpm, E2E_SAMPLE_STOP_GRACE_MS);
+  if (s_run.su_offer_staged
+      && !e2e_su_offer_script_run(
+          "RemoveRegular",
+          NULL,
+          NULL,
+          s_run.su_offer_path,
+          E2E_SAMPLE_SU_STAGE_TIMEOUT_S,
+          NULL,
+          NULL))
+  {
+    printf("[e2e] the regular-route offer in %s was not deleted\n", s_run.su_offer_path);
+    rc = -1;
+  }
   if (s_run.enrollment_created)
   {
     bool const enrollment_deleted = az_iot_e2e_dps_enrollment_delete(s_run.registration_id);
