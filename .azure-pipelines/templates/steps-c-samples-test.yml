@@ -122,9 +122,10 @@ steps:
         pwsh: true
         targetType: filePath
         filePath: .azure-pipelines/scripts/run-c-samples.ps1
-        arguments: -TestFilter '${{ batch.filter }}' -BatchName '${{ batch.name }}'
         workingDirectory: $(Build.SourcesDirectory)
       env:
+        E2E_SAMPLES_TEST_FILTER: ${{ batch.filter }}
+        E2E_SAMPLES_BATCH_NAME: ${{ batch.name }}
         ${{ if not(parameters.sharedEnvironment) }}:
           CONFIG_KEY: $(configKey)
         ${{ if not(parameters.csr) }}:
