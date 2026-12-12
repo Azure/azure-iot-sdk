@@ -1,0 +1,12 @@
+# Copyright (c) Microsoft. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+# The Managed DevOps Pool that the C e2e jobs and every pipeline's change detection and gate jobs run
+# on, apart from the organization's Microsoft-hosted parallel jobs. A job picks its image with the
+# demand ImageOverride, matched against the pool's image aliases (ubuntu-24.04, ubuntu-latest,
+# windows-2025, windows-latest). Each pipeline using it includes this template in its root
+# variables; the jobs name the pool with the macro $(agentPool), so a pipeline without it fails
+# when its jobs are planned (pool "$(agentPool)" not found).
+
+variables:
+  agentPool: azure-iot-sdk-c-e2e
