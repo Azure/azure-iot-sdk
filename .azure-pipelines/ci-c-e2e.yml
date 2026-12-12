@@ -43,6 +43,9 @@ parameters:
     type: string
     default: kv-aziotclb
 
+variables:
+  - template: templates/variables-agent-pool.yml
+
 jobs:
   - template: templates/jobs-c-e2e.yml
     parameters:
