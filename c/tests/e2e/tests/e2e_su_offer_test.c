@@ -2324,10 +2324,10 @@ static void regular_route_update_is_offered_once_registered_and_reported(void** 
   assert_true(fx->hub_connected);
   request_update_until_answered(fx);
 
-  char name[160];
-  int const n = snprintf(name, sizeof(name), "az_iot_e2e_su_offer-%s.json", g_env.registration_id);
-  assert_true(n > 0 && (size_t)n < sizeof(name));
-  assert_true(az_iot_test_temp_path(g_regular_offer_path, sizeof(g_regular_offer_path), name));
+  /* In the scenario's own directory: a registration ID may hold characters no filename can. */
+  int const n = snprintf(
+      g_regular_offer_path, sizeof(g_regular_offer_path), "%s/regular_offer.json", fx->plat.dir);
+  assert_true(n > 0 && (size_t)n < sizeof(g_regular_offer_path));
   assert_true(e2e_su_offer_script_run(
       "StageRegular",
       "REGULAR",
