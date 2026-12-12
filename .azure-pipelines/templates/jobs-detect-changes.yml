@@ -24,12 +24,10 @@ parameters:
     type: object
 
 jobs:
-  - ${{ if not(variables.agentPool) }}:
-      - template: ERROR-include-templates-variables-agent-pool-yml-in-the-pipeline-variables.yml
   - job: changes
     displayName: Detect relevant changes
     pool:
-      name: ${{ variables.agentPool }}
+      name: $(agentPool)
       demands: ImageOverride -equals ubuntu-latest
     steps:
       - checkout: self

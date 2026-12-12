@@ -162,7 +162,7 @@ jobs:
         condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
         timeoutInMinutes: ${{ suite.timeoutInMinutes }}
         pool:
-          name: ${{ variables.agentPool }}
+          name: $(agentPool)
           demands: ImageOverride -equals ubuntu-24.04
         variables:
           - template: variables-e2e-resource-group.yml
@@ -217,7 +217,7 @@ jobs:
             preset: ${{ platform.preset }}
             osIndex: ${{ platform.osIndex }}
     pool:
-      name: ${{ variables.agentPool }}
+      name: $(agentPool)
       demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-e2e-test.yml
@@ -253,7 +253,7 @@ jobs:
             groupIndex: ${{ platform.groupIndex }}
             tests: e2e_csr
     pool:
-      name: ${{ variables.agentPool }}
+      name: $(agentPool)
       demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-e2e-test.yml
@@ -287,7 +287,7 @@ jobs:
             adapter: ${{ leg.adapter }}
             slot: ${{ leg.slot }}
     pool:
-      name: ${{ variables.agentPool }}
+      name: $(agentPool)
       demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-samples-test.yml
@@ -319,7 +319,7 @@ jobs:
             adapter: ${{ leg.adapter }}
             slot: ${{ leg.slot }}
     pool:
-      name: ${{ variables.agentPool }}
+      name: $(agentPool)
       demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-samples-test.yml
@@ -352,7 +352,7 @@ jobs:
           target: esp32s3
           groupIndex: 2
     pool:
-      name: ${{ variables.agentPool }}
+      name: $(agentPool)
       demands: ImageOverride -equals ubuntu-24.04
     variables:
       deviceDirectory: $(Agent.TempDirectory)/esp32-device
@@ -428,7 +428,7 @@ jobs:
     condition: and(eq(dependencies.test.result, 'Succeeded'), ne(variables['Build.Reason'], 'PullRequest'), not(startsWith(variables['Build.SourceBranch'], 'refs/heads/gh-readonly-queue/')))
     timeoutInMinutes: 30
     pool:
-      name: ${{ variables.agentPool }}
+      name: $(agentPool)
       demands: ImageOverride -equals ubuntu-24.04
     steps:
       - checkout: self
@@ -511,7 +511,7 @@ jobs:
           setupJob: ${{ suite.setupJob }}
           dependsOn: [ '${{ suite.setupJob }}', '${{ suite.testJob }}' ]
           pool:
-            name: ${{ variables.agentPool }}
+            name: $(agentPool)
             demands: ImageOverride -equals ubuntu-24.04
 
   - ${{ if parameters.sharedEnvironment }}:
