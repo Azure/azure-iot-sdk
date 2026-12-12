@@ -46,12 +46,12 @@ foreach ($name in $required) {
     if (-not (Get-Item "env:$name" -ErrorAction SilentlyContinue).Value) { throw "$name is not set." }
 }
 
-$hubNames = @('IOTHUB_HOSTNAME', 'EVENTHUB_KEYLESS_CS', 'EVENTHUB_PARTITION_COUNT') | ForEach-Object { "E2E_SHARED_$_" }
+$hubNames = @('E2E_SHARED_IOTHUB_HOSTNAME', 'E2E_SHARED_EVENTHUB_KEYLESS_CS', 'E2E_SHARED_EVENTHUB_PARTITION_COUNT')
 $names = if ($csr) {
-    @('GROUP_CA', 'ID_SCOPE', 'DPS_HOST', 'SAS_GROUP_KEY') | ForEach-Object { "E2E_CSR_SHARED_$_" }
+    @('E2E_CSR_SHARED_GROUP_CA', 'E2E_CSR_SHARED_ID_SCOPE', 'E2E_CSR_SHARED_DPS_HOST', 'E2E_CSR_SHARED_SAS_GROUP_KEY')
     if ($samples -or $dotnet) { $hubNames }
 } else {
-    $hubNames + (@('GROUP_CA', 'ID_SCOPE', 'SAS_GROUP_KEY') | ForEach-Object { "E2E_SHARED_$_" })
+    $hubNames + @('E2E_SHARED_GROUP_CA', 'E2E_SHARED_ID_SCOPE', 'E2E_SHARED_SAS_GROUP_KEY')
 }
 $optionalNames = if ($csr) { @() } else { @('E2E_SHARED_DPS_SERVICE_HOSTNAME', 'E2E_SHARED_DPS_CS') }
 $errorFile = New-TemporaryFile
