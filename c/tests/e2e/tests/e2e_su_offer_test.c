@@ -2249,6 +2249,32 @@ static void pump_fixture(void* context)
   (void)az_iot_su_client_do_work(&fx->su);
 }
 
+/** @brief Asks on the regular route until the service answers that there is no update, so it
+ * records the device's compatibility, which ADR needs before it starts a run for it. A check may
+ * be refused right after registration. */
+static void request_update_until_answered(fixture* fx)
+{
+  time_t const deadline = time(NULL) + E2E_SU_REGISTER_BUDGET_S;
+  while (fx->no_updates == 0 && !fx->faulted && time(NULL) < deadline)
+  {
+    size_t const verdicts = fx->no_updates + fx->abandoned;
+    if (az_iot_su_client_request_update(&fx->su, E2E_SU_REQUEST_TIMEOUT_MS) == AZ_IOT_OK)
+    {
+      PUMP_UNTIL(fx, fx->no_updates + fx->abandoned > verdicts, E2E_SU_FETCH_BUDGET_S);
+    }
+    if (fx->no_updates == 0)
+    {
+      PUMP_UNTIL(fx, false, E2E_SU_RECHECK_PAUSE_S);
+    }
+  }
+  assert_false(fx->faulted);
+  if (fx->no_updates == 0)
+  {
+    fail_msg("no regular-route check was answered (%zu refused)", fx->abandoned);
+  }
+  fx->abandoned = 0;
+}
+
 /** @brief Asks on the regular route until an update is offered, or the budget runs out. Checks
  * may be refused, or find nothing, for a few minutes after the job's run turns Active. */
 static void request_update_until_offered(fixture* fx)
@@ -2296,11 +2322,12 @@ static void regular_route_update_is_offered_once_registered_and_reported(void** 
   PUMP_UNTIL(fx, fx->hub_connected, E2E_SU_REGISTER_BUDGET_S);
   assert_false(fx->faulted);
   assert_true(fx->hub_connected);
+  request_update_until_answered(fx);
 
-  char name[160];
-  int const n = snprintf(name, sizeof(name), "az_iot_e2e_su_offer-%s.json", g_env.registration_id);
-  assert_true(n > 0 && (size_t)n < sizeof(name));
-  assert_true(az_iot_test_temp_path(g_regular_offer_path, sizeof(g_regular_offer_path), name));
+  /* In the scenario's own directory: a registration ID may hold characters no filename can. */
+  int const n = snprintf(
+      g_regular_offer_path, sizeof(g_regular_offer_path), "%s/regular_offer.json", fx->plat.dir);
+  assert_true(n > 0 && (size_t)n < sizeof(g_regular_offer_path));
   assert_true(e2e_su_offer_script_run(
       "StageRegular",
       "REGULAR",
