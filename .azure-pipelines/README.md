@@ -66,8 +66,8 @@ each entry point below. All pipelines also support **Run pipeline**.
    authorize granting the role on a newly provisioned DPS.
    For `ci-c-e2e`, `ci-dotnet` and `ci-dotnet-e2e-csr` pull requests and the ESP32 jobs, it also needs **Key Vault
    Secrets User** on the shared environment's vault (`sharedKeyVault`, default
-   `kv-aziotclb`), **IoT Hub Data Contributor** on its hub and **Azure Event Hubs
-   Data Receiver** on its Event Hub (`c/docs/eng/end-to-end-tests.md`).
+   `kv-aziotclb`), **IoT Hub Data Contributor** on its hub, **Device Provisioning Service
+   Data Contributor** on its DPS and **Azure Event Hubs Data Receiver** on its Event Hub (`c/docs/eng/end-to-end-tests.md`).
    `azureLocation` (default `centraluseuap`) sets the region of the environments
    the pipelines provision; the shared environment's region is fixed.
 3. Ensure the organization has Microsoft-hosted parallel-job capacity.
