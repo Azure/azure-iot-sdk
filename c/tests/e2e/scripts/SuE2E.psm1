@@ -662,7 +662,8 @@ function Wait-SuE2EJobRuns {
             $p = (Invoke-SuE2ERest -Method Get -Uri $uri -Resource $script:ArmScope).Body.properties
             $status = if ($p.PSObject.Properties['status']) { $p.status } else { '<none>' }
             if ($status -eq 'Active') { break }
-            if ($status -in 'Failed', 'Canceled', 'Completed') { throw "Run $($r.Job)/$($r.Run) is $status" }
+            # Failed carries error (code, message); Canceled, cancellationReason.
+            if ($status -in 'Failed', 'Canceled', 'Completed') { throw "Run $($r.Job)/$($r.Run) is $status`: $($p | ConvertTo-Json -Depth 10 -Compress)" }
             if ((Get-Date) -gt $deadline) { throw "Run $($r.Job)/$($r.Run) not Active in $Minutes min (status $status)" }
             Start-Sleep -Seconds 10
         }
