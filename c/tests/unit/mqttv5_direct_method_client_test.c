@@ -1068,8 +1068,12 @@ static void a_request_from_a_previous_init_is_refused(void** state)
   run_one_invocation(fx, &old, 0x71);
 
   az_iot_mqttv5_direct_method_client_deinit(&fx->dm);
-  /* Sequences are seeded from the millisecond clock at init. */
-  sleep_milliseconds(5u);
+  /* Sequences are seeded from the millisecond clock at init: wait until it is past the old
+   * request's, however coarse the clock (about 16 ms on Windows). */
+  for (int i = 0; i < 1000 && (uint32_t)az_iot_time_mono_ms() <= old.request._internal.seq; ++i)
+  {
+    sleep_milliseconds(1u);
+  }
   assert_int_equal(
       az_iot_mqttv5_direct_method_client_init(&fx->dm, &fx->conn, &fx->options), AZ_IOT_OK);
   assert_int_equal(
