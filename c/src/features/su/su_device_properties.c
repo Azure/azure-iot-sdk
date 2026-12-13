@@ -2,11 +2,33 @@
 // Licensed under the MIT license. See LICENSE file in the project root for full license
 // information.
 
+#include <stdint.h>
 #include <string.h>
+#include <azure/core/az_span.h>
 
 #include "internal/su_device_properties_internal.h"
 #include "internal/span_writer.h"
 #include "internal/log_internal.h"
+
+/**
+ * @brief Whether @p text has at most @p max_length characters (UTF-8 code points).
+ *
+ * Also false past 4 * @p max_length bytes, the most those characters take, which bounds
+ * malformed UTF-8.
+ */
+static bool has_at_most_characters(const char* text, size_t max_length)
+{
+  size_t characters = 0;
+  for (size_t size = 0; text[size] != '\0'; ++size)
+  {
+    if (size == 4u * max_length
+        || (((unsigned char)text[size] & 0xC0u) != 0x80u && ++characters > max_length))
+    {
+      return false;
+    }
+  }
+  return true;
+}
 
 az_iot_result az_iot_su__validate_compatibility_properties(
     const az_iot_su_custom_property* properties,
@@ -22,24 +44,76 @@ az_iot_result az_iot_su__validate_compatibility_properties(
   }
   for (size_t i = 0; i < count; ++i)
   {
-    if (!is_nonempty_cstr(properties[i].name) || properties[i].value == NULL)
+    if (!is_nonempty_cstr(properties[i].name) || properties[i].value == NULL
+        || !has_at_most_characters(properties[i].name, AZ_IOT_SU_MAX_COMPATIBILITY_NAME_LENGTH)
+        || !has_at_most_characters(properties[i].value, AZ_IOT_SU_MAX_COMPATIBILITY_VALUE_LENGTH))
     {
       return AZ_IOT_ERR_INVALID_ARG;
     }
-    if (strlen(properties[i].name) > AZ_IOT_SU_MAX_JSON_STRING_SIZE
-        || strlen(properties[i].value) > AZ_IOT_SU_MAX_JSON_STRING_SIZE)
-    {
-      return AZ_IOT_ERR_NOT_ENOUGH_SPACE;
-    }
     for (size_t j = 0; j < i; ++j)
     {
-      if (strcmp(properties[i].name, properties[j].name) == 0)
+      /* Names are short: the length checks above bound them. */
+      if (az_span_is_content_equal_ignoring_case(
+              az_span_create_from_str((char*)(uintptr_t)properties[i].name),
+              az_span_create_from_str((char*)(uintptr_t)properties[j].name)))
       {
         return AZ_IOT_ERR_INVALID_ARG;
       }
     }
   }
   return AZ_IOT_OK;
+}
+
+/** @brief Whether @p text is 1 to AZ_IOT_SU_MAX_UPDATE_ID_NAME_LENGTH of [a-zA-Z0-9.-]. */
+static bool is_update_id_name(const char* text)
+{
+  size_t length = 0;
+  for (; text[length] != '\0'; ++length)
+  {
+    char c = text[length];
+    bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        || c == '.' || c == '-';
+    if (!allowed || length == AZ_IOT_SU_MAX_UPDATE_ID_NAME_LENGTH)
+    {
+      return false;
+    }
+  }
+  return length > 0;
+}
+
+/** @brief Largest numeric part of an update ID version the service accepts. */
+#define AZ_IOT_SU_MAX_UPDATE_ID_VERSION_PART 2147483647u
+
+/** @brief Whether @p text is 2 to 4 dot-separated decimal numbers, each at most 2147483647. */
+static bool is_update_id_version(const char* text)
+{
+  size_t parts = 1;
+  bool part_has_digit = false;
+  uint32_t part_value = 0;
+  for (; *text != '\0'; ++text)
+  {
+    if (*text >= '0' && *text <= '9')
+    {
+      uint32_t digit = (uint32_t)(*text - '0');
+      if (part_value > (AZ_IOT_SU_MAX_UPDATE_ID_VERSION_PART - digit) / 10u)
+      {
+        return false;
+      }
+      part_value = part_value * 10u + digit;
+      part_has_digit = true;
+    }
+    else if (*text == '.' && part_has_digit && parts < 4)
+    {
+      ++parts;
+      part_has_digit = false;
+      part_value = 0;
+    }
+    else
+    {
+      return false;
+    }
+  }
+  return part_has_digit && parts >= 2;
 }
 
 az_iot_result az_iot_su__validate_installed_update_id(const az_iot_su_report_update_id* id)
@@ -113,6 +187,12 @@ az_iot_result az_iot_su__measure_device_properties(
   if (r != AZ_IOT_OK)
   {
     return r;
+  }
+  if (id.provider != NULL
+      && (!is_update_id_name(id.provider) || !is_update_id_name(id.name)
+          || !is_update_id_version(id.version)))
+  {
+    return AZ_IOT_ERR_INVALID_ARG;
   }
 
   /* Each string is at most AZ_IOT_SU_MAX_JSON_STRING_SIZE, so the sum of at
