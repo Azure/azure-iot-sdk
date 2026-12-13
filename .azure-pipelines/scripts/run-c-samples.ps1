@@ -14,8 +14,16 @@
 #
 # Copies each sample's output and the proxy's log to E2E_LOGS_DIRECTORY and then sets variable
 # samplesLogs.
+#
+# E2E_SAMPLES_TEST_FILTER (a CTest regex; empty: every sample) and E2E_SAMPLES_BATCH_NAME (default
+# all) select one batch. They are variables, not arguments: the PowerShell task's argument
+# validation refuses a regex's special characters.
 
 $ErrorActionPreference = 'Stop'
+
+$TestFilter = "$env:E2E_SAMPLES_TEST_FILTER"
+$BatchName = $env:E2E_SAMPLES_BATCH_NAME ? $env:E2E_SAMPLES_BATCH_NAME : 'all'
+if ($BatchName -cnotmatch '^[a-z][a-z-]*$') { throw "Invalid E2E_SAMPLES_BATCH_NAME '$BatchName'." }
 
 $csr = $env:E2E_SAMPLES_CSR -eq 'true'
 $required = @('IOTHUB_SERVICE_ACCESS_TOKEN', 'IOTHUB_EVENTHUB_ACCESS_TOKEN', 'IOT_DPS_SERVICE_ACCESS_TOKEN',
@@ -123,13 +131,13 @@ try {
 
     if ($csr) {
         $label = 'samples_csr'
-        $select = @('-R', "_$adapter$")
         $leg = "csr-$($env:AGENT_OS)-$adapter"
     } else {
         $label = 'samples_mqttv3'
-        $select = @('-R', "_$adapter$")
         $leg = "$($env:AGENT_OS)-$adapter"
     }
+    $select = @('-R', "${TestFilter}_$adapter$")
+    if ($BatchName -ne 'all') { $leg += "-$BatchName" }
     New-Item -ItemType Directory -Path $env:E2E_RESULTS_DIRECTORY -Force | Out-Null
     ctest --test-dir $buildDirectory -C Debug -L $label @select --verbose --no-tests=error `
         --output-junit (Join-Path $env:E2E_RESULTS_DIRECTORY "c-samples-$leg.xml")
