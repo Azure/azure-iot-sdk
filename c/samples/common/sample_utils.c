@@ -674,6 +674,11 @@ void sample_run_deadline_start(sample_run_deadline* deadline, uint32_t run_ms)
 
 bool sample_run_deadline_has_time_left(sample_run_deadline* deadline, bool is_connected)
 {
+  if (sample_is_stop_requested())
+  {
+    printf("Stop requested.\n");
+    return false;
+  }
   uint64_t now_ms = sample_now_ms();
   if (!deadline->connected && is_connected)
   {

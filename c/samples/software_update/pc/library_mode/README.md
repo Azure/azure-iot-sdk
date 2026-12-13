@@ -90,6 +90,15 @@ Workflow completed; final report accepted.
 30000001, and every step `SKIPPED`. A failed workflow is offered again under the same id and
 retried after a wait, as in the managed client.
 
+## Verified in CI
+
+The pipeline `ci-c-e2e-adu` runs this sample on Linux and Windows with each MQTT adapter against
+a regular-route offer, deployed to its device once it has registered, and requires that the service record the update as succeeded for the device: see
+[Software updates samples](../../../../docs/eng/end-to-end-tests.md#software-updates-samples). That
+build has the pipeline hooks (`AZ_IOT_BUILD_SAMPLES_WITH_PIPELINE_HOOKS=ON`), so the sample stops once
+the update's final report is settled; in a build without them it runs as
+described above.
+
 ## Where to look in `main.c`
 
 | What | Where |
