@@ -63,6 +63,12 @@ typedef struct
   bool hub_connected;
   /* Provisioning sessions that reached CONNECTED after group setup. */
   int dps_sessions;
+  /* The newest subscription answer, copied; and messages received. */
+  int subscription_results;
+  az_iot_result subscription_status;
+  int32_t subscription_reason_code;
+  char subscription_reason[128];
+  int messages_received;
 } fixture;
 
 static fixture g_fx;
@@ -80,6 +86,38 @@ static void on_publish(const az_iot_publish_result* result, void* user_ctx)
   }
   record->reason[n] = '\0';
   record->done = 1;
+}
+
+static void on_message(const az_iot_mqttv5_custom_topic_received_message* message, void* user_ctx)
+{
+  fixture* fx = (fixture*)user_ctx;
+  fx->messages_received++;
+  printf("[e2e] message on '%s'\n", message->topic);
+}
+
+static void on_subscription(
+    const az_iot_mqttv5_custom_topic_subscription_result* result,
+    void* user_ctx)
+{
+  fixture* fx = (fixture*)user_ctx;
+  fx->subscription_results++;
+  fx->subscription_status = result->status;
+  fx->subscription_reason_code = result->reason_code;
+  size_t n = result->reason_string == NULL ? 0
+      : result->reason_string_len < sizeof(fx->subscription_reason) - 1
+      ? result->reason_string_len
+      : sizeof(fx->subscription_reason) - 1;
+  if (n > 0)
+  {
+    memcpy(fx->subscription_reason, result->reason_string, n);
+  }
+  fx->subscription_reason[n] = '\0';
+  printf(
+      "[e2e] subscription '%s': status %d, reason code 0x%02x, '%s'\n",
+      result->topic_filter,
+      (int)result->status,
+      (unsigned)result->reason_code,
+      fx->subscription_reason);
 }
 
 static void on_telemetry_sent(az_iot_result status, void* user_ctx)
@@ -207,7 +245,8 @@ static int group_setup(void** state)
     fprintf(stderr, "[e2e] state observer registration failed\n");
     return -1;
   }
-  if (az_iot_mqttv5_custom_topic_client_init(&g_fx.custom, &g_fx.dev.conn, NULL) != AZ_IOT_OK)
+  const az_iot_mqttv5_custom_topic_client_options options = { on_message, on_subscription, &g_fx };
+  if (az_iot_mqttv5_custom_topic_client_init(&g_fx.custom, &g_fx.dev.conn, &options) != AZ_IOT_OK)
   {
     fprintf(stderr, "[e2e] custom topic client init failed\n");
     return -1;
@@ -483,6 +522,43 @@ static void publishing_continues_after_a_refusal(void** state)
   assert_int_equal(record->status, AZ_IOT_OK);
 }
 
+/*
+ * A filter no topic group lets the device subscribe to is refused with SUBACK 0x87 (not
+ * authorized): reported to on_subscription, not sent again, and the session stays up. The filter
+ * is outside the hub's topic templates, so this holds once the hub supports topic group
+ * subscriptions too.
+ */
+static void a_subscription_no_topic_group_allows_is_refused(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  const int drops = fx->hub_drops;
+  const int results = fx->subscription_results;
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_subscribe(
+          &fx->custom, "e2e-unlisted/{deviceId}/#", AZ_IOT_MQTT_QOS_1),
+      AZ_IOT_OK);
+
+  for (time_t start = time(NULL);
+       fx->subscription_results == results && (time(NULL) - start) < E2E_ACK_TIMEOUT_S;)
+  {
+    pump(fx);
+  }
+  assert_int_equal(fx->subscription_results, results + 1);
+  assert_int_equal(fx->subscription_status, AZ_IOT_ERR_SUBSCRIPTION_REFUSED);
+  assert_int_equal(fx->subscription_reason_code, 0x87);
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_unsubscribe(&fx->custom, "e2e-unlisted/{deviceId}/#"),
+      AZ_IOT_ERR_NOT_FOUND);
+  assert_int_equal(fx->hub_drops, drops);
+  assert_int_equal(fx->dev.conn_state, AZ_IOT_CONN_STATE_CONNECTED);
+
+  publish_record* record;
+  (void)publish_and_watch(fx, "e2e/{deviceId}/after-subscribe", AZ_IOT_MQTT_QOS_1, 1, &record);
+  assert_true(record->done);
+  assert_int_equal(record->status, AZ_IOT_OK);
+  assert_int_equal(fx->messages_received, 0);
+}
+
 /** @brief QoS 1 publish of @p topic with one property; asserts the PUBACK and the routed check. */
 static void assert_accepted_and_routed(fixture* fx, const char* topic)
 {
@@ -678,6 +754,7 @@ int main(void)
     cmocka_unit_test(a_topic_no_template_allows_is_refused),
     cmocka_unit_test(another_device_id_is_refused),
     cmocka_unit_test(publishing_continues_after_a_refusal),
+    cmocka_unit_test(a_subscription_no_topic_group_allows_is_refused),
     cmocka_unit_test(formatted_device_id_template_is_routed),
     cmocka_unit_test(topic_at_max_length_is_accepted),
     cmocka_unit_test(topic_at_max_levels_is_accepted),
