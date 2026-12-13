@@ -176,7 +176,10 @@ is no `IOTHUB_SERVICE_ACCESS_TOKEN`) and `AZ_IOT_TRUSTED_CA`):
   QoS 1 and QoS 0 publishes to those templates reach the events endpoint; a topic no template
   allows and another device's id are refused without disconnecting; a `{deviceId}` template formats
   to the connected id; a topic at exactly 256 bytes or 15 levels is accepted and one past either is
-  refused locally (`AZ_IOT_ERR_INVALID_ARG`); several user properties are accepted (body routed).
+  refused locally (`AZ_IOT_ERR_INVALID_ARG`); several user properties are accepted (body routed); a
+  subscription to a filter outside every topic group is refused with SUBACK 0x87, reported to
+  `on_subscription`, and the session stays up. Receiving on a granted subscription is not tested
+  yet: the hub does not grant topic group subscriptions.
   `ci-c-e2e-mqttv5`.
   `AZ_IOT_E2E_SKIP_CUSTOM_TOPIC_ROUTING` turns the routed checks into skips when nothing arrives.
 - [`e2e_mqttv5_twin_test.c`](../../tests/e2e/tests/e2e_mqttv5_twin_test.c) — desired properties
