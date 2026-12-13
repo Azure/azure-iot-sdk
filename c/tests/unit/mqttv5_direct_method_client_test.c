@@ -170,18 +170,17 @@ typedef struct parsed_result
 static uint64_t take_varint(const uint8_t* in, size_t len, size_t* pos)
 {
   uint64_t value = 0;
-  for (unsigned shift = 0; shift < 64; shift += 7)
+  unsigned shift = 0;
+  uint8_t b;
+  do
   {
+    assert_true(shift < 64); /* at most 10 bytes */
     assert_true(*pos < len);
-    uint8_t b = in[(*pos)++];
+    b = in[(*pos)++];
     value |= (uint64_t)(b & 0x7Fu) << shift;
-    if ((b & 0x80u) == 0)
-    {
-      return value;
-    }
-  }
-  fail_msg("varint longer than 10 bytes");
-  return 0;
+    shift += 7;
+  } while ((b & 0x80u) != 0);
+  return value;
 }
 
 /* MethodResult { outcome = 1, status = 2, payload = 3 }, from a recorded PUBLISH. */
