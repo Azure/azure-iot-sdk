@@ -14,8 +14,7 @@
  *   its sources by listing files rather than by running a generator, and would
  *   pull in google/protobuf/timestamp.proto purely for Exec.exec_start, the one
  *   field the protocol declares observability-only and this SDK never reads.
- *   The connection client already encodes presence.proto the same way
- *   (presence_encode_birth in core/connection_client.c).
+ *   The twin client encodes twin.proto the same way (core/internal/proto3.h).
  *
  * Everything below is allocation-free and bounds-checked. Decoders produce
  * zero-copy views into the caller's buffer, valid for as long as that buffer

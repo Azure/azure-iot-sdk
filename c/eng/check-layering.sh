@@ -57,7 +57,7 @@ report_pattern \
     "${root_dir}/src/core"
 report_pattern \
     "mqttv3 public headers expose an mqttv5-only construct" \
-    "az_iot_mqtt_user_property|correlation_data|twin_push|method_probe|ready_handshake" \
+    "az_iot_mqtt_user_property|correlation_data|method_probe|ready_handshake" \
     "${root_dir}/inc/azure/iot/mqttv3"
 report_pattern \
     "mqttv5 public headers expose an mqttv3-only construct" \

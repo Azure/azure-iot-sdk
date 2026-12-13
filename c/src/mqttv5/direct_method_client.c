@@ -540,7 +540,7 @@ static void handle_probe(
     }
     else if (RI(slot).in_use && !RI(slot).probe_ack_published)
     {
-      /* Typically between CONNACK and the birth-ack, or every PUBACK slot is in
+      /* Typically between CONNACK and its SUBACK, or every PUBACK slot is in
        * use. The probe was already acknowledged to the broker, so dropping the
        * answer would lose the invocation; it goes out on a later CONNECTED,
        * PUBACK or do_work() instead. */
@@ -880,8 +880,8 @@ static az_iot_result bind_topics(void* owner, az_iot_connection_client* conn)
     return AZ_IOT_ERR_INTERNAL;
   }
 
-  /* No SUBSCRIBE: ih/{device_id}/dev/# from the presence handshake already
-   * covers this. */
+  /* No SUBSCRIBE: the connection's ih/{device_id}/dev/# subscription covers
+   * this. */
   return az_iot_connection_client__register_inbound_handler(
       conn, DI(client).inbound_topic, on_method_message, client);
 }
@@ -1275,7 +1275,7 @@ az_iot_result az_iot_mqttv5_direct_method_respond(
   }
   if (!az_iot_connection_client__is_connected(DI(dm).conn))
   {
-    /* The handler may have run between CONNACK and the birth-ack: the slot is
+    /* The handler may have run between CONNACK and its SUBACK: the slot is
      * kept and the result sent on the next CONNECTED. */
     AZ_IOT_LOG_INFOF(
         AZ_IOT_LOG_COMPONENT_MQTTV5_DIRECT_METHOD,

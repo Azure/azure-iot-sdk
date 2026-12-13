@@ -181,7 +181,6 @@ int e2e_device_connect_with(e2e_device* dev, const e2e_device_connect_options* o
   copts.proxy.port = dev->proxy_port;
   copts.proxy.username = dev->proxy_username;
   copts.proxy.password = dev->proxy_password;
-  copts.twin_push.push_desired = opts != NULL && opts->twin_push_desired;
   if (opts != NULL)
   {
     if (opts->saved_hub != NULL)
@@ -207,8 +206,8 @@ int e2e_device_connect_with(e2e_device* dev, const e2e_device_connect_options* o
       copts.dps.max_hub_connect_attempts_before_reprovision
           = opts->max_hub_connect_attempts_before_reprovision;
     }
+    copts.session_continuity = opts->session_continuity;
   }
-  copts.twin_push.push_reported = opts != NULL && opts->twin_push_reported;
   copts.workspace = dev->connection_workspace;
   copts.workspace_size = sizeof(dev->connection_workspace);
   /* The MQTT adapter this build of the suite uses (see tests/e2e/CMakeLists.txt). */

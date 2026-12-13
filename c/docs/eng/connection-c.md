@@ -36,7 +36,7 @@ This document describes the target lifecycle. Not all of it is coded yet, so eve
 | **Connection profile** | What the device is connected to, as declared by DPS: `classic` or `mqttV5` (`az_iot_connection_profile`). Not caller-settable. |
 | **Generation** | The feature-client family selected by the profile: `mqttv3` (`classic`) or `mqttv5` (mqttV5). |
 | **Role** | Which endpoint/protocol the current MQTT session targets (`az_iot_mqtt_role`): `DPS` (v3.1.1), `HUB_MQTT_V3` (v3.1.1), `HUB_MQTT_V5` (v5). |
-| **Phase** | Internal sub-step inside a state — DPS phases and presence (birth) phases. Not user-visible. |
+| **Phase** | Internal sub-step inside a state — the DPS phases. Not user-visible. |
 | **Provisioning** | Obtaining a hub assignment from DPS. |
 | **Onboarding** | Everything that happens against the DPS gateway under *onboarding auth*: the bootstrap update check, the CSR, and registration itself. |
 | **Renewal** | The recurring, post-provisioning counterpart under *operational auth*: certificate re-issuance and the periodic software update check. |
@@ -62,7 +62,7 @@ stateDiagram-v2
     SETTING_UP --> RETRY_PENDING: local step failed
     SETTING_UP --> FAULTED: local step failed, reconnect disabled
     SETTING_UP --> IDLE: open() step failed
-    CONNECTING --> CONNECTED: CONNACK ok, handshake done
+    CONNECTING --> CONNECTED: CONNACK ok, required SUBACKs in
     CONNECTING --> RETRY_PENDING: error, drop or timeout
     CONNECTING --> FAULTED: error, reconnect disabled
     CONNECTING --> IDLE: drop, reconnect disabled
@@ -162,16 +162,14 @@ sequenceDiagram
     end
     Conn->>Conn: HUB state = CONNECTING
     Conn->>Hub: MQTT CONNECT (role-specific username, TLS mutual auth)
-    Hub-->>Conn: CONNACK
+    Hub-->>Conn: CONNACK (Session Present)
 
-    alt role = HUB_MQTT_V5 (MQTT v5)
+    opt role = HUB_MQTT_V5, unless the broker kept a session that already granted it
         Conn->>Hub: SUBSCRIBE ih/{device_id}/dev/# (QoS 1)
         Hub-->>Conn: SUBACK
-        Conn->>Hub: PUBLISH birth (type=birth:1, correlation = connect nonce)
-        Hub-->>Conn: birth-ack on ih/{device_id}/dev/presence (nonce echoed)
     end
 
-    opt persistent filters exist for this role
+    opt persistent filters not yet granted on this session (all of them on MQTTv3)
       Conn->>Hub: re-SUBSCRIBE persistent filters
       Hub-->>Conn: SUBACK each required filter
     end
@@ -181,11 +179,15 @@ sequenceDiagram
 
 Key ordering guarantees that both clients must honour:
 
-1. `CONNECTED` is announced **after** the birth handshake (MQTTv5) and **after** every required
-  persistent subscription has been SUBACKed, so a feature client never observes `CONNECTED` while
-  its topic filters are missing. MQTTv5 feature delivery uses the single
-  `ih/{device_id}/dev/#` presence wildcard; MQTTv3 feature filters and application custom topics
-  use the persistent-subscription registry.
+1. `CONNECTED` is announced **after** every required SUBSCRIBE sent on connect has been SUBACKed
+  (on MQTTv5, `ih/{device_id}/dev/#` included), so a feature client never observes `CONNECTED`
+  while its topic filters are missing. `begin_feature_subscriptions(c, session_present)` sends them
+  after a successful CONNACK and gates `CONNECTED` on the `FAILS_SESSION` ones (the `dev/#` filter
+  is always gated); `announce_connected()` runs at the CONNACK when nothing gated was sent, e.g. an
+  MQTTv5 session the broker kept with every filter already granted. MQTTv5 features receive through
+  that single wildcard and publish every non-telemetry message on `ih/{device_id}/srv`
+  (`AZ_IOT_SERVICE_BOUND_TOPIC_SUFFIX`; telemetry on `ih/{device_id}/srv/telemetry`); MQTTv3 feature
+  filters and application custom topics use the persistent-subscription registry.
 
 2. **One MQTT session at a time.** `dps_apply_deferred()` keeps the DPS session after a successful
    assignment while `dps_refs_held()` — a feature client wants it (`dps_session_wanted`, set by
@@ -268,6 +270,18 @@ Both hub roles honour `opts.session_continuity` (`DEFAULT` / `RESUME` / `CLEAN`)
 provisioning service does not implement session persistence at all, so honouring a request for it
 would promise something the service does not do.
 
+An MQTTv5 hub CONNECT also carries:
+
+- **User name** `correlationId=<32 lowercase hex>&api-version=<AZ_IOT_HUB_MQTT_V5_API_VERSION>&clientVersion=c%2F<version>`,
+  built by `build_hub_mqtt_v5_username()`. The correlation id is a fresh UUIDv4 per attempt, logged at
+  INFO with the attempt and kept nowhere else. `AZ_IOT_HUB_MQTT_V5_API_VERSION` (in `connection_client.c`)
+  is the placeholder `2026-12-10` until the service publishes the protocol 2.0 value. A user name
+  that does not fit `AZ_IOT_MQTT_USERNAME_BUF` fails the attempt with `AZ_IOT_ERR_NOT_ENOUGH_SPACE`.
+- **Maximum Packet Size** of none or at least 160 KiB, which the hub requires: the broker drops a
+  larger packet without telling anyone, so a large direct-method request or twin GET response would
+  just time out. az_mqtt advertises `mqtt_limits.receive_buffer_size`, Paho advertises none, and the
+  samples use 160 KiB (`SAMPLE_MQTT_RECEIVE_BUFFER_SIZE`).
+
 Why each one:
 
 - **DPS starts clean.** Provisioning does not support persistent sessions — it treats every session
@@ -283,9 +297,9 @@ Why each one:
   already had before the terms were set explicitly.
 - **MQTTv5 resumes, with an expiry.** Session continuity on this generation is a **transport
   efficiency choice, not a correctness one**: the backend never reads `clean_start` or
-  `session_present`, the device publishes birth on every connection, and every feature protocol is
+  `session_present`, and every feature protocol is
   correct even if each connect started a fresh session. What resuming buys is the broker's QoS 1
-  redelivery across a transient drop and a re-subscribe saved. Both halves are required — a session
+  redelivery across a transient drop and the `ih/{device_id}/dev/#` SUBSCRIBE saved. Both halves are required — a session
   asked to expire the instant the connection closes is gone before any reconnect could resume it —
   which is why the expiry is set rather than left at 0.
 
@@ -300,8 +314,10 @@ Four rules that hold everywhere:
   from a device-authored will message, and taking the slot would deny the application its own
   "device went away" signal. It is never put on a provisioning session, whatever that session's
   lifetime: nothing consumes a will published there.
-- **`Session Present` drives no decision.** It is not exposed to the application; on `HUB_MQTT_V5` it
-  is carried on the birth message as a diagnostic. No feature client tears down state because of it.
+- **`Session Present` drives one decision only: the subscription restore.** On `HUB_MQTT_V5`, a
+  filter granted earlier on the session the broker kept (Session Present 1) is not sent again; with
+  Session Present 0, or on `HUB_MQTT_V3`, every filter is. It is not exposed to the application, and
+  no feature client tears down state because of it.
 - A Will Delay only means something while the session is alive, so on `HUB_MQTT_V5` the session expiry
   is raised to cover a delay longer than it; MQTT 5 ends the delay at whichever comes first.
 
@@ -327,7 +343,7 @@ flowchart TB
     B -->|"mqttV5"| D["AZ_IOT_CONNECTION_PROFILE_MQTT_V5<br/>MQTT 5, role HUB_MQTT_V5"]
     B -->|"anything else"| E["AZ_IOT_CONNECTION_PROFILE_UNKNOWN"]
     C --> F["mqttv3 feature clients"]
-    D --> G["mqttv5 feature clients<br/>+ presence handshake<br/>+ software updates channel"]
+    D --> G["mqttv5 feature clients<br/>+ dev/# subscription<br/>+ software updates channel"]
     E --> H["Connection fails:<br/>AZ_IOT_ERR_CONNECTION_PROFILE_UNSUPPORTED<br/>raw string still readable"]
 ```
 
@@ -377,7 +393,7 @@ sequenceDiagram
     participant Conn as Connection client
     participant App
 
-    Hub--xConn: transport drop / CONNACK error / birth timeout
+    Hub--xConn: transport drop / CONNACK error / SUBACK timeout
     Conn->>Conn: teardown_active() (destroy adapter, drop pending PUBACKs, reset phases)
     alt user called close()
         Conn->>Conn: state = IDLE
@@ -425,8 +441,8 @@ Reset points differ per ladder:
 | Event | Effect |
 | --- | --- |
 | DPS registration succeeds | `DPS` and `HUB` reset; identity ladders untouched; `hub_newly_assigned` set |
-| Hub CONNACK succeeds (before the MQTTv5 birth handshake) | `HUB` resets; `DPS` untouched |
-| `HUB:CONNECTED` (after the birth-ack on MQTTv5) | identity ladders reset; `hub_newly_assigned` cleared |
+| Hub CONNACK succeeds | `HUB` resets; `DPS` untouched |
+| `HUB:CONNECTED` (after the required SUBACKs) | identity ladders reset; `hub_newly_assigned` cleared |
 | `dps.max_hub_connect_attempts_before_reprovision` crossed | `DPS` resets, so the first registration attempt waits `initial_delay_ms` |
 | `open()` / `close()` | all ladders reset |
 
@@ -460,18 +476,15 @@ CONNACK; the `DPS` counter only when registration succeeds.
 - Unexpected transport disconnect or adapter error while `CONNECTING` or `CONNECTED`.
 - A reconnect attempt that cannot even start the session: `start_connect_attempt()` (or `dps_start()`
   when re-provisioning) returning non-OK schedules another reconnect rather than faulting.
-- Any failure in the MQTTv5 presence handshake, not only its timeout: `presence_start()` failing
-  after CONNACK, the presence SUBACK arriving with a failure status, and `presence_publish_birth()`
-  failing all clear the phase and reconnect.
-- An MQTTv5 presence step that does not complete in time. `presence.deadline_ms` is armed at CONNACK
-  for the SUBACK (`subscription_ack_deadline()`: `subscription_ack_timeout_seconds`, default
-  `AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS`) and re-armed after the birth PUBLISH for the
-  birth-ack, and checked in `do_work()`. On expiry the session is ended with a DISCONNECT (a
-  planned hub session end, below), then reconnected. The birth-ack timeout escalates with
-  `presence.consecutive_birth_ack_timeouts`: attempt N waits
-  `az_iot_defensive_timeout__ms(N, random)` — a 5, 6, 8, then 10 min base plus a uniform 0–5 min
-  jitter. The count grows in `teardown_active()` when a BIRTH wait ends at or past its deadline (timeout, or a DISCONNECTED or ERROR drained first; not a missed SUBACK) and is cleared by
-  `open()` and by a birth-ack that arrives in time.
+- A required SUBSCRIBE that fails: `subscribe()` returns an error, the SUBACK is a transient refusal
+  (`fail_subscription_restore()`), or the gate's SUBACKs miss `subscription_gate.deadline_ms`
+  (`subscription_ack_deadline()`: `subscription_ack_timeout_seconds`, default
+  `AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS`), checked in `do_work()`; the `process_loop()`
+  wait ends by that deadline. A refusal the broker will repeat faults instead ([§9.3](#93-suback-mapping)). On MQTTv5 this
+  covers `ih/{device_id}/dev/#`, including the re-SUBSCRIBE of
+  `az_iot_connection_client__recheck_device_bound_subscription()`: when this connection skipped the
+  SUBSCRIBE, the first twin request that times out sends it once more, gated the same way
+  (`device_bound_subscription.recheck`: `NONE`, `AVAILABLE`, `USED`; one per connection).
 - A SAS renewal or an end for a provisioning session first settles: `start_settled_hub_session_end()`
   arms `planned_hub_session_end.drain_deadline` (`HUB_SESSION_SETTLE_TIMEOUT_MS`; for a SAS renewal
   also not past `hub_session_token_expiry_ms` or `_unix_seconds`, the expiry of the token the session
@@ -489,14 +502,14 @@ CONNACK; the `DPS` counter only when registration succeeds.
 - A planned hub session end: `start_planned_hub_session_end()` sends DISCONNECT and arms
   `planned_hub_session_end.disconnect_deadline` (`PLANNED_DISCONNECT_TIMEOUT_MS`); the DISCONNECTED
   event (unless an identity refusal) or the deadline calls `finish_planned_hub_session_end()`.
-  Reason `AZ_IOT_OK` (SAS token renewal) reconnects at once; a failure (a presence timeout, or a
-  feature client's `az_iot_connection_client__end_hub_session()`, e.g. the mqttv5 twin-push
-  timeout) goes through `end_hub_session_with_failure()`: reconnect under the policy, else FAULTED.
+  Reason `AZ_IOT_OK` (SAS token renewal) reconnects at once; a failure (a feature client's
+  `az_iot_connection_client__end_hub_session()`) goes through `end_hub_session_with_failure()`:
+  reconnect under the policy, else FAULTED.
   An end for a provisioning session (`for_provisioning_session`, from `__dps_session_ensure()`) waits
   instead: `HUB:RETRY_PENDING`, reason `AZ_IOT_OK`, no retry, until no provisioning session is in
   use; an ERROR during it ends it the same way. It counts toward no ladder or threshold.
   One planned end at a time: a renewal waits for one in progress (and its deadlines do not shorten
-  the wait), and a request during one is absorbed. Presence events after it starts are ignored. A malformed birth-ack is ignored (left to the timeout). A presence SUBACK or birth-ack whose deadline passed before the `do_work()` pass dispatching it began is a miss, left to the timeout (`__deadline_passed_before_pass()`; the mqttv5 twin-push wait uses the same rule, so a miss is declared by the first pass begun past its deadline); the `process_loop()` wait ends by those deadlines until a planned end starts.
+  the wait), and a request during one is absorbed.
   `close()` during one sends no other DISCONNECT; its completion, an ERROR, or its bound settles
   IDLE. An ERROR during a failure's end finishes it with that failure; an identity refusal in the
   same batch keeps its recovery path. A feature client calls `end_hub_session()` from its feature observer's TICK, outside
@@ -550,7 +563,7 @@ cleared before the attempt **only when a cached assignment exists**, so a failin
 back to an ordinary hub retry rather than looping through provisioning; with no cached assignment
 the demand survives and the next retry provisions again.
 
-Every trigger above is conditional on `reconnect_enabled()`. With no retry policy, CONNACK, presence
+Every trigger above is conditional on `reconnect_enabled()`. With no retry policy, CONNACK, subscription
 and adapter failures transition to `FAULTED`; a transport disconnect transitions to `IDLE`.
 
 §9 classifies every failure this client can see, including the ones that are retried here but
@@ -563,17 +576,17 @@ checked before backoff is scheduled.
 
 | Item | Preserved | Behaviour |
 | --- | --- | --- |
-| Persistent subscriptions | Yes | Re-issued on reconnect. Every required filter must be SUBACKed before `CONNECTED`; a missing SUBACK expires on the configured deadline and retries as a transient failure. |
+| Persistent subscriptions | Yes | Re-issued on reconnect, except on MQTTv5 a filter already granted on the session the broker kept. Every required filter must be SUBACKed before `CONNECTED`; a missing SUBACK expires on the configured deadline and retries as a transient failure. |
 | Assigned hub host / device id | Yes | Cached after the first DPS assignment. |
 | Connection profile | Yes | Re-resolved from the new assignment. A change of generation faults with `AZ_IOT_ERR_CONNECTION_PROFILE_MISMATCH`; the application rebuilds its feature clients (§4). |
 | Operational certificate | Yes | Owned by the certificate provider, reloaded on each attempt. |
 | Software updates workflow state | Yes | Owned by the software updates engine and persisted, so an install survives a reconnect and a reboot. |
 | Reconnect attempt counter | Reset on success | Incremented per failed attempt. |
 | In-flight QoS 1 PUBACKs | No | Packet ids belong to the destroyed adapter; callers must re-send. |
-| Twin GET/PATCH, method responses, telemetry in flight | No | Feature clients must re-issue; the twin clients send an unanswered GET again on the next session and fail a reported patch with `AZ_IOT_ERR_NOT_CONNECTED`. |
+| Twin GET/PATCH, method responses, telemetry in flight | No | Feature clients must re-issue; the twin clients send an unanswered GET again on the next session and fail a reported patch with `AZ_IOT_ERR_NOT_CONNECTED`. The mqttv5 twin client also sends a desired snapshot GET on each `HUB:CONNECTED` when it has a desired handler. |
 | MQTTv3 desired-property patches sent while disconnected | No | IoT Hub does not queue them, and the SDK does not fetch the twin on reconnect. The application calls `az_iot_mqttv3_twin_client_get()` if it needs the current desired state. |
 | Software updates status report not yet acked | Terminal: yes | Retried until the service accepts or permanently rejects it; idempotent on `workflowId`. After repeated DPS session loss it is abandoned for the process. A terminal report stays owed (in durable storage when persistence is configured) and is re-sent later (next device-properties update, or after restart and resume); an in-progress report is not replayed, the next reporting point sends current state. |
-| Presence (birth) phase | No | Restarted with a freshly generated nonce. |
+| MQTTv5 subscription grants | In process memory | `device_bound_subscription.granted` and each registry entry's `granted`: the broker granted the filter on the current MQTT session. Never stored durably. `forget_subscription_grants()` clears them all on Session Present 0 (or any `HUB_MQTT_V3` CONNACK), a refused CONNACK, a new attempt whose previous CONNECT got no CONNACK (`device_bound_subscription.connack_awaited`), and an identity change (a DPS assignment to another host or device id, or the hostname / device-id setters). |
 | DPS phase | No | Not re-run on an ordinary reconnect: the cached assignment is reused. It is re-run only when `needs_reprovision` is set — a CONNACK identity rejection in `REPROVISION` mode, `az_iot_connection_client_request_reprovision()`, the `max_hub_connect_attempts_before_reprovision` threshold, or `reject_assignment()`. When it does re-run it restarts from `DPS_CONNECTING`. |
 | In-flight CSR operation | No | The session end fails it with `AZ_IOT_ERR_NOT_CONNECTED`: its response would have come on that session. Resubmit with the same request id once reconnected. `AZ_IOT_ERR_TIMEOUT` fires at `opts.csr_response_timeout_ms` (120 s by default, re-armed on each `202`); `az_iot_connection_client_cancel_csr()` ends it early. The request is published from a reserved PUBACK slot; a rejected PUBACK fails the operation at once. |
 
@@ -838,9 +851,7 @@ flowchart TB
     PROFILE -->|"mqttV5 - mqttv5"| CRED["Load credential:<br/>operational, else bootstrap"]
 
     CRED --> CONNECTING["CONNECTING<br/>MQTT CONNECT + mutual TLS"]
-    CONNECTING --> BIRTH["Presence handshake<br/>mqttv5 only"]
-    BIRTH --> SUBS["Replay persistent subscriptions"]
-    CONNECTING --> SUBS
+    CONNECTING --> SUBS["Restore subscriptions<br/>mqttv5: dev/# + registry, skipped<br/>if granted on a kept session"]
     SUBS --> CONNECTED["CONNECTED"]
 
     CONNECTED --> CRENEW["Cert renewal:<br/>send_csr, 202 then 200"]
@@ -892,7 +903,7 @@ connection failure path:
 | `AZ_IOT_ERR_INVALID_ARG` | A caller argument was rejected at the SDK boundary, or a bound was exceeded that is a caller error. |
 | `AZ_IOT_ERR_NOT_INITIALIZED` | The operation needs a live adapter and there is none. |
 | `AZ_IOT_ERR_NOT_CONNECTED` | Substituted as the reason when a disconnect carries no status of its own. |
-| `AZ_IOT_ERR_TIMEOUT` | A deadline expired — birth-ack, CSR operation. |
+| `AZ_IOT_ERR_TIMEOUT` | A deadline expired — subscription gate SUBACK, CSR operation. |
 | `AZ_IOT_ERR_PROTOCOL` | A service payload could not be parsed. |
 | `AZ_IOT_ERR_MQTT` | The catch-all for transport and broker failures. **The great majority of wire failures land here**, including every CONNACK code that is not an identity refusal, every SUBACK refusal the broker may not repeat, and every PUBACK failure that is not `AZ_IOT_ERR_PUBLISH_REFUSED` or quota exceeded. |
 | `AZ_IOT_ERR_DPS` | Registration returned a failed or disabled status. |
@@ -902,7 +913,7 @@ connection failure path:
 | `AZ_IOT_ERR_NOT_FOUND` | A required field was absent from a service payload. |
 | `AZ_IOT_ERR_INTERNAL` | A dependency call failed in a way the SDK cannot attribute. |
 | `AZ_IOT_ERR_IDENTITY_REJECTED` | The broker refused *who the device claims to be*. From the hub, retried on `identity_recovery` (§5.2). |
-| `AZ_IOT_ERR_SUBSCRIPTION_REFUSED` | A SUBACK carried a code the broker will repeat. Terminal even when a reconnection policy is configured on a `FAILS_SESSION` persistent subscription; the DPS and presence paths retry it ([§9.5](#95-the-realization-table)). |
+| `AZ_IOT_ERR_SUBSCRIPTION_REFUSED` | A SUBACK carried a code the broker will repeat. Terminal even when a reconnection policy is configured on a `FAILS_SESSION` persistent subscription and on the MQTTv5 `ih/{device_id}/dev/#` subscription; the DPS path retries it ([§9.5](#95-the-realization-table)). |
 | `AZ_IOT_ERR_CREDENTIAL_INCOMPLETE` | The certificate provider returned material the adapter cannot use — a certificate with no key, or a key URI with no engine or provider to resolve it. Caught before the connect, so the device gets this instead of an opaque TLS failure seconds later. |
 | `AZ_IOT_ERR_CONNECTION_PROFILE_UNSUPPORTED` | DPS assigned a `connectionProfile` this build does not know. |
 | `AZ_IOT_ERR_CONNECTION_PROFILE_MISMATCH` | A feature client of one generation was attached to a connection of the other. |
@@ -955,7 +966,8 @@ is subject to the same "do not flatten codes" rule.
 | v3.1.1 `0x80 Failure` | `AZ_IOT_ERR_SUBSCRIPTION_REFUSED` | No reason code exists to consult. The classification comes from what an MQTTv3 device can subscribe to — a topic set fixed at compile time — which makes a refusal a property of the filter rather than of the moment. |
 | Any code, with a version the function does not know | `AZ_IOT_ERR_MQTT` | Same reasoning as the CONNACK mapper. |
 
-`AZ_IOT_ERR_SUBSCRIPTION_REFUSED` on a `FAILS_SESSION` persistent subscription is the only failure
+`AZ_IOT_ERR_SUBSCRIPTION_REFUSED` on a `FAILS_SESSION` persistent subscription, or on the MQTTv5
+`ih/{device_id}/dev/#` subscription, is the only failure
 that is **terminal even when a reconnection policy is configured** (`fail_subscription_restore()`): reconnecting would re-issue the same filter,
 be refused again, and leave the device cycling forever without saying why.
 
@@ -971,6 +983,7 @@ a slow path. Constants are `#ifndef`-guarded and can be raised at build time, ex
 | --- | --- | --- | --- |
 | `limits.max_pending_publishes` | 16 | QoS-1 publishes awaiting a PUBACK **with an ack callback**: per-feature-client reservations plus a shared pool | `AZ_IOT_ERR_BUSY` when the caller's pool is full — nothing is sent; a reservation that does not fit fails with `AZ_IOT_ERR_NOT_ENOUGH_SPACE`, one whose slots publishes in flight occupy with `AZ_IOT_ERR_BUSY` |
 | `limits.max_persistent_subscriptions` | 8 | Persistent subscription registry | `AZ_IOT_ERR_NOT_ENOUGH_SPACE` |
+| Subscription gate ack slots | `max_persistent_subscriptions` + 1 | SUBACKs outstanding at once: one per registry entry, plus one for the MQTTv5 `ih/{device_id}/dev/#` | — (sized so it cannot overflow) |
 | `AZ_IOT_PERSISTENT_SUB_TOPIC_MAX` | 128 | Persistent topic-filter string | `AZ_IOT_ERR_INVALID_ARG` |
 | `limits.max_feature_observers` | 10 | Feature-client observers: state, session end, publish completion, tick (re-adding the same `(cb, user_ctx)` replaces its events) | `AZ_IOT_ERR_NOT_ENOUGH_SPACE` |
 | `limits.max_inbound_handlers` | 8 | Inbound dispatch table ([az_iot_dispatch.h](../../inc/azure/iot/az_iot_dispatch.h)) | `AZ_IOT_ERR_NOT_SUPPORTED` |
@@ -979,7 +992,6 @@ a slow path. Constants are `#ifndef`-guarded and can be raised at build time, ex
 | `AZ_IOT_DPS_DEVICE_ID_BUF` | 128 | Assigned device id | as above |
 | `AZ_IOT_DPS_TOPIC_BUF` | 256 | DPS register / query publish topic | `AZ_IOT_ERR_INTERNAL` |
 | `AZ_IOT_MQTT_USERNAME_BUF` | 256 | Hub username | MQTTv5: `AZ_IOT_ERR_NOT_ENOUGH_SPACE`. MQTTv3: no error — the connect proceeds without a username. |
-| `AZ_IOT_PRESENCE_TOPIC_BUF` | 256 | Presence topics | `AZ_IOT_ERR_NOT_ENOUGH_SPACE` |
 | `AZ_IOT_CONNECTION_PROFILE_RAW_BUF` | 64 | Raw `connectionProfile` string, NUL included (63 bytes of payload) | Truncated, resolves to UNKNOWN, then `AZ_IOT_ERR_CONNECTION_PROFILE_UNSUPPORTED` |
 | `AZ_IOT_CSR_PAYLOAD_BUFFER_MIN` | 8448 | Recommended size for the caller-supplied CSR payload buffer; smaller works for small keys | `AZ_IOT_ERR_NOT_ENOUGH_SPACE` when the CSR does not fit; an empty buffer is refused at `open()` |
 | `CSR_MAX_BASE64` | 8192 | Base64 CSR body ([connection_client.c](../../src/core/connection_client.c)) | `AZ_IOT_ERR_INVALID_ARG` |
@@ -994,8 +1006,7 @@ a slow path. Constants are `#ifndef`-guarded and can be raised at build time, ex
 | CSR slot | 1 | In-flight hub CSR renewals | `AZ_IOT_ERR_BUSY` |
 | `AZ_IOT_DEFAULT_CONNECT_TIMEOUT_SECONDS` | 30 | Connect attempt, hub and DPS alike | Adapter-reported failure → `AZ_IOT_ERR_MQTT` |
 | `AZ_IOT_DEFAULT_KEEP_ALIVE_SECONDS` | 30 | MQTT keep-alive in CONNECT | — |
-| `AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS` | 60 | The subscription gate and the MQTTv5 presence SUBACK: how long the SUBACKs of one batch may take | `AZ_IOT_ERR_TIMEOUT` |
-| `az_iot_defensive_timeout__ms()` | 5–15 min | MQTTv5 birth-ack: 5, 6, 8, then 10 min base per consecutive miss, plus 0–5 min jitter | `AZ_IOT_ERR_TIMEOUT` |
+| `AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS` | 60 | The subscription gate, the MQTTv5 `ih/{device_id}/dev/#` SUBSCRIBE included: how long the SUBACKs of one batch may take | `AZ_IOT_ERR_TIMEOUT` |
 | `AZ_IOT_DPS_HOLD_TIMEOUT_MS` | 60000 | How long registration may be held for a pre-registration exchange | the hold expires and registration proceeds |
 | `AZ_IOT_DEFAULT_MAX_HUB_CONNECT_ATTEMPTS_BEFORE_REPROVISION` | 50 | Consecutive hub connect failures before the client re-provisions | `needs_reprovision` set; not an error |
 | `AZ_IOT_DEFAULT_CSR_RESPONSE_TIMEOUT_MS` | 120000 | Default `opts.csr_response_timeout_ms`: hub CSR renewal, re-armed on each `202 Accepted` | `AZ_IOT_ERR_TIMEOUT` |
@@ -1017,7 +1028,7 @@ connection client itself, or a feature client.
 | Name resolution | Hostname does not resolve | `AZ_IOT_ERR_MQTT` | Paho → negative code → `az_iot_mqtt_connack_result()` | `DEFER_RECONNECT` if a policy is configured, else `DEFER_FAULT` | Indistinguishable from every other adapter-side failure. The Paho code is logged but not carried. |
 | Address selection | Dual-stack / IPv6-only failure | `AZ_IOT_ERR_MQTT` | as above | as above | Address iteration is Paho's, not the SDK's. |
 | Socket connect | Connection refused, unreachable, or connect timeout | `AZ_IOT_ERR_MQTT` | as above | as above | The 30 s connect timeout is passed to the adapter; expiry arrives as an ordinary connect failure. |
-| Established session | Reset by peer, or write to a half-closed socket | `AZ_IOT_ERR_NOT_CONNECTED` (substituted when the event carries no status) | Paho `connectionLost` → `AZ_IOT_MQTT_EVT_DISCONNECTED` | `DEFER_RECONNECT` unless `user_close` or no policy, in which case `DEFER_IDLE` | `teardown_active()` drops pending PUBACKs and resets the presence phase. |
+| Established session | Reset by peer, or write to a half-closed socket | `AZ_IOT_ERR_NOT_CONNECTED` (substituted when the event carries no status) | Paho `connectionLost` → `AZ_IOT_MQTT_EVT_DISCONNECTED` | `DEFER_RECONNECT` unless `user_close` or no policy, in which case `DEFER_IDLE` | `teardown_active()` drops pending PUBACKs and clears the subscription gate. |
 | Session bytes | Captive portal returns non-MQTT bytes | `AZ_IOT_ERR_MQTT` | Paho | reconnect | Paho rejects the bytes; the SDK sees an ordinary connect failure. |
 | Host clock | Certificate outside its validity window because the clock is wrong | `AZ_IOT_ERR_MQTT` | Paho → negative code | reconnect until the policy is exhausted | The OpenSSL reason is in the trace log via `ssl_error_cb`, not in the result. |
 | Host clock | Wall clock steps backwards | none | — | none | Correct today: every deadline uses `az_iot_time_mono_ms()`, a monotonic source. Backoff jitter is seeded from it, never driven by wall time. |
@@ -1037,13 +1048,13 @@ connection client itself, or a feature client.
 
 | Phase | Trigger | Surfaced as | Mapped by | SDK action | Notes / limits |
 | --- | --- | --- | --- | --- | --- |
-| CONNACK | Accepted | `AZ_IOT_OK` | adapter | MQTTv5: start the presence handshake, then the subscription gate. MQTTv3: straight to the subscription gate. `CONNECTED` once the gate settles. Attempt counter reset. | |
+| CONNACK | Accepted | `AZ_IOT_OK` | adapter | `begin_feature_subscriptions(c, session_present)`: SUBSCRIBE what is not already granted on a kept MQTTv5 session (`ih/{device_id}/dev/#` first on MQTTv5, then the registry; every registry entry on MQTTv3), gating on the required ones. `CONNECTED` once the gate settles, or at once when nothing gated was sent. Attempt counter reset. | Any refused CONNACK forgets every grant, and so does a new attempt whose previous CONNECT got no CONNACK (`device_bound_subscription.connack_awaited`). |
 | CONNACK | Identity refused — v3 `2`/`4`/`5`, v5 `0x85`/`0x86`/`0x87`/`0x8C` | `AZ_IOT_ERR_IDENTITY_REJECTED` | `az_iot_mqtt_connack_result()` | `schedule_identity_recovery()`: per `identity_recovery.mode`, the cached hub (`RETRY_HUB`), `dps_start()` (`REPROVISION`, zero; `needs_reprovision` is set whatever the policy, so the next `open()` registers too) or `FAULTED` (`NONE`). Paced by `after_assignment_policy` first after a DPS assignment, then `policy`. `FAULTED` when the ladder or `max_duration_seconds` is spent, or a policy is disabled. | The identity ladders survive registrations, so DPS-accept / hub-reject cycles stay bounded. No certificate is requested in `RETRY_HUB` mode. |
 | CONNACK | v3 `1 unacceptable protocol version` | `AZ_IOT_ERR_MQTT` | `az_iot_mqtt_connack_result()` | **retried** under policy | Excluded from the identity set: `1` says nothing about the identity. |
 | CONNACK | v3 `3 Server unavailable` | `AZ_IOT_ERR_MQTT` | `az_iot_mqtt_connack_result()` | retried | Correct: the canonical transient refusal. |
-| CONNACK | v5 deterministic refusals — `0x81`, `0x82`, `0x84`, `0x95`, `0x8A`, `0x90`, `0x99`, `0x9A`, `0x9B` | `AZ_IOT_ERR_MQTT` | `az_iot_mqtt_connack_result()` | **retried** | Same defect as v3 `1`. The four Will-related codes arise only when `opts.lwt` is set; the SDK sets no Will of its own. |
+| CONNACK | v5 deterministic refusals — `0x81`, `0x82`, `0x84`, `0x95`, `0x8A`, `0x90`, `0x99`, `0x9A`, `0x9B` | `AZ_IOT_ERR_MQTT` | `az_iot_mqtt_connack_result()` | **retried** | Same defect as v3 `1`. The four Will-related codes arise only when `opts.lwt` is set; the SDK sets no Will of its own. The mqttv5 hub contract leaves `0x8A Banned` TBD; C keeps retrying it. |
 | CONNACK | v5 transient refusals — `0x88`, `0x89`, `0x97`, `0x9F`, `0x80`, `0x83` | `AZ_IOT_ERR_MQTT` | `az_iot_mqtt_connack_result()` | retried with jitter | Correct. |
-| CONNACK | v5 redirection — `0x9C Use another server`, `0x9D Server moved` | `AZ_IOT_ERR_MQTT` | `az_iot_mqtt_connack_result()` | **retried against the same host** | The Server Reference property is not read. |
+| CONNACK | v5 redirection — `0x9C Use another server`, `0x9D Server moved` | `AZ_IOT_ERR_MQTT` | `az_iot_mqtt_connack_result()` | **retried against the same host** | The Server Reference property is not read. The mqttv5 hub contract leaves both codes TBD; C keeps this behaviour. |
 | CONNECT | No CONNACK within the connect timeout | `AZ_IOT_ERR_MQTT` | Paho | ordinary failed attempt | 30 s by default, configurable; the same value is used for the DPS bootstrap connect. |
 | CONNACK | Arrives after `close()` | ignored | connection client | logged at debug, `break` — the pending DISCONNECTED event settles the session to `IDLE` | Guarded on `user_close || state == DISCONNECTING`. Correct. |
 | CONNACK | v5 refusal carrying a Reason String | as for its code | adapter | as for its code; the Reason String becomes `error->message` (source `MQTT`), truncated to 128 bytes | az_mqtt reports it; Paho does not, because it passes none of a refused CONNACK's properties. |
@@ -1069,19 +1080,18 @@ connection client itself, or a feature client.
 | Any DPS phase | DPS message arrives in the wrong phase, or after the outcome is decided | ignored | connection client | dropped | Guarded on `dps_phase` being REGISTERING or POLLING and no `dps_pending_finalize`. |
 | Hub CONNACK | Identity rejected | `AZ_IOT_ERR_IDENTITY_REJECTED` | `az_iot_mqtt_connack_result()` | identity ladder; DPS in `REPROVISION` mode, the cached hub in `RETRY_HUB` | See [§5.2](#52-what-triggers-a-reconnect). |
 
-#### 9.5.5 Phase 5 — presence handshake (MQTTv5)
+#### 9.5.5 Phase 5 — device-bound subscription (MQTTv5)
 
 | Phase | Trigger | Surfaced as | Mapped by | SDK action | Notes / limits |
 | --- | --- | --- | --- | --- | --- |
-| Subscribing | Presence SUBACK carries a failure | `AZ_IOT_ERR_SUBSCRIPTION_REFUSED` or `AZ_IOT_ERR_MQTT` | `az_iot_mqtt_suback_result()` | clear the phase, then `DEFER_RECONNECT` if a policy is configured, else `DEFER_FAULT` | The presence path branches on `reconnect_enabled()`; `AZ_IOT_ERR_SUBSCRIPTION_REFUSED` is not treated as terminal here. |
-| Subscribing | `presence_start()` fails after CONNACK | its own result | connection client | clear the phase, reconnect | |
-| Birth | `presence_publish_birth()` fails | its own result | connection client | clear the phase, reconnect | |
-| Subscribing | No presence SUBACK within `subscription_ack_timeout_seconds` (default 60 s) | `AZ_IOT_ERR_TIMEOUT` | `_do_work()` | reconnect, or `FAULTED` with no policy | Does not escalate the birth-ack schedule. |
-| Birth | No birth-ack within the escalating timeout | `AZ_IOT_ERR_TIMEOUT` | `_do_work()` | disconnect and reconnect, or `FAULTED` with no policy | Armed after the birth publish: 5–10, 6–11, 8–13, then 10–15 min for consecutive misses. Reset by `open()` and by a birth-ack in time. A birth-ack drained after the deadline is ignored; any teardown at or past the deadline counts as a miss. |
-| Birth | Birth-ack arrives while still subscribing | ignored as a birth-ack | connection client | falls through to `az_iot_dispatch_route()`, and is dropped if no prefix matches | The interception is guarded on `presence.phase == PRESENCE_PHASE_BIRTH`. Correct. |
-| Birth | Birth-ack carries a correlation value from an earlier attempt | ignored as a birth-ack | `presence_is_birth_ack()` | routed to dispatch, then dropped | A fresh 16-byte nonce is generated per attempt and compared with `memcmp`. This is the epoch guard; there is no separate generation counter. |
-| Birth | Birth-ack arrives after `close()` | ignored | connection client | logged at debug, `break` | Same guard as the late CONNACK. |
-| SUBACK | A SUBACK whose packet id is not the presence subscribe | handed to the gate | connection client | `subscription_gate_settle()` | The presence SUBACK is matched first by packet id; everything else goes to the subscription gate of [§9.5.6](#956-phase-6--subscription-gate). |
+| CONNACK | Session Present 1 and `ih/{device_id}/dev/#` already granted on this session | none | `begin_feature_subscriptions()` | no SUBSCRIBE; `device_bound_subscription.recheck = AVAILABLE` | The grant is in memory only, so after a process restart the SUBSCRIBE is always sent. |
+| Subscribing | The filter does not fit its buffer, or `subscribe()` fails | `AZ_IOT_ERR_NOT_ENOUGH_SPACE` or the adapter's result | `subscribe_device_bound_filter()` | `fail_subscription_restore()`: `DEFER_RECONNECT` with a policy, else `DEFER_FAULT` | |
+| SUBACK | Refused, code the broker will repeat | `AZ_IOT_ERR_SUBSCRIPTION_REFUSED` | `az_iot_mqtt_suback_result()` | `fail_subscription_restore()` → **`DEFER_FAULT`, even with a policy configured** | Always `FAILS_SESSION`: every feature's device-bound traffic arrives on it. |
+| SUBACK | Refused, transient code | `AZ_IOT_ERR_MQTT` | `az_iot_mqtt_suback_result()` | `DEFER_RECONNECT`, or `DEFER_FAULT` with no policy | |
+| SUBACK | Granted | `AZ_IOT_OK` | `subscription_gate_settle()` | `device_bound_subscription.granted = true`; `CONNECTED` once no gated SUBACK is outstanding | A QoS 0 grant counts too ([§11](#11-known-gaps)). |
+| Subscribing | No SUBACK within `subscription_ack_timeout_seconds` (default 60 s) | `AZ_IOT_ERR_TIMEOUT` | `_do_work()` | reconnect, or `FAULTED` with no policy | The gate's deadline; see [§9.5.6](#956-phase-6--subscription-gate). |
+| Connected | A twin request times out on a connection that skipped the SUBSCRIBE | none | `az_iot_connection_client__recheck_device_bound_subscription()` | re-SUBSCRIBE once, gated, arming the gate deadline if unset; `recheck = USED`. Its failures take the rows above | Covers a kept session that lost the grant (e.g. taken over by another connection). Not done while a session-ending transition is pending or after `close()`. |
+| Connected | Another request times out | none | as above | nothing | One recheck per connection; `begin_feature_subscriptions()` resets it to `NONE`. |
 
 #### 9.5.6 Phase 6 — subscription gate
 
@@ -1094,13 +1104,13 @@ runs only once none are outstanding. Each entry declares its own blast radius at
 | `AZ_IOT_SUBSCRIPTION_FAILS_SESSION` | The session cannot function without this filter — a feature client's own control-plane topic. | The connect fails. |
 | `AZ_IOT_SUBSCRIPTION_FAILS_SELF` | Only the owner is affected — an application-supplied topic. | The entry is dropped, its owner is told through `on_failed`, the connection stays up. |
 
-On MQTTv5 there is usually nothing to gate: the five per-feature filters were dropped in favour of the
-single `ih/{device_id}/dev/#` presence wildcard, which the birth handshake already waits for. The
-registry carries MQTTv3 feature filters and application custom topics.
+On MQTTv5 the gate also holds the `ih/{device_id}/dev/#` SUBSCRIBE ([§9.5.5](#955-phase-5--device-bound-subscription-mqttv5)),
+always gated, in the extra ack slot. The registry carries MQTTv3 feature filters and application
+custom topics; on a session the MQTTv5 broker kept, entries it already granted are not re-sent.
 
 | Phase | Trigger | Surfaced as | Mapped by | SDK action | Notes / limits |
 | --- | --- | --- | --- | --- | --- |
-| SUBACK | Granted, at or below the requested QoS | `AZ_IOT_OK` | `az_iot_mqtt_suback_result()` | the gate entry settles; `CONNECTED` once none are outstanding | `0x00`–`0x02` is a grant in both versions. This SDK never requests QoS 2, so a downgrade does not arise. |
+| SUBACK | Granted, at or below the requested QoS | `AZ_IOT_OK` | `az_iot_mqtt_suback_result()` | the gate entry settles and the grant is recorded; `CONNECTED` once none are outstanding | `0x00`–`0x02` is a grant in both versions. This SDK never requests QoS 2, so a downgrade does not arise. |
 | SUBACK | Refused on a `FAILS_SESSION` filter, code the broker will repeat | `AZ_IOT_ERR_SUBSCRIPTION_REFUSED` | `az_iot_mqtt_suback_result()` | `fail_subscription_restore()` → **`DEFER_FAULT`, even with a policy configured** | The one failure that is terminal regardless of policy. Reconnecting would re-issue the same filter and be refused again. |
 | SUBACK | Refused on a `FAILS_SESSION` filter, transient code (`0x80`, `0x83`, `0x97`) | `AZ_IOT_ERR_MQTT` | `az_iot_mqtt_suback_result()` | `DEFER_RECONNECT`, or `DEFER_FAULT` with no policy | Correctly separated from the row above. |
 | SUBACK | v5 refusal on a `FAILS_SESSION` filter carrying a Reason String | as for its code | adapter | as for its code; the Reason String becomes `error->message` (source `MQTT`), truncated to 128 bytes | Both adapters report it, except az_mqtt for an ack it holds past the receive buffer. |
@@ -1120,7 +1130,7 @@ registry carries MQTTv3 feature filters and application custom topics.
 | PUBACK | v3.1.1 PUBACK | `AZ_IOT_OK` / `AZ_IOT_ERR_MQTT` | `paho_publish_success` / `_failure` | as above | v3.1.1 PUBACK carries no reason code; a failure is a publish that ended without one. |
 | PUBACK | az_mqtt adapter, any PUBACK | `AZ_IOT_OK` below `0x80`; `AZ_IOT_ERR_PUBLISH_REFUSED` for `0x87`, `0x90`, `0x99`, and `0x95` (reported by az_mqtt for a publish over the server's Maximum Packet Size, not a wire PUBACK code); `AZ_IOT_ERR_BUSY` for `0x97`; else `AZ_IOT_ERR_MQTT` | `az_iot_mqtt_puback_result()` | the ack callback fires with that status and the Reason String; the connection logs `protocol_code` and the Reason String and survives | Correct. A Reason String is dropped for an event held past the receive buffer. |
 | PUBACK | Unknown packet id | dropped | connection client | nothing | Deliberate: a publish issued without an ack callback has no table entry. |
-| DISCONNECT | Server-initiated v5 DISCONNECT | `az_iot_mqtt_disconnect_result()`: `AZ_IOT_ERR_NOT_CONNECTED` for `0x00`, `AZ_IOT_ERR_AUTH` for `0x87`, `AZ_IOT_ERR_MQTT` otherwise; a nonzero wire code is carried as `error->code`, its Reason String as `error->message` (truncated to 128 bytes); `0x00` carries no error detail | `paho_disconnected`, az_mqtt `_azm_on_disconnect` | `DEFER_RECONNECT` for every code while a policy is configured, `DEFER_IDLE` otherwise (`DEFER_FAULT` for `0x87`); `0x87` (`AZ_IOT_ERR_AUTH`) climbs the identity ladder | `0x87` is reported non-retriable and retries the same hub on `identity_recovery`; `0x8E Session taken over` is not named, so it reconnects like a routine drop. |
+| DISCONNECT | Server-initiated v5 DISCONNECT | `az_iot_mqtt_disconnect_result()`: `AZ_IOT_ERR_NOT_CONNECTED` for `0x00`, `AZ_IOT_ERR_AUTH` for `0x87`, `AZ_IOT_ERR_MQTT` otherwise; a nonzero wire code is carried as `error->code`, its Reason String as `error->message` (truncated to 128 bytes); `0x00` carries no error detail | `paho_disconnected`, az_mqtt `_azm_on_disconnect` | `DEFER_RECONNECT` for every code while a policy is configured, `DEFER_IDLE` otherwise (`DEFER_FAULT` for `0x87`); `0x87` (`AZ_IOT_ERR_AUTH`) climbs the identity ladder | `0x87` is reported non-retriable and retries the same hub on `identity_recovery`; `0x8E Session taken over` is not named, so it reconnects like a routine drop; nor is `0x98 Administrative action`. The mqttv5 hub contract leaves both TBD. Session Present and the request-timeout recheck ([§9.5.5](#955-phase-5--device-bound-subscription-mqttv5)) cover a taken-over session. |
 | Keep-alive | Local keep-alive expiry | DISCONNECTED with no status: reported as `AZ_IOT_ERR_NOT_CONNECTED` on `RETRY_PENDING`, `AZ_IOT_OK` on `IDLE` | Paho `connectionLost` | `DEFER_RECONNECT` while a policy is configured, `DEFER_IDLE` otherwise | Keep-alive is 30 s by default. |
 | Transport | Adapter raises `AZ_IOT_MQTT_EVT_ERROR` | the event's status, or `AZ_IOT_ERR_MQTT` | adapter | `DEFER_RECONNECT` or `DEFER_FAULT` | |
 | Inbound | Message matching no dispatch prefix | dropped | `az_iot_dispatch_route()` | nothing; the return value is explicitly discarded | Correct and deliberate — the behaviour brokers rely on for filters that outlive their subscriber. |
@@ -1139,7 +1149,7 @@ registry carries MQTTv3 feature filters and application custom topics.
 | Publish | Pending-PUBACK table full (17th unacknowledged publish with a callback) | `AZ_IOT_ERR_BUSY` | connection client | nothing is sent | The slot is reserved before the publish and released if the publish fails. |
 | Twin | Pending-request pool full (9th) | `AZ_IOT_ERR_NOT_SUPPORTED` | twin client | the request is rejected | Contained. Distinct from the `429` row above, which is the point. |
 | Direct methods | In-flight pool full (5th) | **none** | direct-method client | **the invocation is dropped**, with a warning logged | A slot is released by responding, or reclaimed by `requests_expire_stale()` after `response_timeout_seconds`. |
-| Direct methods (mqttv5) | Probe-ack, result or abandon while the hub is not `CONNECTED` (e.g. between CONNACK and the birth-ack) | `AZ_IOT_ERR_NOT_CONNECTED` from the publish; `respond()` returns `AZ_IOT_OK` | direct-method client | held, with its ready token or slot, and published on the next `HUB:CONNECTED` | Dropped if its budget runs out first. Probe rejections and abandons share `limits.max_queued_notices` held entries; past that they are dropped with a warning. |
+| Direct methods (mqttv5) | Probe-ack, result or abandon while the hub is not `CONNECTED` (e.g. between CONNACK and the dev/# SUBACK) | `AZ_IOT_ERR_NOT_CONNECTED` from the publish; `respond()` returns `AZ_IOT_OK` | direct-method client | held, with its ready token or slot, and published on the next `HUB:CONNECTED` | Dropped if its budget runs out first. Probe rejections and abandons share `limits.max_queued_notices` held entries; past that they are dropped with a warning. |
 | Connect | `opts.mqtt_adapter` does not build the required version | `AZ_IOT_ERR_NOT_SUPPORTED` | `create_session_mqtt_client()` | back to `IDLE`, error returned from `open()` | |
 | Connect | The other session's MQTT client still exists | `AZ_IOT_ERR_INTERNAL` | DPS and hub connect | the start fails and is retried like any other | One MQTT session at a time; precedes the MQTT workspace's `AZ_IOT_ERR_BUSY`. |
 | Registry | Session-end handler registry full (5th distinct context) | `AZ_IOT_ERR_NOT_SUPPORTED` | connection client | the registration fails | Re-registering the same context upserts rather than consuming a slot. |
@@ -1165,7 +1175,7 @@ registry carries MQTTv3 feature filters and application custom topics.
 | `deinit()` with PUBACKs pending | — | none | connection client | the table is zeroed **without** invoking the callbacks | Deliberate: on deinit the context those callbacks close over may already be gone, and calling into it would turn cleanup into a use-after-free. Contrast session teardown, where the callbacks **do** fire. |
 | `deinit()` with session handlers registered | — | none | connection client | cleared without invoking them | Same reasoning. |
 | `deinit()` with a CSR in flight | — | none | connection client | no callback fires | The slot is irrelevant after destruction. |
-| `deinit()` mid-handshake | — | none | `teardown_active()` | the presence phase is reset; the hub and DPS adapters are destroyed and `mqtt_workspace` is wiped | |
+| `deinit()` mid-handshake | — | none | `teardown_active()` | the subscription gate is cleared; the hub and DPS adapters are destroyed and `mqtt_workspace` is wiped | |
 
 ---
 
@@ -1189,13 +1199,17 @@ reports the result, and the raw string stays readable.
   `is_retriable`, but the retry decision is `reconnect_enabled()`. Only one family is terminal
   under a reconnection policy: a SUBACK refusal the broker will repeat, on a `FAILS_SESSION` hub
   subscription. Everything else — CONNACK `1 unacceptable protocol version`, the deterministic v5
-  CONNACK codes, deterministic TLS failures, and refused presence or provisioning filters — is
+  CONNACK codes, deterministic TLS failures, and refused provisioning filters — is
   retried until the policy is exhausted.
 - **Reason-code fidelity.** CONNACK and SUBACK have mappers that keep the wire code. A server
   DISCONNECT keeps its wire code in `error->code`, but only `0x87` maps to its own result
-  (`AZ_IOT_ERR_AUTH`); `0x8E Session taken over` is not distinguished. The Paho adapter
+  (`AZ_IOT_ERR_AUTH`); `0x8E Session taken over` is not distinguished. The mqttv5 hub contract
+  leaves `0x8E`, `0x98`, `0x9C`, `0x9D` and `0x8A` TBD; C retries them. The Paho adapter
   collapses PUBACK failures to one result, so a caller cannot tell a refusal it must not retry
   from a quota it should back off on; the az_mqtt adapter uses `az_iot_mqtt_puback_result()`.
+- **A downgraded grant counts as granted.** The adapters report a SUBACK granting QoS 0 for a
+  QoS 1 request as success, so `ih/{device_id}/dev/#` granted at QoS 0 is accepted; the mqttv5
+  hub contract asks the device to DISCONNECT instead.
 - **No mqttv5 file-upload or cloud-to-device client.** Both features are mqttv3 only.
 - **One software updates channel.** `su_channel_dps.c` carries both the onboarding and the
   operational flow over DPS; there is no hub channel.
@@ -1221,7 +1235,7 @@ reports the result, and the raw string stays readable.
 | Paho adapter event and code mapping | [az_iot_mqtt_paho.c](../../adapters/paho/az_iot_mqtt_paho.c) | implemented |
 | Inbound dispatch table | [dispatch.c](../../src/core/dispatch.c) | implemented |
 | SUBACK code mapping | [mqtt_iface.c](../../src/core/mqtt_iface.c) | implemented |
-| Subscription gate and failure scope | [connection_client.c](../../src/core/connection_client.c) | implemented |
+| Subscription gate and failure scope, mqttv5 `ih/{device_id}/dev/#` subscription and recheck | [connection_client.c](../../src/core/connection_client.c) | implemented |
 | Egress: WebSockets, HTTP proxy | [az_iot_mqtt_paho.c](../../adapters/paho/az_iot_mqtt_paho.c) | implemented |
 | Key custody (engine / PKCS#11 / sign hook) | [az_iot_paho_key_custody.c](../../adapters/paho/az_iot_paho_key_custody.c) | implemented |
 | MQTTv5 file-upload client | — | **absent** — `src/mqttv5/` has no `file_upload_client.c`, so the feature is mqttv3-only |

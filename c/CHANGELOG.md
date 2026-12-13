@@ -1,5 +1,22 @@
 # Release History
 
+## 2.0.0-preview.3 (Unreleased)
+
+### Breaking Changes
+
+- mqttv5 hubs: the client speaks hub protocol 2.0. The CONNECT `userName` carries `correlationId`,
+  `api-version` and `clientVersion`; the birth message, the presence topic and the birth-ack
+  timeout are gone. After each CONNACK the client subscribes to `ih/{device_id}/dev/#` and reports
+  CONNECTED after the SUBACK, or right after the CONNACK when the broker kept the session and the
+  subscription. A twin request that times out on such a session re-subscribes once.
+- mqttv5: all device-to-service messages except telemetry are published on `ih/{device_id}/srv`.
+- mqttv5 twin: `az_iot_connection_client_options.twin_push`,
+  `az_iot_mqttv5_twin_client_set_reported_handler()` and `az_iot_mqttv5_twin_reported_callback`
+  are removed. Message types are `twin-get:1` and `twin-reported-patch:1`. With a desired handler,
+  the twin client fetches the desired snapshot after each connect.
+- The samples' MQTT receive buffer is 160 KiB, the smallest Maximum Packet Size an mqttv5 hub
+  allows.
+
 ## 2.0.0-preview.2 (2026-11-07)
 
 Public preview of the C SDK for Azure IoT Hub (mqttv3 and mqttv5), the Azure IoT Hub Device
@@ -19,7 +36,6 @@ software updates. APIs may change before a stable release.
 - `do_work()` waits when there is no MQTT session.
 - The DPS TPM sample has a tpm2-tss ESAPI backend, and a certificate renewal that the hub failed
   transiently is resent in the end-to-end tests.
-- mqttv5: the birth, direct method replies and twin requests are published on `ih/{device_id}/srv`.
 
 ### Features Added
 

@@ -34,8 +34,9 @@ typedef struct sample_config
  *
  * - Send 8 KiB: CONNECT with a SAS token, a DPS request with a CSR, telemetry, twin patches and
  *   method responses of the samples.
- * - Receive 132 KiB: a 128 KB direct method payload with its topic and properties. Also holds a
- *   full twin, a 64 KB cloud-to-device message and a DPS response with an issued chain.
+ * - Receive 160 KiB: the smallest Maximum Packet Size the mqttv5 hub allows; holds a full direct
+ *   method request and a twin GET response with both sections. Also holds a 64 KB cloud-to-device
+ *   message and a DPS response with an issued chain.
  * - 8 QoS 1 exchanges in flight.
  * - Message store 16 KiB: unacknowledged messages kept for the resumed hub session, one of full
  *   size or many of the samples' size.
@@ -44,7 +45,7 @@ typedef struct sample_config
  * @{
  */
 #define SAMPLE_MQTT_SEND_BUFFER_SIZE ((size_t)8u * 1024u)
-#define SAMPLE_MQTT_RECEIVE_BUFFER_SIZE ((size_t)132u * 1024u)
+#define SAMPLE_MQTT_RECEIVE_BUFFER_SIZE ((size_t)160u * 1024u)
 #define SAMPLE_MQTT_MAX_IN_FLIGHT_MESSAGES 8u
 #define SAMPLE_MQTT_MESSAGE_STORE_SIZE ((size_t)16u * 1024u)
 #define SAMPLE_MQTT_CONNECT_STRINGS_SIZE ((size_t)4u * 1024u)

@@ -3,14 +3,13 @@
 // information.
 
 /* SPDX-License-Identifier: MIT */
-/* End-to-end: az_iot_mqttv5_twin_client on an mqttv5 hub: desired delivery with and without
- * options.twin_push.push_desired, reported patches, GET with options, push_reported, and requests
+/* End-to-end: az_iot_mqttv5_twin_client on an mqttv5 hub: the desired snapshot fetched on hub
+ * CONNECTED, desired patches while connected, reported patches, GET with options, and requests
  * across session drops, request timeouts and the pending limit.
  *
- * Each test opens its own connection: the push mode is read from the birth, so it is fixed per
- * connection. The service side patches desired properties and reads the twin back over REST
- * (az_iot_e2e_service.h). The tests run in order on one device: the pull test leaves desired
- * state for the push test's snapshot on connect. Reported properties use a fixed set of
+ * Each test opens its own connection and twin client. The service side patches desired properties
+ * and reads the twin back over REST (az_iot_e2e_service.h). The tests run in order on one device:
+ * the first leaves desired state for the later snapshots. Reported properties use a fixed set of
  * e2e_<tag> keys whose values carry the per-run marker, so the twin does not grow across runs.
  * An unplanned drop is forced by a second connection with the same identity, which evicts the
  * device's session, and is closed at once so the device reconnects.
@@ -38,10 +37,8 @@
 
 #define E2E_REQUEST_TIMEOUT_S 70 /* Above the service's twin GET/PATCH retries (64 s). */
 #define E2E_DELIVERY_TIMEOUT_S 60
-/* How long pull mode must stay without a patch after a desired change. */
-#define E2E_NO_PATCH_WINDOW_S 30
-/* How long a disabled push must stay silent. */
-#define E2E_NO_PUSH_WINDOW_S 15
+/* How long a paused desired handler must receive nothing. */
+#define E2E_NO_DELIVERY_WINDOW_S 15
 #define E2E_SETTLE_S 5
 #define E2E_PUMP_MS 20
 /* Above the client's default request timeout, so every request completes before the wait ends. */
@@ -83,15 +80,6 @@ typedef struct
   uint64_t match_version;
 } desired_record;
 
-/** @brief Reported sections pushed on connect. */
-typedef struct
-{
-  char marker[64];
-  int deliveries;
-  int matches;
-  uint64_t version;
-} reported_record;
-
 /** @brief Result of the last application GET, with copies of both sections. */
 typedef struct
 {
@@ -120,12 +108,7 @@ typedef struct
 /** @brief Connection settings for one open. */
 typedef struct
 {
-  bool push_desired;
-  bool push_reported;
   bool no_desired_handler;
-  bool reported_handler;
-  /* Marker the reported handler matches; may be NULL. */
-  const char* reported_marker;
   /* Reconnect after an unplanned drop (E2E_RECONNECT_INTERVAL_MS). */
   bool reconnect;
 } connect_mode;
@@ -161,7 +144,6 @@ typedef struct
   bool twin_ok;
   connect_mode mode;
   desired_record desired;
-  reported_record reported;
   get_record get;
   /* Callback contexts live as long as the connection. */
   patch_record patches[E2E_MAX_PATCHES];
@@ -221,23 +203,6 @@ static void on_desired(
     r->matches++;
     r->match_kind = kind;
     r->match_version = version;
-  }
-}
-
-static void on_reported(const az_iot_mqttv5_twin_section* section, void* user_ctx)
-{
-  reported_record* r = (reported_record*)user_ctx;
-  r->deliveries++;
-  r->version = section->version;
-  printf(
-      "[e2e] reported push v%llu (%zu bytes): %.*s\n",
-      (unsigned long long)section->version,
-      section->payload_len,
-      (int)(section->payload_len < E2E_LOG_BODY_MAX ? section->payload_len : E2E_LOG_BODY_MAX),
-      section->payload ? (const char*)section->payload : "");
-  if (contains(section->payload, section->payload_len, r->marker))
-  {
-    r->matches++;
   }
 }
 
@@ -334,7 +299,7 @@ static void pump_for(fixture* fx, int seconds)
   }
 }
 
-/* Attached before open() so a snapshot pushed on connect is not missed. */
+/* Attached before open() so the desired snapshot GET issued on hub CONNECTED is not missed. */
 static int attach_twin(e2e_device* dev, void* ctx)
 {
   fixture* fx = (fixture*)ctx;
@@ -351,12 +316,6 @@ static int attach_twin(e2e_device* dev, void* ctx)
   fx->twin_ok = true;
   if (az_iot_mqttv5_twin_client_set_encode_buffer(&fx->twin, AZ_SPAN_FROM_BUFFER(g_encode))
       != AZ_IOT_OK)
-  {
-    return 1;
-  }
-  if (fx->mode.reported_handler
-      && az_iot_mqttv5_twin_client_set_reported_handler(&fx->twin, on_reported, &fx->reported)
-          != AZ_IOT_OK)
   {
     return 1;
   }
@@ -377,19 +336,12 @@ static int open_device(fixture* fx, const connect_mode* mode)
   memset(fx, 0, sizeof(*fx));
   fx->service = service;
   fx->mode = *mode;
-  /* Set before open(): a snapshot pushed on connect may arrive before CONNECTED. */
+  /* Set before open(): the snapshot fetched on hub CONNECTED may arrive while connecting. */
   snprintf(fx->desired.marker, sizeof(fx->desired.marker), "%s", g_last_marker);
-  snprintf(
-      fx->reported.marker,
-      sizeof(fx->reported.marker),
-      "%s",
-      mode->reported_marker ? mode->reported_marker : "");
 
   const az_iot_retry_policy retry
       = az_iot_connection_client_get_fixed_interval_retry_policy(E2E_RECONNECT_INTERVAL_MS, 0);
   e2e_device_connect_options opts = { 0 };
-  opts.twin_push_desired = mode->push_desired;
-  opts.twin_push_reported = mode->push_reported;
   opts.before_open = attach_twin;
   opts.before_open_ctx = fx;
   if (mode->reconnect)
@@ -444,10 +396,9 @@ static int connect_with(fixture* fx, const connect_mode* mode)
   return open_device(fx, mode);
 }
 
-static int connect_device(fixture* fx, bool push_desired)
+static int connect_device(fixture* fx)
 {
-  connect_mode mode = { 0 };
-  mode.push_desired = push_desired;
+  const connect_mode mode = { 0 };
   return connect_with(fx, &mode);
 }
 
@@ -465,36 +416,22 @@ static int setup_mode(void** state, const connect_mode* mode)
   return 0;
 }
 
-static int setup_with(void** state, bool push_desired)
+static int setup(void** state)
 {
-  connect_mode mode = { 0 };
-  mode.push_desired = push_desired;
+  const connect_mode mode = { 0 };
   return setup_mode(state, &mode);
 }
 
-static int setup_pull(void** state) { return setup_with(state, false); }
-
-static int setup_push(void** state) { return setup_with(state, true); }
-
-static int setup_pull_reconnect(void** state)
+static int setup_reconnect(void** state)
 {
   connect_mode mode = { 0 };
   mode.reconnect = true;
   return setup_mode(state, &mode);
 }
 
-static int setup_push_reconnect(void** state)
+static int setup_no_desired_handler(void** state)
 {
   connect_mode mode = { 0 };
-  mode.push_desired = true;
-  mode.reconnect = true;
-  return setup_mode(state, &mode);
-}
-
-static int setup_push_no_desired_handler(void** state)
-{
-  connect_mode mode = { 0 };
-  mode.push_desired = true;
   mode.no_desired_handler = true;
   return setup_mode(state, &mode);
 }
@@ -864,8 +801,8 @@ static bool wait_connected(fixture* fx)
 }
 
 /**
- * @brief Wait for the desired snapshot delivered on connect: the twin-push with push_desired,
- * else the answer to the client's own GET. A desired change made before it arrives can be in it.
+ * @brief Wait for the desired snapshot delivered on connect: the answer to the client's own GET on
+ * hub CONNECTED. A desired change made before it arrives can be in it.
  */
 static void wait_connect_snapshot(fixture* fx)
 {
@@ -880,50 +817,28 @@ static void wait_connect_snapshot(fixture* fx)
   }
 }
 
-/* Without push_desired the service sends no desired patches while connected; a GET finds the
- * change and the client delivers it as a snapshot. */
-static void pull_mode_sees_a_desired_change_only_after_a_get(void** state)
-{
-  fixture* fx = (fixture*)*state;
-  wait_connect_snapshot(fx);
-
-  service_patch_desired(fx, "e2ePull");
-  pump_for(fx, E2E_NO_PATCH_WINDOW_S);
-  if (fx->desired.matches != 0)
-  {
-    fail_msg("pull mode: desired change delivered without a GET");
-  }
-
-  assert_int_equal(az_iot_mqttv5_twin_client_get(&fx->twin, on_get, &fx->get), AZ_IOT_OK);
-  assert_true(wait_match(fx, E2E_DELIVERY_TIMEOUT_S));
-  assert_true(fx->get.done);
-  assert_int_equal(fx->get.status, AZ_IOT_OK);
-  assert_int_equal(fx->desired.match_kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
-  assert_int_equal(fx->desired.version, fx->get.desired_version);
-}
-
-/* With push_desired the service pushes the current desired state on connect. */
-static void push_mode_pushes_a_snapshot_on_connect(void** state)
+/* On hub CONNECTED the client fetches the desired document and delivers it as a snapshot. */
+static void connect_delivers_desired_snapshot(void** state)
 {
   fixture* fx = (fixture*)*state;
   if (g_last_marker[0] == '\0')
   {
-    service_patch_desired(fx, "e2ePush");
+    service_patch_desired(fx, "e2eSnapshot");
     teardown(state);
-    assert_int_equal(connect_device(fx, true), 0);
+    assert_int_equal(connect_device(fx), 0);
   }
   assert_true(wait_match(fx, E2E_DELIVERY_TIMEOUT_S));
   assert_int_equal(fx->desired.match_kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
 }
 
-/* With push_desired each desired change arrives as a patch while connected. */
-static void push_mode_delivers_each_desired_patch(void** state)
+/* Each desired change arrives as a patch while connected. */
+static void desired_patches_are_delivered_while_connected(void** state)
 {
   fixture* fx = (fixture*)*state;
   wait_connect_snapshot(fx);
   for (int i = 0; i < 2; ++i)
   {
-    service_patch_desired(fx, "e2ePush");
+    service_patch_desired(fx, "e2ePatch");
     assert_true(wait_match(fx, E2E_DELIVERY_TIMEOUT_S));
     assert_int_equal(fx->desired.match_kind, AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH);
   }
@@ -1208,41 +1123,6 @@ static void oversized_reported_patch_is_refused(void** state)
   (void)device_report_marker(fx, "after", &after, &marker);
 }
 
-/* With push_reported the service pushes the reported section on connect; without it, nothing. */
-static void push_reported_rehydrates_on_connect(void** state)
-{
-  fixture* fx = (fixture*)*state;
-  char name[96];
-  char marker[64];
-  const uint64_t version = device_report_marker(fx, "rehy", &name, &marker)->version;
-
-  connect_mode mode = { 0 };
-  mode.push_reported = true;
-  mode.reported_handler = true;
-  mode.reported_marker = marker;
-  close_device(fx);
-  assert_int_equal(open_device(fx, &mode), 0);
-  for (time_t start = time(NULL);
-       fx->reported.matches == 0 && (time(NULL) - start) < E2E_DELIVERY_TIMEOUT_S;)
-  {
-    pump(fx);
-  }
-  if (fx->reported.matches == 0)
-  {
-    fail_msg(
-        "push_reported: no pushed reported section with '%s' (%d deliveries)",
-        marker,
-        fx->reported.deliveries);
-  }
-  assert_true(fx->reported.version >= version);
-
-  mode.push_reported = false;
-  close_device(fx);
-  assert_int_equal(open_device(fx, &mode), 0);
-  pump_for(fx, E2E_NO_PUSH_WINDOW_S);
-  assert_int_equal(fx->reported.deliveries, 0);
-}
-
 /* A desired change made while the device was closed arrives as a snapshot on reconnect. */
 static void desired_missed_offline_is_picked_up_on_reconnect(void** state)
 {
@@ -1263,7 +1143,7 @@ static void late_desired_handler_gets_snapshot(void** state)
   fixture* fx = (fixture*)*state;
   pump_for(fx, E2E_SETTLE_S);
   service_patch_desired(fx, "e2eLate");
-  /* Let the pushed patch arrive with no handler to take it. */
+  /* Let the desired patch arrive with no handler to take it. */
   pump_for(fx, E2E_SETTLE_S);
   assert_int_equal(fx->desired.deliveries, 0);
 
@@ -1276,7 +1156,7 @@ static void late_desired_handler_gets_snapshot(void** state)
   assert_int_equal(az_iot_mqttv5_twin_client_set_desired_handler(&fx->twin, NULL, NULL), AZ_IOT_OK);
   const int deliveries = fx->desired.deliveries;
   service_patch_desired(fx, "e2eLate");
-  pump_for(fx, E2E_NO_PUSH_WINDOW_S);
+  pump_for(fx, E2E_NO_DELIVERY_WINDOW_S);
   assert_int_equal(fx->desired.deliveries, deliveries);
 }
 
@@ -1458,8 +1338,8 @@ static void request_in_flight_when_session_drops_is_answered_after_reconnect(voi
   device_get(fx, NULL);
 }
 
-/* Push mode: a desired change made while the device is evicted and waiting to reconnect reaches
- * the handler after the automatic reconnect, at the service's desired version. */
+/* A desired change made while the device is evicted and waiting to reconnect reaches the handler
+ * after the automatic reconnect, at the service's desired version. */
 static void desired_change_during_outage_is_fetched_on_reconnect(void** state)
 {
   fixture* fx = (fixture*)*state;
@@ -1588,62 +1468,30 @@ static void pending_request_limit_is_enforced(void** state)
   device_get(fx, NULL);
 }
 
-/* With push_reported and no reported handler, the pushed section is dropped: the session stays
- * up and GET and reported patches work. */
-static void pushed_reported_without_handler_is_dropped(void** state)
-{
-  fixture* fx = (fixture*)*state;
-  char name[96];
-  char marker[64];
-  (void)device_report_marker(fx, "nohandler", &name, &marker);
-
-  connect_mode mode = { 0 };
-  mode.push_reported = true;
-  close_device(fx);
-  assert_int_equal(open_device(fx, &mode), 0);
-  pump_for(fx, E2E_NO_PUSH_WINDOW_S);
-  printf(
-      "[e2e] push_reported without a handler: state %d, drops %d\n",
-      (int)fx->dev.conn_state,
-      fx->hub_drops);
-  assert_int_equal(fx->hub_drops, 0);
-  assert_int_equal(fx->dev.conn_state, AZ_IOT_CONN_STATE_CONNECTED);
-
-  device_get(fx, NULL);
-  assert_true(contains(fx->get.reported, fx->get.reported_len, marker));
-  (void)device_report_marker(fx, "nohandler", &name, &marker);
-}
-
 int main(void)
 {
   const struct CMUnitTest tests[] = {
+    cmocka_unit_test_setup_teardown(connect_delivers_desired_snapshot, setup, teardown),
+    cmocka_unit_test_setup_teardown(desired_patches_are_delivered_while_connected, setup, teardown),
+    cmocka_unit_test_setup_teardown(reported_patch_is_acked_and_visible, setup, teardown),
+    cmocka_unit_test_setup_teardown(get_returns_both_sections, setup, teardown),
+    cmocka_unit_test_setup_teardown(get_with_options_selects_sections, setup, teardown),
+    cmocka_unit_test_setup_teardown(null_member_deletes_reported_property, setup, teardown),
+    cmocka_unit_test_setup_teardown(stale_if_match_is_refused, setup, teardown),
+    cmocka_unit_test_setup_teardown(invalid_reported_payload_is_refused, setup, teardown),
+    cmocka_unit_test_setup_teardown(oversized_reported_patch_is_refused, setup, teardown),
     cmocka_unit_test_setup_teardown(
-        pull_mode_sees_a_desired_change_only_after_a_get, setup_pull, teardown),
-    cmocka_unit_test_setup_teardown(push_mode_pushes_a_snapshot_on_connect, setup_push, teardown),
-    cmocka_unit_test_setup_teardown(push_mode_delivers_each_desired_patch, setup_push, teardown),
-    cmocka_unit_test_setup_teardown(reported_patch_is_acked_and_visible, setup_pull, teardown),
-    cmocka_unit_test_setup_teardown(get_returns_both_sections, setup_pull, teardown),
-    cmocka_unit_test_setup_teardown(get_with_options_selects_sections, setup_pull, teardown),
-    cmocka_unit_test_setup_teardown(null_member_deletes_reported_property, setup_pull, teardown),
-    cmocka_unit_test_setup_teardown(stale_if_match_is_refused, setup_pull, teardown),
-    cmocka_unit_test_setup_teardown(invalid_reported_payload_is_refused, setup_pull, teardown),
-    cmocka_unit_test_setup_teardown(oversized_reported_patch_is_refused, setup_pull, teardown),
-    cmocka_unit_test_setup_teardown(push_reported_rehydrates_on_connect, setup_pull, teardown),
+        desired_missed_offline_is_picked_up_on_reconnect, setup, teardown),
     cmocka_unit_test_setup_teardown(
-        desired_missed_offline_is_picked_up_on_reconnect, setup_pull, teardown),
-    cmocka_unit_test_setup_teardown(
-        late_desired_handler_gets_snapshot, setup_push_no_desired_handler, teardown),
+        late_desired_handler_gets_snapshot, setup_no_desired_handler, teardown),
     cmocka_unit_test_setup_teardown(
         request_in_flight_when_session_drops_is_answered_after_reconnect,
-        setup_pull_reconnect,
+        setup_reconnect,
         teardown),
     cmocka_unit_test_setup_teardown(
-        desired_change_during_outage_is_fetched_on_reconnect, setup_push_reconnect, teardown),
-    cmocka_unit_test_setup_teardown(
-        request_timeout_completes_unanswered_request, setup_pull, teardown),
-    cmocka_unit_test_setup_teardown(pending_request_limit_is_enforced, setup_pull, teardown),
-    cmocka_unit_test_setup_teardown(
-        pushed_reported_without_handler_is_dropped, setup_pull, teardown),
+        desired_change_during_outage_is_fetched_on_reconnect, setup_reconnect, teardown),
+    cmocka_unit_test_setup_teardown(request_timeout_completes_unanswered_request, setup, teardown),
+    cmocka_unit_test_setup_teardown(pending_request_limit_is_enforced, setup, teardown),
   };
   return az_iot_test_shard_run_group_tests_name("e2e_mqttv5_twin", tests, NULL, NULL);
 }

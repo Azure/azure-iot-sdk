@@ -3328,46 +3328,19 @@ static void profile_fixture_close(profile_fixture* pf)
 }
 
 /* Carry the hub leg all the way to CONNECTED, which is what makes the profile
- * readable. MQTTv3 needs only a CONNACK; MQTTv5 additionally has to complete
- * the presence handshake, since there it is the birth-ack -- not the CONNACK --
- * that announces the session. */
+ * readable. MQTTv3 needs only a CONNACK; MQTTv5 additionally needs the SUBACK
+ * of its ih/{id}/dev/# subscription before it announces the session. */
 static void profile_finish_hub_leg(profile_fixture* pf, bool mqtt_v5)
 {
   az_iot_mock_mqtt_client* hub = az_iot_mock_mqtt_adapter_last_client_of(
       mqtt_v5 ? AZ_IOT_MQTT_VERSION_5 : AZ_IOT_MQTT_VERSION_3_1_1);
   assert_non_null(hub);
-  assert_true(az_iot_mock_mqtt_client_inject_connected(hub, AZ_IOT_OK));
-  (void)az_iot_connection_client_do_work(&pf->c, 0);
-
-  if (!mqtt_v5)
+  if (mqtt_v5)
   {
+    assert_true(az_iot_test_complete_mqttv5_connect(&pf->c, hub));
     return;
   }
-
-  const az_iot_mock_call* sub = az_iot_mock_mqtt_client_last_of(hub, AZ_IOT_MOCK_CALL_SUBSCRIBE);
-  assert_non_null(sub);
-  assert_true(az_iot_mock_mqtt_client_inject_suback(hub, sub->packet_id, AZ_IOT_OK));
-  (void)az_iot_connection_client_do_work(&pf->c, 0);
-
-  const az_iot_mock_call* birth = az_iot_mock_mqtt_client_last_of(hub, AZ_IOT_MOCK_CALL_PUBLISH);
-  assert_non_null(birth);
-  assert_int_equal(birth->correlation_data_len, 16);
-
-  /* nonce and ack_type must outlive the do_work that delivers the event. */
-  uint8_t nonce[16];
-  memcpy(nonce, birth->correlation_data, sizeof(nonce));
-  az_iot_mqtt_user_property ack_type = { "type", "birth-ack:1" };
-  az_iot_mqtt_message ack_msg;
-  memset(&ack_msg, 0, sizeof(ack_msg));
-  ack_msg.topic = "ih/assigned-device/dev/presence";
-  ack_msg.correlation_data = nonce;
-  ack_msg.correlation_data_len = sizeof(nonce);
-  ack_msg.user_properties = az_iot_mqtt_user_properties_from_array(&ack_type, 1);
-  az_iot_mqtt_event ack;
-  memset(&ack, 0, sizeof(ack));
-  ack.kind = AZ_IOT_MQTT_EVT_MESSAGE;
-  ack.message = &ack_msg;
-  assert_true(az_iot_mock_mqtt_client_inject_event(hub, &ack));
+  assert_true(az_iot_mock_mqtt_client_inject_connected(hub, AZ_IOT_OK));
   (void)az_iot_connection_client_do_work(&pf->c, 0);
 }
 
@@ -3779,15 +3752,13 @@ static void reassignment_to_another_generation_drops_the_old_filters(void** stat
   profile_assign(&pf, k_assigned_mqtt_v5);
   assert_hub_leg_used(AZ_IOT_MQTT_VERSION_5);
 
-  /* Drive the presence handshake to completion, because it is announce_connected
-   * -- reached only on the birth-ack -- that re-issues the persistent filters.
-   * Stopping at CONNACK would make this test pass whether or not the stale
-   * filter was dropped. */
+  /* Drive the hub leg to CONNECTED so every filter the session re-issues has
+   * been SUBSCRIBEd before the check below. */
   profile_finish_hub_leg(&pf, true);
   assert_int_equal(az_iot_test_last_state(&pf.log), AZ_IOT_CONN_STATE_CONNECTED);
 
-  /* The only SUBSCRIBE on an mqttv5 session is the presence handshake's own
-   * ih/{id}/dev/#; the MQTTv3 filter must not have come along. */
+  /* The only SUBSCRIBE on an mqttv5 session is its own ih/{id}/dev/#; the
+   * MQTTv3 filter must not have come along. */
   az_iot_mock_mqtt_client* hub = az_iot_mock_mqtt_adapter_last_client_of(AZ_IOT_MQTT_VERSION_5);
   assert_non_null(hub);
   assert_int_not_equal(az_iot_mock_mqtt_client_count_of(hub, AZ_IOT_MOCK_CALL_SUBSCRIBE), 0);
@@ -3807,7 +3778,7 @@ static void reassignment_to_another_generation_drops_the_old_filters(void** stat
 
 /* Removal withdraws the filter from the broker on mqttv5 as well, not just on
  * MQTTv3. The device-wide ih/{id}/dev/# subscription is not endangered by
- * that: the presence handshake issues it directly rather than through the
+ * that: the connection client issues it directly rather than through the
  * persistent-subscription registry, so it has no owner and removal can never
  * select it. Anything an mqttv5 feature client did register is its own, and
  * leaving it live until the session ends would be the very slot leak this
@@ -3827,7 +3798,7 @@ static void removal_on_mqttv5_unsubscribes_only_the_owners_filter(void** state)
   az_iot_mock_mqtt_client* hub = az_iot_mock_mqtt_adapter_last_client_of(AZ_IOT_MQTT_VERSION_5);
   assert_non_null(hub);
 
-  /* A filter registered underneath the presence wildcard. No mqttv5 feature
+  /* A filter registered underneath the device-bound wildcard. No mqttv5 feature
    * client does this any more -- the wildcard covers them -- but an application
    * custom topic will, and the property being pinned is about the registry, not
    * about which caller filled it. */
@@ -3844,7 +3815,7 @@ static void removal_on_mqttv5_unsubscribes_only_the_owners_filter(void** state)
   assert_int_equal(az_iot_connection_client__remove_subscriptions_for(&pf.c, &owner), 1);
 
   /* Exactly one UNSUBSCRIBE, and it is the feature filter -- never the
-   * device-wide wildcard the presence handshake owns. */
+   * device-wide wildcard the connection client owns. */
   assert_int_equal(az_iot_mock_mqtt_client_count_of(hub, AZ_IOT_MOCK_CALL_UNSUBSCRIBE), 1);
   const az_iot_mock_call* uns = az_iot_mock_mqtt_client_last_of(hub, AZ_IOT_MOCK_CALL_UNSUBSCRIBE);
   assert_non_null(uns);
@@ -5533,7 +5504,7 @@ static void a_hub_setup_failure_after_assignment_is_retried(void** state)
 
 /* A registration retry that fails falls back to the cached hub, which must
  * keep its assigned protocol: on an MQTTv5 assignment, the v5 adapter and
- * the birth handshake. Both a refused publish on a session a feature client
+ * the dev/# subscription gate. Both a refused publish on a session a feature client
  * holds (the hub then waits for that session to end) and a failed session
  * start are covered. */
 static void a_failed_registration_retry_falls_back_with_the_cached_hub_protocol(void** state)
@@ -5602,7 +5573,7 @@ static void a_failed_registration_retry_falls_back_with_the_cached_hub_protocol(
     assert_non_null(call);
     assert_string_equal(call->connect.host, "myhub.azure-devices.net");
 
-    /* CONNACK starts the birth handshake instead of announcing CONNECTED. */
+    /* CONNACK starts the dev/# SUBSCRIBE instead of announcing CONNECTED. */
     assert_true(az_iot_mock_mqtt_client_inject_connected(hub, AZ_IOT_OK));
     (void)az_iot_connection_client_do_work(&pf.c, 0);
     assert_non_null(az_iot_mock_mqtt_client_last_of(hub, AZ_IOT_MOCK_CALL_SUBSCRIBE));

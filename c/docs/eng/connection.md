@@ -34,7 +34,7 @@ This document describes the target lifecycle. Not all of it is coded yet, so eve
 | **Connection profile** | What the device is connected to, as declared by DPS: `classic` or `mqttV5` (`az_iot_connection_profile`). Not caller-settable. |
 | **Generation** | The feature-client family selected by the profile: `mqttv3` (`classic`) or `mqttv5` (mqttV5). |
 | **Role** | Which endpoint/protocol the current MQTT session targets (`az_iot_mqtt_role`): `DPS` (v3.1.1), `HUB_MQTT_V3` (v3.1.1), `HUB_MQTT_V5` (v5). |
-| **Phase** | Internal sub-step inside a state — DPS phases and presence (birth) phases. Not user-visible. |
+| **Phase** | Internal sub-step inside a state — the DPS phases. Not user-visible. |
 | **Provisioning** | Obtaining a hub assignment from DPS. |
 | **Onboarding** | Everything that happens against the DPS gateway under *onboarding auth*: the bootstrap update check, the CSR, and registration itself. |
 | **Renewal** | The recurring, post-provisioning counterpart under *operational auth*: certificate re-issuance and the periodic software update check. |
@@ -60,7 +60,7 @@ stateDiagram-v2
     SETTING_UP --> RETRY_PENDING: local step failed
     SETTING_UP --> FAULTED: local step failed, reconnect disabled
     SETTING_UP --> IDLE: open() step failed
-    CONNECTING --> CONNECTED: CONNACK ok, handshake done
+    CONNECTING --> CONNECTED: CONNACK ok, required SUBACKs in
     CONNECTING --> RETRY_PENDING: error, drop or timeout
     CONNECTING --> FAULTED: error, reconnect disabled
     CONNECTED --> RETRY_PENDING: unexpected drop
@@ -145,16 +145,14 @@ sequenceDiagram
     end
     Conn->>Conn: HUB state = CONNECTING
     Conn->>Hub: MQTT CONNECT (role-specific username, TLS mutual auth)
-    Hub-->>Conn: CONNACK
+    Hub-->>Conn: CONNACK (Session Present)
 
-    alt role = HUB_MQTT_V5 (MQTT v5)
+    opt role = HUB_MQTT_V5, unless the broker kept a session that already granted it
         Conn->>Hub: SUBSCRIBE ih/{device_id}/dev/# (QoS 1)
         Hub-->>Conn: SUBACK
-        Conn->>Hub: PUBLISH birth (type=birth:1, correlation = connect nonce)
-        Hub-->>Conn: birth-ack on ih/{device_id}/dev/presence (nonce echoed)
     end
 
-    opt persistent filters exist for this role
+    opt persistent filters not yet granted on this session (all of them on MQTTv3)
       Conn->>Hub: re-SUBSCRIBE persistent filters
       Hub-->>Conn: SUBACK each required filter
     end
@@ -164,11 +162,13 @@ sequenceDiagram
 
 Key ordering guarantees that both clients must honour:
 
-1. `CONNECTED` is announced **after** the birth handshake (MQTTv5) and **after** every required
-  persistent subscription has been SUBACKed, so a feature client never observes `CONNECTED` while
-  its topic filters are missing. MQTTv5 feature delivery uses the single
-  `ih/{device_id}/dev/#` presence wildcard; MQTTv3 feature filters and application custom topics
-  use the persistent-subscription registry.
+1. `CONNECTED` is announced **after** every required SUBSCRIBE sent on connect has been SUBACKed
+  (on MQTTv5, `ih/{device_id}/dev/#` included), so a feature client never observes `CONNECTED`
+  while its topic filters are missing. When nothing required was sent — an MQTTv5 session the broker
+  kept with every filter already granted — `CONNECTED` follows the CONNACK. MQTTv5 features receive
+  through that single wildcard and publish every non-telemetry message on `ih/{device_id}/srv`
+  (telemetry on `ih/{device_id}/srv/telemetry`); MQTTv3 feature filters and application custom
+  topics use the persistent-subscription registry.
 
 2. The DPS session is fully torn down before the hub session is created — they are never concurrent,
    and DPS always uses MQTT 3.1.1 even when the hub session uses v5.
@@ -228,6 +228,17 @@ Both hub roles honour `opts.session_continuity` (`DEFAULT` / `RESUME` / `CLEAN`)
 provisioning service does not implement session persistence at all, so honouring a request for it
 would promise something the service does not do.
 
+An MQTTv5 hub CONNECT also carries:
+
+- **User name** `correlationId=<32 lowercase hex>&api-version=<protocol version>&clientVersion=c%2F<version>`.
+  The correlation id is a fresh random UUIDv4 per attempt, logged at INFO with the attempt and kept
+  nowhere else. The protocol version is a placeholder (`2026-12-10` in C) until the service publishes
+  the protocol 2.0 value.
+- **Maximum Packet Size** of none or at least 160 KiB, which the hub requires: the broker drops a
+  larger packet without telling anyone, so a large direct-method request or twin GET response would
+  just time out. The az_mqtt adapter advertises `mqtt_limits.receive_buffer_size`, Paho advertises
+  none, and the samples use 160 KiB.
+
 Why each one:
 
 - **DPS starts clean.** Provisioning does not support persistent sessions — it treats every session
@@ -243,9 +254,9 @@ Why each one:
   already had before the terms were set explicitly.
 - **MQTTv5 resumes, with an expiry.** Session continuity on this generation is a **transport
   efficiency choice, not a correctness one**: the backend never reads `clean_start` or
-  `session_present`, the device publishes birth on every connection, and every feature protocol is
+  `session_present`, and every feature protocol is
   correct even if each connect started a fresh session. What resuming buys is the broker's QoS 1
-  redelivery across a transient drop and a re-subscribe saved. Both halves are required — a session
+  redelivery across a transient drop and the `ih/{device_id}/dev/#` SUBSCRIBE saved. Both halves are required — a session
   asked to expire the instant the connection closes is gone before any reconnect could resume it —
   which is why the expiry is set rather than left at 0.
 
@@ -260,10 +271,11 @@ Four rules that hold everywhere:
   from a device-authored will message, and taking the slot would deny the application its own
   "device went away" signal. It is never put on a provisioning session, whatever that session's
   lifetime: nothing consumes a will published there.
-- **`Session Present` drives no application decision.** It is reported to the application and
-  carried on the birth message as a diagnostic. No feature client tears down state because of it.
-  It is reported on both MQTT versions — an MQTTv3 session connects with Clean Session 0, so this
-  is the only place the application learns whether the broker resumed it.
+- **`Session Present` drives one decision only: the subscription restore.** On MQTTv5, a filter the
+  broker granted earlier on the session it kept (Session Present 1) is not sent again; with Session
+  Present 0, or on MQTTv3, every filter is. No feature client tears down state because of it. It is
+  reported to the application on both MQTT versions — an MQTTv3 session connects with Clean Session 0,
+  so this is the only place the application learns whether the broker resumed it.
 - A Will Delay only means something while the session is alive, so on `HUB_MQTT_V5` the session expiry
   is raised to cover a delay longer than it; MQTT 5 ends the delay at whichever comes first.
 
@@ -289,7 +301,7 @@ flowchart TB
     B -->|"mqttV5"| D["AZ_IOT_CONNECTION_PROFILE_MQTT_V5<br/>MQTT 5, role HUB_MQTT_V5"]
     B -->|"anything else"| E["AZ_IOT_CONNECTION_PROFILE_UNKNOWN"]
     C --> F["mqttv3 feature clients"]
-    D --> G["mqttv5 feature clients<br/>+ presence handshake<br/>+ software updates channel"]
+    D --> G["mqttv5 feature clients<br/>+ dev/# subscription<br/>+ software updates channel"]
     E --> H["Connection fails:<br/>AZ_IOT_ERR_CONNECTION_PROFILE_UNSUPPORTED<br/>raw string still readable"]
 ```
 
@@ -332,7 +344,7 @@ sequenceDiagram
     participant Conn as Connection client
     participant App
 
-    Hub--xConn: transport drop / CONNACK error / birth timeout
+    Hub--xConn: transport drop / CONNACK error / SUBACK timeout
     Conn->>Conn: teardown_active() (destroy adapter, drop pending PUBACKs, reset phases)
     alt user called close()
         Conn->>Conn: state = IDLE
@@ -371,7 +383,7 @@ Reset points differ per ladder:
 | Event | Effect |
 | --- | --- |
 | DPS registration succeeds | `DPS` and `HUB` reset; identity ladders untouched |
-| Hub CONNACK succeeds (birth-ack on MQTTv5) | `HUB` resets; `DPS` untouched |
+| Hub CONNACK succeeds | `HUB` resets; `DPS` untouched |
 | `HUB:CONNECTED` | identity ladders reset |
 | `dps.max_hub_connect_attempts_before_reprovision` crossed | `DPS` resets, so the first registration attempt waits `initial_delay_ms` |
 | `open()` / `close()` | all ladders reset |
@@ -405,9 +417,10 @@ successful CONNACK.
 - CONNACK with a non-success status.
 - Unexpected transport disconnect or adapter error while `CONNECTING` or `CONNECTED`.
 - Any failure during a DPS phase (a reconnect restarts provisioning from the beginning).
-- MQTTv5 presence timeouts: the `dev/#` SUBACK (`subscription_ack_timeout_seconds`, default 60 s)
-  and the birth-ack (escalating: 5–10, 6–11, 8–13, then 10–15 min, reset by `open()` and by a
-  birth-ack in time).
+- A required SUBSCRIBE whose SUBACK is a transient refusal or does not arrive within
+  `subscription_ack_timeout_seconds` (default 60 s). On MQTTv5 that includes `ih/{device_id}/dev/#`,
+  and the one re-SUBSCRIBE of it per connection that a twin request timeout sends when the SUBSCRIBE
+  was skipped on a resumed session. A refusal the broker will repeat faults instead.
 
 A user-initiated `close()` never triggers a reconnect: it sets an internal `user_close` flag that is
 checked before backoff is scheduled.
@@ -416,17 +429,17 @@ checked before backoff is scheduled.
 
 | Item | Preserved | Behaviour |
 | --- | --- | --- |
-| Persistent subscriptions | Yes | Re-issued on reconnect. Every required filter must be SUBACKed before `CONNECTED`; a missing SUBACK expires on the configured deadline and retries as a transient failure. |
+| Persistent subscriptions | Yes | Re-issued on reconnect, except on MQTTv5 a filter already granted on the session the broker kept. Every required filter must be SUBACKed before `CONNECTED`; a missing SUBACK expires on the configured deadline and retries as a transient failure. |
 | Assigned hub host / device id | Yes | Cached after the first DPS assignment. |
 | Connection profile | Yes | Re-resolved from the new assignment; a change invalidates held feature clients (open question, §4). |
 | Operational certificate | Yes | Owned by the certificate provider, reloaded on each attempt. |
 | Software updates workflow state | Yes | Owned by `su_core` and persisted, so an install survives a reconnect and a reboot. |
 | Reconnect attempt counter | Reset on success | Incremented per failed attempt. |
 | In-flight QoS 1 PUBACKs | No | Packet ids belong to the destroyed adapter; callers must re-send. |
-| Twin GET/PATCH, method responses, telemetry in flight | No | Feature clients must re-issue. |
+| Twin GET/PATCH, method responses, telemetry in flight | No | Feature clients must re-issue. The MQTTv5 twin client fetches the desired snapshot on each `CONNECTED` when the application handles desired updates. |
 | MQTTv3 desired-property patches sent while disconnected | No | IoT Hub does not queue them, and the SDK does not fetch the twin on reconnect. The application calls `az_iot_mqttv3_twin_client_get()` if it needs the current desired state. |
 | Software updates status report not yet acked | Terminal: yes | Retried until the service accepts or permanently rejects it; idempotent on `workflowId`. After repeated DPS session loss it is abandoned for the process. A terminal report stays owed (in durable storage when persistence is configured) and is re-sent later (next device-properties update, or after restart and resume); an in-progress report is not replayed, the next reporting point sends current state. |
-| Presence (birth) phase | No | Restarted with a freshly generated nonce. |
+| MQTTv5 subscription grants | In process memory | Which filters the broker granted on the current MQTT session; never stored durably. Forgotten on Session Present 0, a refused or missing CONNACK, or an identity change, so the next connect subscribes again. |
 | DPS phase | No | Restarted from `CONNECTING` if DPS is configured. |
 | In-flight CSR operation | No | Abandoned; the callback fires with a failure/timeout result. |
 
@@ -661,9 +674,7 @@ flowchart TB
     PROFILE -->|"mqttV5 - mqttv5"| CRED["Load credential:<br/>operational, else bootstrap"]
 
     CRED --> CONNECTING["CONNECTING<br/>MQTT CONNECT + mutual TLS"]
-    CONNECTING --> BIRTH["Presence handshake<br/>mqttv5 only"]
-    BIRTH --> SUBS["Replay persistent subscriptions"]
-    CONNECTING --> SUBS
+    CONNECTING --> SUBS["Restore subscriptions<br/>mqttv5: dev/# + registry, skipped<br/>if granted on a kept session"]
     SUBS --> CONNECTED["CONNECTED"]
 
     CONNECTED --> CRENEW["Cert renewal:<br/>send_csr, 202 then 200"]

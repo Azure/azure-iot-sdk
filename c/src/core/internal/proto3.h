@@ -5,8 +5,8 @@
 /* SPDX-License-Identifier: MIT */
 /* Minimal proto3 wire-format reader/writer.
  *
- * The MQTTv5 protocols (presence Birth/BirthAck, twin TwinPush,
- * DesiredPatch, TwinGet, ...) carry protobuf payloads. The SDK does not link a
+ * The mqttv5 protocols (twin DesiredPatch, TwinGet, direct methods, ...) carry
+ * protobuf payloads. The SDK does not link a
  * protobuf runtime: the messages are small and flat, so they are encoded and
  * decoded field by field with the helpers below. Everything is bounds-checked
  * and allocation-free; the caller supplies the buffer.

@@ -180,23 +180,23 @@ is no `IOTHUB_SERVICE_ACCESS_TOKEN`) and `AZ_IOT_TRUSTED_CA`):
   `ci-c-e2e-mqttv5`.
   `AZ_IOT_E2E_SKIP_CUSTOM_TOPIC_ROUTING` turns the routed checks into skips when nothing arrives.
 - [`e2e_mqttv5_twin_test.c`](../../tests/e2e/tests/e2e_mqttv5_twin_test.c) — desired properties
-  patched through the service REST API. Without `twin_push.push_desired`, no change arrives while
-  connected and a GET delivers it as a snapshot; with it, the snapshot is pushed on connect and each
-  change arrives as a patch. Reported patches are acked with the version the REST twin shows; a
+  patched through the service REST API. With a desired handler set, the connect GET delivers a
+  snapshot and each change made while connected arrives as a patch. Reported patches are acked with the version the REST twin shows; a
   null member deletes; a stale `if_match`, non-JSON and a 40 KiB patch are refused without losing
   the session. GET returns both sections, or the selected ones, omitting a payload whose version
-  `if_not_match` names. `twin_push.push_reported` pushes the reported section on connect; a desired
+  `if_not_match` names. A desired
   change made offline, or before a late handler is set, arrives as a snapshot. A second connection
   with the same identity evicts the session: a GET in flight completes with an error and a desired
   change made during the outage arrives after the automatic reconnect. A 1 ms request timeout
-  completes a GET `TIMEOUT`; the default `max_pending_requests` GETs are accepted and the next refused; a
-  pushed reported section without a handler is dropped. One connection per test, on one device.
+  completes a GET `TIMEOUT`; the default `max_pending_requests` GETs are accepted and the next refused.
+  One connection per test, on one device.
   `ci-c-e2e-mqttv5`.
 - [`e2e_mqttv5_connection_test.c`](../../tests/e2e/tests/e2e_mqttv5_connection_test.c) — DPS
   reports the `mqttV5` profile; the saved hub (`iothub_hostname`, `device_id`, `connection_profile`
   with the `dps` fields) connects without DPS and its telemetry reaches the events endpoint; an
   unreachable saved hub and a saved hub declared mqttv3 both end on the mqttv5 hub through DPS;
-  three `close()`/`open()` cycles each complete a twin GET; a second connection with the same
+  three clean-session `close()`/`open()` cycles each send the `dev/#` SUBSCRIBE and complete a twin
+  GET; a reopen that keeps the session skips the SUBSCRIBE and still gets its twin GET response; a second connection with the same
   identity evicts the first, which reconnects and sends telemetry and a twin GET. Every state
   transition is printed. `ci-c-e2e-mqttv5`.
 - [`e2e_mqttv5_transport_test.c`](../../tests/e2e/tests/e2e_mqttv5_transport_test.c) — DPS and the
@@ -859,8 +859,8 @@ Schannel), on every pull request and main run of its workflow.
 - **Seconds-scale defensive timeouts.** Every client that can open an mqttv5
   session (`e2e_device.c`, both custody suites) calls
   `e2e_use_short_defensive_timeouts()` (`tests/e2e_defensive_timeout.h`): the
-  birth-ack schedule becomes 5/6/8/10 s + 0-5 s jitter instead of minutes, so a
-  missed birth-ack recovers inside the connect windows. It uses the internal
+  defensive schedule becomes 5/6/8/10 s + 0-5 s jitter instead of minutes, so a
+  missed response recovers inside the test windows. It uses the internal
   `az_iot_connection_client__set_defensive_timeout_schedule()`; clients that
   do not call it keep the spec's schedule.
 - **HTTPS calls without a response are retried when safe.** A connection can

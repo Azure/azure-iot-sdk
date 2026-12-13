@@ -150,64 +150,43 @@
 #define CERT_CHAIN_MAX_CERTS 6u
 
 /* ------------------------------------------------------------------------- */
-/* MQTTv5 presence (birth) handshake wire constants. Mirrors the .NET          */
-/* SDK's ConnectToAzureEventGridIotHubAsync and common/Protos/presence.proto.  */
+/* MQTTv5 connection constants (protocol 2.0 connection and topic specs).      */
 /* ------------------------------------------------------------------------- */
-#define PRESENCE_PHASE_NONE AZ_IOT_PRESENCE_PHASE_NONE
-#define PRESENCE_PHASE_SUBSCRIBING AZ_IOT_PRESENCE_PHASE_SUBSCRIBING
-#define PRESENCE_PHASE_BIRTH AZ_IOT_PRESENCE_PHASE_BIRTH
-#define PRESENCE_PHASE_DONE AZ_IOT_PRESENCE_PHASE_DONE
+/* Every mqttv5 feature receives on "ih/" + device id + "/dev/...", so one QoS 1
+ * subscription to this filter carries them all. */
+#define DEVICE_BOUND_TOPIC_PREFIX "ih/"
+#define DEVICE_BOUND_FILTER_SUFFIX "/dev/#"
+/* Fits "ih/" + a device id of AZ_IOT_DPS_DEVICE_ID_BUF - 1 characters + "/dev/#". */
+#define DEVICE_BOUND_FILTER_BUF (AZ_IOT_DPS_DEVICE_ID_BUF + 16u)
+/* Logged in place of the built filter. */
+#define DEVICE_BOUND_FILTER_DISPLAY "ih/{deviceId}/dev/#"
+/* Subscription gate index of the device-bound filter. Registry indexes stop at
+ * UINT8_MAX - 1 (limits.max_persistent_subscriptions is at most 255). */
+#define DEVICE_BOUND_SUBSCRIPTION_INDEX UINT8_MAX
 
-/* Device publishes the birth message here; the birth-ack arrives on dev/. All
- * three are "ih/" + device id + one of these suffixes. */
-#define PRESENCE_TOPIC_PREFIX "ih/"
-#define PRESENCE_TOPIC_SRV_SUFFIX AZ_IOT_SERVICE_BOUND_TOPIC_SUFFIX
-#define PRESENCE_TOPIC_DEV_SUFFIX "/dev/presence"
-/* The device subscribes to the whole device-bound topic space (per RFC
- * topics.md and the .NET SDK) rather than the narrower dev/presence: one
- * subscription that MQTTv5's topic-space authorization is guaranteed to grant and
- * that also covers the other device-bound feature topics. The birth-ack is
- * still matched by its exact dev/presence topic. */
-#define PRESENCE_TOPIC_DEV_SUB_SUFFIX "/dev/#"
-/* MQTT v5 User Property key carrying the message type, plus the value we send
- * and the type we match. The service stamps "<type>:<schemaVersion>"; the
- * schema suffix is ignored when matching the birth-ack. */
-#define PRESENCE_TYPE_KEY "type"
-#define PRESENCE_TYPE_BIRTH "birth:1"
-#define PRESENCE_TYPE_BIRTH_ACK "birth-ack"
-/* Connection nonce carried as MQTT v5 Correlation Data on the birth PUBLISH and
- * echoed unchanged on the birth-ack. 16 bytes matches the .NET GUID nonce, and
- * is the same width every MQTTv5 correlation id uses. */
-#define PRESENCE_NONCE_LEN AZ_IOT_CORRELATION_UUID_LEN
+/* Protocol version the mqttv5 CONNECT user name announces (`api-version`). */
+#ifndef AZ_IOT_HUB_MQTT_V5_API_VERSION
+#define AZ_IOT_HUB_MQTT_V5_API_VERSION "2026-12-10"
+#endif
 
-/* The nonce is a UUID, so two of its octets carry RFC 4122 metadata: octet 6
- * holds the version in its high nibble and octet 8 the variant in its high
- * bits. The rest of each octet stays random. */
-#define PRESENCE_UUID_VERSION_OCTET 6u
-#define PRESENCE_UUID_VARIANT_OCTET 8u
-#define PRESENCE_UUID_VERSION_KEEP_MASK 0x0Fu
-#define PRESENCE_UUID_VERSION_4 0x40u
-#define PRESENCE_UUID_VARIANT_KEEP_MASK 0x3Fu
-#define PRESENCE_UUID_VARIANT_RFC4122 0x80u
-#define PRESENCE_UUID_STAMP_VERSION_4(octet) \
-  ((uint8_t)(((octet) & PRESENCE_UUID_VERSION_KEEP_MASK) | PRESENCE_UUID_VERSION_4))
-#define PRESENCE_UUID_STAMP_VARIANT_RFC4122(octet) \
-  ((uint8_t)(((octet) & PRESENCE_UUID_VARIANT_KEEP_MASK) | PRESENCE_UUID_VARIANT_RFC4122))
+/* Correlation ids are UUIDs, so two of their octets carry RFC 4122 metadata:
+ * octet 6 holds the version in its high nibble and octet 8 the variant in its
+ * high bits. The rest of each octet stays random. */
+#define UUID_VERSION_OCTET 6u
+#define UUID_VARIANT_OCTET 8u
+#define UUID_VERSION_KEEP_MASK 0x0Fu
+#define UUID_VERSION_4 0x40u
+#define UUID_VARIANT_KEEP_MASK 0x3Fu
+#define UUID_VARIANT_RFC4122 0x80u
+#define UUID_STAMP_VERSION_4(octet) ((uint8_t)(((octet) & UUID_VERSION_KEEP_MASK) | UUID_VERSION_4))
+#define UUID_STAMP_VARIANT_RFC4122(octet) \
+  ((uint8_t)(((octet) & UUID_VARIANT_KEEP_MASK) | UUID_VARIANT_RFC4122))
 
-/* Nibble halves of a byte, for rendering the nonce as hex. */
-#define PRESENCE_NIBBLE_MASK 0x0Fu
-#define PRESENCE_NIBBLE_BITS 4u
-#define PRESENCE_HI_NIBBLE(byte) (((byte) >> PRESENCE_NIBBLE_BITS) & PRESENCE_NIBBLE_MASK)
-#define PRESENCE_LO_NIBBLE(byte) ((byte) & PRESENCE_NIBBLE_MASK)
-
-/* Field numbers from presence.proto. */
-#define PRESENCE_BIRTH_FIELD_SESSION_PRESENT 1u
-#define PRESENCE_BIRTH_FIELD_REPORTED_VERSION 10u
-#define PRESENCE_BIRTH_FIELD_DESIRED_VERSION 11u
-#define PRESENCE_BIRTH_FIELD_PUSH_DESIRED 12u
-#define PRESENCE_BIRTH_FIELD_PUSH_REPORTED 13u
-#define PRESENCE_BIRTH_ACK_FIELD_DESIRED_VERSION 10u
-#define PRESENCE_BIRTH_ACK_FIELD_REPORTED_VERSION 11u
+/* Nibble halves of a byte, for rendering the correlation id as hex. */
+#define NIBBLE_MASK 0x0Fu
+#define NIBBLE_BITS 4u
+#define HI_NIBBLE(byte) (((byte) >> NIBBLE_BITS) & NIBBLE_MASK)
+#define LO_NIBBLE(byte) ((byte) & NIBBLE_MASK)
 
 /* ------------------------------------------------------------------------- */
 /* helpers                                                                   */
@@ -282,7 +261,7 @@ static void notify_feature_observers_of(
     az_iot_connection_feature_event_kind kind)
 {
   az_iot_connection_feature_event const event
-      = { kind, NULL, AZ_IOT_CONNECTION_SESSION_END_LOST, NULL, NULL, NULL };
+      = { kind, NULL, AZ_IOT_CONNECTION_SESSION_END_LOST, NULL, NULL };
   notify_feature_observers(c, &event);
 }
 
@@ -292,12 +271,9 @@ static void dispatch_state_event(
 {
   bool was_dispatching = c->dispatching_state;
   c->dispatching_state = true;
-  az_iot_connection_feature_event const feature_event = { AZ_IOT_CONNECTION_FEATURE_EVENT_STATE,
-                                                          event,
-                                                          AZ_IOT_CONNECTION_SESSION_END_LOST,
-                                                          NULL,
-                                                          NULL,
-                                                          NULL };
+  az_iot_connection_feature_event const feature_event = {
+    AZ_IOT_CONNECTION_FEATURE_EVENT_STATE, event, AZ_IOT_CONNECTION_SESSION_END_LOST, NULL, NULL
+  };
   notify_feature_observers(c, &feature_event);
   for (size_t i = 0; i < c->opts.limits.max_application_state_observers; ++i)
   {
@@ -779,7 +755,7 @@ static void set_state_to(
   if (scope == AZ_IOT_CONN_SCOPE_HUB && new_state == AZ_IOT_CONN_STATE_CONNECTED)
   {
     c->consecutive_hub_connect_failures = 0;
-    /* The identity was accepted end to end (birth-ack included on mqttv5). */
+    /* The identity was accepted end to end (subscriptions included). */
     reset_identity_recovery(c);
   }
   if (!have_state_observers(c))
@@ -1041,12 +1017,10 @@ static bool does_hub_session_resume(const az_iot_connection_client_options* opts
  *    nothing.
  *
  *  - HUB_MQTT_V5 (v5): a resumed session as well, with a Session Expiry Interval
- *    so there is something left to resume. The presence design is explicit that
- *    this is a TRANSPORT EFFICIENCY choice and not a correctness one: the
- *    backend never reads clean_start or session_present, the device always
- *    publishes birth, and every feature protocol is correct even if each
- *    connect started a fresh session. What resuming buys is the broker's QoS 1
- *    redelivery across a transient drop, and a re-subscribe saved. Both halves
+ *    so there is something left to resume. Every feature protocol is correct
+ *    even if each connect started a fresh session. What resuming buys is the
+ *    broker's QoS 1 redelivery across a transient drop, and the SUBSCRIBE that
+ *    begin_feature_subscriptions() skips when the broker kept the session. Both halves
  *    are needed -- a session that expires the instant the connection closes is
  *    gone before any reconnect could resume it -- which is why the expiry is
  *    set here and not left at 0.
@@ -1087,7 +1061,7 @@ static void resolve_session_options(
   }
 
   /* The Will belongs to the hub session. Nothing consumes a will published from
-   * a provisioning session: DPS has no presence or device-lifecycle protocol to
+   * a provisioning session: DPS has no device-lifecycle protocol to
    * deliver one to, and opts.lwt is the application's signal about its DEVICE,
    * which is reachable through the hub. Announcing a departure on a channel
    * with no listener is worse than not announcing it.
@@ -1175,18 +1149,8 @@ static void end_session(az_iot_connection_client* c, az_iot_connection_session_e
     destroy_session_mqtt_client(c, c->active_client);
   }
   c->active_client = NULL;
-  /* A birth-ack wait torn down at or past its deadline is a miss, whatever
-   * ended the session (timeout, DISCONNECTED or ERROR processed first). */
-  if (c->presence.phase == PRESENCE_PHASE_BIRTH
-      && az_iot_deadline__has_passed(&c->presence.deadline, az_iot_time_mono_ms()))
-  {
-    az_iot_defensive_timeout__count_miss(&c->presence.consecutive_birth_ack_timeouts);
-  }
-  /* Abandon any in-flight MQTTv5 presence (birth) handshake: it belonged to the
-   * now-destroyed session and must restart from CONNACK on the next connect. */
-  c->presence.phase = PRESENCE_PHASE_NONE;
-  /* Same for the subscription gate. Its packet ids died with the session and
-   * will never be acked, so nothing is left for a deadline to wait on. */
+  /* The subscription gate's packet ids died with the session and will never be
+   * acked, so nothing is left for a deadline to wait on. */
   memset(&c->subscription_gate, 0, sizeof(c->subscription_gate));
   /* Complete any pending PUBACK correlation entries with an error. The
    * packet_ids belonged to the now-destroyed session and will never be
@@ -1232,7 +1196,7 @@ static void end_session(az_iot_connection_client* c, az_iot_connection_session_e
    * torn-down session and gets a clean NOT_CONNECTED rather than publishing
    * into a half-freed adapter. */
   az_iot_connection_feature_event const event
-      = { AZ_IOT_CONNECTION_FEATURE_EVENT_SESSION_END, NULL, reason, NULL, NULL, NULL };
+      = { AZ_IOT_CONNECTION_FEATURE_EVENT_SESSION_END, NULL, reason, NULL, NULL };
   notify_feature_observers(c, &event);
 }
 
@@ -1252,6 +1216,7 @@ static bool planned_hub_session_end_in_progress(const az_iot_connection_client* 
 static bool dps_configured(const az_iot_connection_client* c);
 static az_iot_result run_feature_client_binds(az_iot_connection_client* c);
 static void drop_subscriptions_from_other_generations(az_iot_connection_client* c);
+static void forget_subscription_grants(az_iot_connection_client* c);
 static void csr_event_init(az_iot_csr_event* evt, az_iot_csr_event_kind kind);
 static void report_csr_event(
     az_iot_connection_client* c,
@@ -4597,7 +4562,7 @@ static void dps_apply_deferred(az_iot_connection_client* c)
      * most transient failure a device meets: the enrollment may not have been
      * created yet, the DPS may not have a linked IoT Hub yet, or the service
      * may simply have been unavailable. Every other failure path -- hub CONNACK
-     * failures, unexpected drops, presence timeouts, subscription-gate timeouts
+     * failures, unexpected drops, subscription-gate timeouts
      * -- consults the reconnection policy first, and this one used to be the
      * single exception: it faulted unconditionally, so a device configured to
      * retry forever still ended terminally on a first boot that ran slightly
@@ -4753,6 +4718,10 @@ static void dps_apply_deferred(az_iot_connection_client* c)
       c->dps_assigned_device_id);
   c->dps_cert_awaits_adoption = false;
   drop_subscriptions_from_other_generations(c);
+  if (identity_changed)
+  {
+    forget_subscription_grants(c);
+  }
   /* A hub token asked for, or held, before this assignment may be for
    * another hub or device: the next attempt asks again. */
   clear_sas_token_request(c, AZ_IOT_CONN_SCOPE_HUB);
@@ -4834,17 +4803,12 @@ static void dps_apply_deferred(az_iot_connection_client* c)
 }
 
 /* ------------------------------------------------------------------------- */
-/* MQTTv5 presence (birth) handshake                                          */
+/* MQTTv5 connection: CONNECT user name and the session's subscriptions.      */
 /*                                                                           */
-/* On a HUB_MQTT_V5 (MQTT v5) session the connection is not "up" at CONNACK: the  */
-/* device must announce presence by publishing a birth message and waiting for */
-/* a birth-ack before the SDK reports CONNECTED. MQTTv3/DPS sessions skip all */
-/* of this. Sequenced as a small sub-state machine driven from on_mqtt_event:  */
-/*   CONNACK  -> SUBSCRIBE ih/{id}/dev/#                  (phase SUBSCRIBING)   */
-/*   SUBACK   -> PUBLISH   ih/{id}/srv (birth)            (phase BIRTH)         */
-/*   birth-ack MESSAGE on ih/{id}/dev/presence, matching nonce                  */
-/*                                     -> announce CONNECTED (phase DONE)       */
-/* A stalled handshake is timed out from do_work().                            */
+/* There is no handshake after CONNACK (connection spec section 2):           */
+/*   CONNACK -> SUBSCRIBE ih/{id}/dev/# and the registry's filters             */
+/*              (skipped for those already granted in a session the broker   */
+/*              kept) -> SUBACKs -> announce CONNECTED                       */
 /* ------------------------------------------------------------------------- */
 
 /**
@@ -4885,47 +4849,40 @@ static void fill_random_bytes(az_iot_connection_client* c, uint8_t* out, size_t 
 }
 
 /** @brief Fills @p out with a fresh RFC 4122 version 4 UUID from fill_random_bytes(). */
-static void gen_uuid_v4(az_iot_connection_client* c, uint8_t out[PRESENCE_NONCE_LEN])
+static void gen_uuid_v4(az_iot_connection_client* c, uint8_t out[AZ_IOT_CORRELATION_UUID_LEN])
 {
-  fill_random_bytes(c, out, PRESENCE_NONCE_LEN);
+  fill_random_bytes(c, out, AZ_IOT_CORRELATION_UUID_LEN);
 
-  /* Stamp the RFC 4122 version (4 = random) and variant (10xx) bits so the
-   * nonce is a well-formed UUID, which is what the presence protocol
-   * specifies and what the .NET client produces via Guid.NewGuid(). */
-  out[PRESENCE_UUID_VERSION_OCTET]
-      = PRESENCE_UUID_STAMP_VERSION_4(out[PRESENCE_UUID_VERSION_OCTET]);
-  out[PRESENCE_UUID_VARIANT_OCTET]
-      = PRESENCE_UUID_STAMP_VARIANT_RFC4122(out[PRESENCE_UUID_VARIANT_OCTET]);
+  /* Stamp the RFC 4122 version (4 = random) and variant (10xx) bits so the id is a
+   * well-formed UUID, as the .NET client's Guid.NewGuid() is. */
+  out[UUID_VERSION_OCTET] = UUID_STAMP_VERSION_4(out[UUID_VERSION_OCTET]);
+  out[UUID_VARIANT_OCTET] = UUID_STAMP_VARIANT_RFC4122(out[UUID_VARIANT_OCTET]);
 }
 
-/* Fill `out` with the per-connection nonce: a fresh UUID regenerated on every
- * CONNECT attempt (not per successful CONNACK). It is echoed on the birth-ack
- * so the SDK can discard acks from a prior attempt, and it tags the
- * backend-initiated dev-bound traffic belonging to this connection. */
-static void presence_gen_nonce(az_iot_connection_client* c, uint8_t out[PRESENCE_NONCE_LEN])
-{
-  gen_uuid_v4(c, out);
-}
-
-/* Build the MQTTv5 CONNECT username. The IoT Hub auth webhook denies a
- * connect with an empty username (WebhookAuthUserNameMissing), so the SDK sends
- * "correlationId=<hex nonce>&clientVersion=c%2F<version>", mirroring the .NET
- * SDK. correlationId is the 32-character lowercase hex of the 16-byte
- * connection nonce; the SAME nonce bytes ride the birth message as raw
- * Correlation Data so the service can correlate the CONNECT with the birth.
+/**
+ * @brief Build the mqttv5 CONNECT user name (connection spec section 2.2):
+ * `correlationId=<32 lowercase hex>&api-version=<protocol version>&clientVersion=c%2F<version>`.
  *
- * Returns false if `cap` (AZ_IOT_MQTT_USERNAME_BUF) cannot hold the whole
- * username; `buf` is left unusable and the caller must fail the attempt. */
-static bool presence_build_username(const az_iot_connection_client* c, char* buf, size_t cap)
+ * correlationId is a fresh random value per attempt. It only ties the device log to the
+ * service's auth record, so it is logged here and kept nowhere else.
+ *
+ * @param[in,out] c The client; its random source advances.
+ * @param[out] buf Receives the user name.
+ * @param[in] cap Size of @p buf.
+ * @return false when @p cap cannot hold the whole user name; @p buf is then unusable.
+ */
+static bool build_hub_mqtt_v5_username(az_iot_connection_client* c, char* buf, size_t cap)
 {
   static const char hexdigits[] = "0123456789abcdef";
-  char hex[PRESENCE_NONCE_LEN * 2u + 1u];
-  for (size_t i = 0; i < PRESENCE_NONCE_LEN; ++i)
+  uint8_t correlation_id[AZ_IOT_CORRELATION_UUID_LEN];
+  gen_uuid_v4(c, correlation_id);
+  char hex[AZ_IOT_CORRELATION_UUID_LEN * 2u + 1u];
+  for (size_t i = 0; i < AZ_IOT_CORRELATION_UUID_LEN; ++i)
   {
-    hex[i * 2u] = hexdigits[PRESENCE_HI_NIBBLE(c->presence.nonce[i])];
-    hex[i * 2u + 1u] = hexdigits[PRESENCE_LO_NIBBLE(c->presence.nonce[i])];
+    hex[i * 2u] = hexdigits[HI_NIBBLE(correlation_id[i])];
+    hex[i * 2u + 1u] = hexdigits[LO_NIBBLE(correlation_id[i])];
   }
-  hex[(size_t)PRESENCE_NONCE_LEN * 2u] = '\0';
+  hex[(size_t)AZ_IOT_CORRELATION_UUID_LEN * 2u] = '\0';
 
   /* clientVersion is URL-escaped as in the .NET SDK: '/' -> %2F. The version
    * string is percent-encoded too, which leaves today's digits-and-dots form
@@ -4934,115 +4891,18 @@ static bool presence_build_username(const az_iot_connection_client* c, char* buf
   az_iot_span_writer_init(&writer, az_span_create((uint8_t*)buf, (int32_t)cap));
   az_iot_span_writer_append_str(&writer, "correlationId=");
   az_iot_span_writer_append_str(&writer, hex);
+  az_iot_span_writer_append_str(&writer, "&api-version=" AZ_IOT_HUB_MQTT_V5_API_VERSION);
   az_iot_span_writer_append_str(&writer, "&clientVersion=c%2F");
   az_iot_span_writer_append_url_encoded(&writer, az_iot_version_string());
-
-  /* A truncated username is worse than none: it would carry a partial
-   * correlationId, so the service could not tie the CONNECT to the birth and
-   * the handshake would surface much later as an opaque birth-ack timeout.
-   * Report it here so the connect attempt fails with a precise reason. */
-  return az_iot_span_writer_end_str(&writer, NULL) == AZ_IOT_OK;
-}
-
-/**
- * @brief Encode the proto3 Birth (common/Protos/presence.proto) of @p c into @p out.
- *
- * proto3 omits default-valued fields, matching Google.Protobuf on the .NET side, so a false bit
- * or a 0 version is absent. The push bits say which twin traffic the application wants on this
- * connection (opts.twin_push); the versions are those the twin client holds, so the service
- * pushes only the requested sections whose version differs.
- *
- * @param[in] c The client.
- * @param[out] out The buffer.
- * @param[in] cap Size of @p out.
- * @param[out] out_len The encoded length.
- * @return Whether the Birth fits in @p cap.
- */
-static bool presence_encode_birth(
-    const az_iot_connection_client* c,
-    uint8_t* out,
-    size_t cap,
-    size_t* out_len)
-{
-  *out_len = 0;
-  return (!c->presence.session_present
-          || az_iot_proto3_write_varint_field(
-              out, cap, out_len, PRESENCE_BIRTH_FIELD_SESSION_PRESENT, 1u))
-      && (c->presence.announced_twin_versions.reported_version == 0u
-          || az_iot_proto3_write_varint_field(
-              out,
-              cap,
-              out_len,
-              PRESENCE_BIRTH_FIELD_REPORTED_VERSION,
-              c->presence.announced_twin_versions.reported_version))
-      && (c->presence.announced_twin_versions.desired_version == 0u
-          || az_iot_proto3_write_varint_field(
-              out,
-              cap,
-              out_len,
-              PRESENCE_BIRTH_FIELD_DESIRED_VERSION,
-              c->presence.announced_twin_versions.desired_version))
-      && (!c->opts.twin_push.push_desired
-          || az_iot_proto3_write_varint_field(
-              out, cap, out_len, PRESENCE_BIRTH_FIELD_PUSH_DESIRED, 1u))
-      && (!c->opts.twin_push.push_reported
-          || az_iot_proto3_write_varint_field(
-              out, cap, out_len, PRESENCE_BIRTH_FIELD_PUSH_REPORTED, 1u));
-}
-
-/* Decode the twin recovery state the service returns on the birth-ack
- * (presence.proto BirthAck): desired_version (field 10) and reported_version
- * (field 11), both varints. These are the authoritative versions as of birth
- * admission; the device adopts them as its view for this connection. Fields the
- * service omits keep the proto3 default of 0, and unknown fields are skipped so
- * a service-side schema addition does not break the handshake.
- * @return false for a malformed ack (bad encoding, or a known field on the wrong wire type). */
-static bool presence_decode_birth_ack(az_iot_connection_client* c, const uint8_t* buf, size_t len)
-{
-  c->presence.desired_version = 0;
-  c->presence.reported_version = 0;
-  if (!buf)
+  if (az_iot_span_writer_end_str(&writer, NULL) != AZ_IOT_OK)
   {
-    return true;
+    return false;
   }
-
-  size_t pos = 0;
-  while (pos < len)
-  {
-    uint32_t field = 0;
-    uint8_t wire = 0;
-    if (!az_iot_proto3_read_tag(buf, len, &pos, &field, &wire))
-    {
-      return false;
-    }
-    bool const known = field == PRESENCE_BIRTH_ACK_FIELD_DESIRED_VERSION
-        || field == PRESENCE_BIRTH_ACK_FIELD_REPORTED_VERSION;
-    if (known && wire != AZ_IOT_PROTO3_WIRE_VARINT)
-    {
-      return false;
-    }
-
-    if (known)
-    {
-      uint64_t v = 0;
-      if (!az_iot_proto3_read_varint(buf, len, &pos, &v))
-      {
-        return false;
-      }
-      if (field == PRESENCE_BIRTH_ACK_FIELD_DESIRED_VERSION)
-      {
-        c->presence.desired_version = v;
-      }
-      else
-      {
-        c->presence.reported_version = v;
-      }
-    }
-    else if (!az_iot_proto3_skip_field(buf, len, &pos, wire))
-    {
-      return false;
-    }
-  }
+  AZ_IOT_LOG_INFOF(
+      AZ_IOT_LOG_COMPONENT_CONNECTION,
+      "mqttv5 connect attempt: correlationId=%s api-version=%s",
+      hex,
+      AZ_IOT_HUB_MQTT_V5_API_VERSION);
   return true;
 }
 
@@ -5143,7 +5003,8 @@ static void subscription_gate_track(
     size_t sub_index,
     bool gated)
 {
-  if (c->subscription_gate.pending_count >= c->opts.limits.max_persistent_subscriptions)
+  /* One slot per registry entry, plus one for the mqttv5 ih/{deviceId}/dev/# filter. */
+  if (c->subscription_gate.pending_count >= c->opts.limits.max_persistent_subscriptions + 1u)
   {
     return;
   }
@@ -5182,13 +5043,87 @@ static void subscription_gate_forget(az_iot_connection_client* c, size_t sub_ind
   }
 }
 
-/* (Re)issue every persistent subscription and gate CONNECTED on the SUBACKs of
- * those that the session depends on. Announces immediately when nothing gated
- * is registered, which is the common case for a connection whose feature
- * clients are built after open(). */
-static void begin_feature_subscriptions(az_iot_connection_client* c)
+/**
+ * @brief Forget every subscription grant: the MQTT session that held them may be gone, so the
+ * next connect re-subscribes all of them.
+ * @param[in,out] c The client.
+ */
+static void forget_subscription_grants(az_iot_connection_client* c)
+{
+  c->device_bound_subscription.granted = false;
+  for (size_t i = 0; c->persistent_subs != NULL && i < c->opts.limits.max_persistent_subscriptions;
+       ++i)
+  {
+    c->persistent_subs[i].granted = false;
+  }
+}
+
+/** @brief The filter of a subscription gate entry, for logs. */
+static const char* subscription_gate_entry_filter(
+    const az_iot_connection_client* c,
+    size_t sub_index)
+{
+  return sub_index == DEVICE_BOUND_SUBSCRIPTION_INDEX ? DEVICE_BOUND_FILTER_DISPLAY
+                                                      : c->persistent_subs[sub_index].topic_filter;
+}
+
+/**
+ * @brief SUBSCRIBE ih/{deviceId}/dev/# at QoS 1 and gate CONNECTED on its SUBACK.
+ * @param[in,out] c The client, with an active hub session.
+ * @return AZ_IOT_OK once the SUBSCRIBE is handed to the adapter; otherwise the failure, staged
+ * as local error detail.
+ */
+static az_iot_result subscribe_device_bound_filter(az_iot_connection_client* c)
+{
+  const char* device_id = c->opts.device_id ? c->opts.device_id : "";
+  char filter[DEVICE_BOUND_FILTER_BUF];
+  const char* filter_parts[] = { DEVICE_BOUND_TOPIC_PREFIX, device_id, DEVICE_BOUND_FILTER_SUFFIX };
+  if (az_iot_span_writer_build_str(AZ_SPAN_FROM_BUFFER(filter), NULL, filter_parts, 3) != AZ_IOT_OK)
+  {
+    stage_local_error(
+        c,
+        AZ_IOT_CONN_SCOPE_HUB,
+        AZ_IOT_ERR_NOT_ENOUGH_SPACE,
+        "device-bound topic filter does not fit");
+    return AZ_IOT_ERR_NOT_ENOUGH_SPACE;
+  }
+
+  c->device_bound_subscription.granted = false;
+  uint16_t pid = 0;
+  az_iot_result r
+      = c->active_client->iface->subscribe(c->active_client, filter, AZ_IOT_MQTT_QOS_1, &pid);
+  if (r != AZ_IOT_OK)
+  {
+    stage_local_error(c, AZ_IOT_CONN_SCOPE_HUB, r, "device-bound subscribe() failed");
+    return r;
+  }
+  subscription_gate_track(c, pid, DEVICE_BOUND_SUBSCRIPTION_INDEX, true);
+  return AZ_IOT_OK;
+}
+
+/**
+ * @brief After a successful hub CONNACK: (re)issue the session's subscriptions and gate CONNECTED
+ * on the SUBACKs of those it depends on (connection spec section 2).
+ *
+ * On mqttv5 that is ih/{deviceId}/dev/#, which carries every feature's device-bound traffic, plus
+ * the registry. When the broker kept the session (@p session_present), filters it already granted
+ * are not re-sent; the skipped dev/# leaves one recheck for this connection (rule 3). mqttv3
+ * re-subscribes every registry entry on every connect. Announces CONNECTED at once when nothing
+ * gated was issued.
+ *
+ * @param[in,out] c The client.
+ * @param[in] session_present The CONNACK's Session Present flag.
+ */
+static void begin_feature_subscriptions(az_iot_connection_client* c, bool session_present)
 {
   memset(&c->subscription_gate, 0, sizeof(c->subscription_gate));
+  c->device_bound_subscription.recheck = AZ_IOT_DEVICE_BOUND_RECHECK_NONE;
+
+  bool const is_mqttv5 = c->session_role == AZ_IOT_MQTT_ROLE_HUB_MQTT_V5;
+  if (!is_mqttv5 || !session_present)
+  {
+    forget_subscription_grants(c);
+  }
 
   if (!c->active_client || !c->active_client->iface)
   {
@@ -5196,9 +5131,29 @@ static void begin_feature_subscriptions(az_iot_connection_client* c)
     return;
   }
 
+  if (is_mqttv5)
+  {
+    if (c->device_bound_subscription.granted)
+    {
+      AZ_IOT_LOG_DEBUG(
+          AZ_IOT_LOG_COMPONENT_CONNECTION,
+          "session resumed with " DEVICE_BOUND_FILTER_DISPLAY " granted; SUBSCRIBE skipped");
+      c->device_bound_subscription.recheck = AZ_IOT_DEVICE_BOUND_RECHECK_AVAILABLE;
+    }
+    else
+    {
+      az_iot_result r = subscribe_device_bound_filter(c);
+      if (r != AZ_IOT_OK)
+      {
+        fail_subscription_restore(c, r);
+        return;
+      }
+    }
+  }
+
   for (size_t i = 0; i < c->opts.limits.max_persistent_subscriptions; ++i)
   {
-    if (!c->persistent_subs[i].in_use)
+    if (!c->persistent_subs[i].in_use || c->persistent_subs[i].granted)
     {
       continue;
     }
@@ -5281,14 +5236,22 @@ static bool subscription_gate_settle(az_iot_connection_client* c, const az_iot_m
       }
       AZ_IOT_LOG_ERRORF(
           AZ_IOT_LOG_COMPONENT_CONNECTION,
-          "broker refused '%s' on connect (reason_code=%d)",
-          c->persistent_subs[sub_index].topic_filter,
+          "broker refused '%s' (reason_code=%d)",
+          subscription_gate_entry_filter(c, sub_index),
           (int)ack->protocol_code);
       stage_error_codes_from_event(c, AZ_IOT_CONN_SCOPE_HUB, ack);
       fail_subscription_restore(c, ack->status);
       return true;
     }
 
+    if (sub_index == DEVICE_BOUND_SUBSCRIPTION_INDEX)
+    {
+      c->device_bound_subscription.granted = true;
+    }
+    else
+    {
+      c->persistent_subs[sub_index].granted = true;
+    }
     if (gated && c->subscription_gate.gated_outstanding > 0
         && --c->subscription_gate.gated_outstanding == 0 && !session_ending)
     {
@@ -5296,170 +5259,13 @@ static bool subscription_gate_settle(az_iot_connection_client* c, const az_iot_m
     }
     if (c->subscription_gate.pending_count == 0)
     {
+      /* The next filter registered on this session arms a fresh deadline. */
       c->subscription_gate.active = false;
+      c->subscription_gate.deadline_ms = 0;
     }
     return true;
   }
   return false;
-}
-
-/* Begin the presence handshake after a successful HUB_MQTT_V5 CONNACK: subscribe
- * to the device-bound topic space (dev/#) so the birth-ack can be received. */
-static az_iot_result presence_start(az_iot_connection_client* c, bool session_present)
-{
-  if (!c->active_client || !c->active_client->iface)
-  {
-    return AZ_IOT_ERR_NOT_CONNECTED;
-  }
-
-  const char* device_id = c->opts.device_id ? c->opts.device_id : "";
-  char topic[AZ_IOT_PRESENCE_TOPIC_BUF];
-  const char* topic_parts[] = { PRESENCE_TOPIC_PREFIX, device_id, PRESENCE_TOPIC_DEV_SUB_SUFFIX };
-  if (az_iot_span_writer_build_str(AZ_SPAN_FROM_BUFFER(topic), NULL, topic_parts, 3) != AZ_IOT_OK)
-  {
-    stage_local_error(
-        c, AZ_IOT_CONN_SCOPE_HUB, AZ_IOT_ERR_NOT_ENOUGH_SPACE, "presence topic does not fit");
-    return AZ_IOT_ERR_NOT_ENOUGH_SPACE;
-  }
-
-  c->presence.session_present = session_present;
-  /* The connection nonce was generated at CONNECT time (start_connect_attempt)
-   * so it could ride the CONNECT username as correlationId; reuse it here as
-   * the birth Correlation Data. Do NOT regenerate it, or the username's
-   * correlationId and the birth would diverge and the service could not
-   * correlate them. The broker answers the SUBSCRIBE, so it gets the SUBACK
-   * window; the birth-ack timeout is armed once the birth is published. */
-  az_iot_deadline__arm_after_seconds(
-      &c->presence.deadline, az_iot_time_mono_ms(), subscription_ack_timeout_seconds(c));
-
-  uint16_t pid = 0;
-  az_iot_result r
-      = c->active_client->iface->subscribe(c->active_client, topic, AZ_IOT_MQTT_QOS_1, &pid);
-  if (r != AZ_IOT_OK)
-  {
-    stage_local_error(c, AZ_IOT_CONN_SCOPE_HUB, r, "presence subscribe() failed");
-    return r;
-  }
-
-  c->presence.sub_packet_id = pid;
-  c->presence.phase = PRESENCE_PHASE_SUBSCRIBING;
-  return AZ_IOT_OK;
-}
-
-/* Publish the birth message once the dev/presence SUBSCRIBE is acked. Birth is
- * QoS 0: the service acknowledges it with a full birth-ack PUBLISH rather than
- * a PUBACK. The nonce rides as Correlation Data; "type"="birth:1" as a User
- * Property. */
-static az_iot_result presence_publish_birth(az_iot_connection_client* c)
-{
-  if (!c->active_client || !c->active_client->iface)
-  {
-    return AZ_IOT_ERR_NOT_CONNECTED;
-  }
-
-  const char* device_id = c->opts.device_id ? c->opts.device_id : "";
-  char topic[AZ_IOT_PRESENCE_TOPIC_BUF];
-  const char* topic_parts[] = { PRESENCE_TOPIC_PREFIX, device_id, PRESENCE_TOPIC_SRV_SUFFIX };
-  if (az_iot_span_writer_build_str(AZ_SPAN_FROM_BUFFER(topic), NULL, topic_parts, 3) != AZ_IOT_OK)
-  {
-    stage_local_error(
-        c, AZ_IOT_CONN_SCOPE_HUB, AZ_IOT_ERR_NOT_ENOUGH_SPACE, "presence topic does not fit");
-    return AZ_IOT_ERR_NOT_ENOUGH_SPACE;
-  }
-
-  /* Session Present, two 10-byte varint versions and two push bits, each with a 1-byte key. */
-  uint8_t body[32];
-  size_t body_len = 0;
-  memset(&c->presence.announced_twin_versions, 0, sizeof(c->presence.announced_twin_versions));
-  az_iot_connection_feature_event const query
-      = { AZ_IOT_CONNECTION_FEATURE_EVENT_TWIN_VERSIONS_QUERY,
-          NULL,
-          AZ_IOT_CONNECTION_SESSION_END_LOST,
-          NULL,
-          NULL,
-          &c->presence.announced_twin_versions };
-  notify_feature_observers(c, &query);
-  if (!presence_encode_birth(c, body, sizeof(body), &body_len))
-  {
-    stage_local_error(
-        c, AZ_IOT_CONN_SCOPE_HUB, AZ_IOT_ERR_NOT_ENOUGH_SPACE, "presence birth does not fit");
-    return AZ_IOT_ERR_NOT_ENOUGH_SPACE;
-  }
-
-  az_iot_mqtt_user_property type_prop = { PRESENCE_TYPE_KEY, PRESENCE_TYPE_BIRTH };
-
-  az_iot_mqtt_message msg = { 0 };
-  msg.topic = topic;
-  msg.payload = body;
-  msg.payload_len = body_len;
-  msg.qos = AZ_IOT_MQTT_QOS_0;
-  msg.user_properties = az_iot_mqtt_user_properties_from_array(&type_prop, 1);
-  msg.correlation_data = c->presence.nonce;
-  msg.correlation_data_len = PRESENCE_NONCE_LEN;
-
-  uint16_t pid = 0;
-  az_iot_result r = c->active_client->iface->publish(c->active_client, &msg, &pid);
-  if (r != AZ_IOT_OK)
-  {
-    stage_local_error(c, AZ_IOT_CONN_SCOPE_HUB, r, "presence birth publish() failed");
-    return r;
-  }
-
-  /* The birth is on the wire: arm the escalating birth-ack timeout. Its attempt
-   * is one past the birth-acks missed in a row. */
-  uint32_t attempt
-      = az_iot_defensive_timeout__next_attempt(c->presence.consecutive_birth_ack_timeouts);
-  c->presence.birth_ack_timeout_ms = az_iot_connection_client__defensive_timeout_ms(c, attempt);
-  az_iot_deadline__arm_after_ms(
-      &c->presence.deadline, az_iot_time_mono_ms(), c->presence.birth_ack_timeout_ms);
-  c->presence.phase = PRESENCE_PHASE_BIRTH;
-  AZ_IOT_LOG_DEBUGF(
-      AZ_IOT_LOG_COMPONENT_CONNECTION,
-      "birth published; birth-ack timeout %lu ms (attempt %lu)",
-      (unsigned long)c->presence.birth_ack_timeout_ms,
-      (unsigned long)attempt);
-  return AZ_IOT_OK;
-}
-
-/* True when `msg` is the birth-ack for the in-flight handshake: it arrives on
- * ih/{deviceId}/dev/presence, carries "type"="birth-ack[:*]", and echoes our
- * connection nonce as Correlation Data. Non-matching acks (e.g. from a prior
- * attempt) are ignored per presence.proto. */
-static bool presence_is_birth_ack(const az_iot_connection_client* c, const az_iot_mqtt_message* msg)
-{
-  if (!msg || !msg->topic)
-  {
-    return false;
-  }
-
-  const char* device_id = c->opts.device_id ? c->opts.device_id : "";
-  char topic[AZ_IOT_PRESENCE_TOPIC_BUF];
-  const char* topic_parts[] = { PRESENCE_TOPIC_PREFIX, device_id, PRESENCE_TOPIC_DEV_SUFFIX };
-  if (az_iot_span_writer_build_str(AZ_SPAN_FROM_BUFFER(topic), NULL, topic_parts, 3) != AZ_IOT_OK)
-  {
-    return false;
-  }
-  if (strcmp(msg->topic, topic) != 0)
-  {
-    return false;
-  }
-
-  if (msg->correlation_data_len != PRESENCE_NONCE_LEN || msg->correlation_data == NULL
-      || memcmp(msg->correlation_data, c->presence.nonce, PRESENCE_NONCE_LEN) != 0)
-  {
-    return false;
-  }
-
-  az_iot_mqtt_user_property_view type;
-  if (az_iot_mqtt_user_properties_find(&msg->user_properties, PRESENCE_TYPE_KEY, &type)
-      != AZ_IOT_OK)
-  {
-    return false;
-  }
-  size_t n = strlen(PRESENCE_TYPE_BIRTH_ACK);
-  /* Match "birth-ack" exactly or "birth-ack:<schemaVersion>". */
-  return type.value_len >= n && memcmp(type.value, PRESENCE_TYPE_BIRTH_ACK, n) == 0
-      && (type.value_len == n || type.value[n] == ':');
 }
 
 /* Inbound MQTT events are dispatched here (synchronously from process_loop). */
@@ -5537,6 +5343,11 @@ static void on_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
   switch (evt->kind)
   {
     case AZ_IOT_MQTT_EVT_CONNECTED:
+      c->device_bound_subscription.connack_awaited = false;
+      if (evt->status != AZ_IOT_OK)
+      {
+        forget_subscription_grants(c);
+      }
       if (evt->status == AZ_IOT_OK)
       {
         /* A CONNACK that arrives after the application asked to close belongs
@@ -5560,26 +5371,7 @@ static void on_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
         /* The credential was accepted: kept; a later rejection starts a new pass. */
         c->auth[AZ_IOT_CONN_SCOPE_HUB].pass_from = AZ_IOT_AUTH_SOURCE_NONE;
 
-        /* MQTTv5 (MQTT v5): the connection is not usable until
-         * presence is established. Kick off the birth handshake and
-         * defer the CONNECTED announcement until the birth-ack arrives.
-         * MQTTv3 (and DPS-assigned MQTTv3) sessions announce now. */
-        if (c->session_role == AZ_IOT_MQTT_ROLE_HUB_MQTT_V5)
-        {
-          az_iot_result pr = presence_start(c, evt->session_present);
-          if (pr != AZ_IOT_OK)
-          {
-            c->presence.phase = PRESENCE_PHASE_NONE;
-            c->deferred
-                = (az_iot_retry_policy_is_enabled(&c->opts.reconnection_policy) && !c->user_close)
-                ? DEFER_RECONNECT
-                : DEFER_FAULT;
-            c->deferred_reason = pr;
-          }
-          break;
-        }
-
-        begin_feature_subscriptions(c);
+        begin_feature_subscriptions(c, evt->session_present);
       }
       else
       {
@@ -5671,50 +5463,6 @@ static void on_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
     case AZ_IOT_MQTT_EVT_MESSAGE:
       if (evt->message)
       {
-        /* During the MQTTv5 birth handshake, intercept the birth-ack and
-         * complete the connection; everything else routes normally. */
-        if (c->presence.phase == PRESENCE_PHASE_BIRTH && presence_is_birth_ack(c, evt->message))
-        {
-          /* The session is already being ended (e.g. its handshake timed out). */
-          if (planned_hub_session_end_in_progress(c))
-          {
-            break;
-          }
-          /* Same reasoning as the CONNACK case above. On the MQTTv5 path it
-           * is the birth-ack, not the CONNACK, that completes the connection,
-           * so suppressing only the CONNACK would leave this route able to
-           * announce CONNECTED for an attempt the application has already
-           * abandoned. A birth-ack the broker sent before close() reached it
-           * arrives in a later process_loop batch, when user_close is set and
-           * the state is DISCONNECTING. */
-          if (c->user_close || c->state[AZ_IOT_CONN_SCOPE_HUB] == AZ_IOT_CONN_STATE_DISCONNECTING)
-          {
-            AZ_IOT_LOG_DEBUG(
-                AZ_IOT_LOG_COMPONENT_CONNECTION, "birth-ack ignored: close already requested");
-            break;
-          }
-          /* An ack whose deadline had passed when this pass began is a miss, left
-           * to the timeout path to reconnect and escalate. A pass's waits end by
-           * the deadline, but one may dispatch late (e.g. after a DPS wait). */
-          if (az_iot_connection_client__deadline_passed_before_pass(c, &c->presence.deadline))
-          {
-            AZ_IOT_LOG_DEBUG(
-                AZ_IOT_LOG_COMPONENT_CONNECTION, "birth-ack ignored: birth-ack timeout expired");
-            break;
-          }
-          if (!presence_decode_birth_ack(c, evt->message->payload, evt->message->payload_len))
-          {
-            /* Its versions cannot be trusted; the birth-ack timeout ends the session. */
-            AZ_IOT_LOG_WARN(AZ_IOT_LOG_COMPONENT_CONNECTION, "malformed birth-ack ignored");
-            break;
-          }
-          c->presence.phase = PRESENCE_PHASE_DONE;
-          c->presence.birth_ack_accepted = true;
-          /* Arrived in time: the next birth starts the schedule over. */
-          c->presence.consecutive_birth_ack_timeouts = 0;
-          begin_feature_subscriptions(c);
-          break;
-        }
         enter_callback(c);
         (void)az_iot_dispatch_route(&c->dispatch, evt->message);
         leave_callback(c);
@@ -5794,43 +5542,8 @@ static void on_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
       break;
     }
 
-    /* The dev/presence SUBACK advances the MQTTv5 birth handshake: publish the
-     * birth message now that the ack topic is subscribed. Other SUBACKs are
-     * absorbed (feature clients don't yet need SUBACK correlation). */
+    /* SUBACKs settle the subscription gate; see subscription_gate_settle(). */
     case AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK:
-      if (c->presence.phase == PRESENCE_PHASE_SUBSCRIBING
-          && evt->packet_id == c->presence.sub_packet_id && !planned_hub_session_end_in_progress(c))
-      {
-        /* As for the birth-ack: late only if the deadline passed before this pass. */
-        if (az_iot_connection_client__deadline_passed_before_pass(c, &c->presence.deadline))
-        {
-          AZ_IOT_LOG_DEBUG(
-              AZ_IOT_LOG_COMPONENT_CONNECTION, "presence SUBACK ignored: its timeout expired");
-          break;
-        }
-        /* A session-ending transition is pending (a server DISCONNECT drained in the
-         * same process_loop, say), or close() is disconnecting: the handshake of the ending session
-         * must neither replace that transition nor its detail. */
-        if (c->deferred != DEFER_NONE || c->user_close)
-        {
-          break;
-        }
-        az_iot_result pr = (evt->status == AZ_IOT_OK) ? presence_publish_birth(c) : evt->status;
-        if (evt->status != AZ_IOT_OK)
-        {
-          stage_error_codes_from_event(c, AZ_IOT_CONN_SCOPE_HUB, evt);
-        }
-        if (pr != AZ_IOT_OK)
-        {
-          c->presence.phase = PRESENCE_PHASE_NONE;
-          c->deferred
-              = (az_iot_retry_policy_is_enabled(&c->opts.reconnection_policy) && !c->user_close)
-              ? DEFER_RECONNECT
-              : DEFER_FAULT;
-          c->deferred_reason = pr;
-        }
-        break;
-      }
       if (!subscription_gate_settle(c, evt))
       {
         /* Not one this connection correlated: an ack for a SUBSCRIBE it never
@@ -5876,8 +5589,6 @@ static az_iot_result start_connect_attempt(az_iot_connection_client* c)
   /* Nor a token yet: one an earlier session used must not bound this session's settle. */
   c->hub_session_token_expiry_ms = 0;
   c->hub_session_token_expiry_unix_seconds = 0;
-  /* Its birth, if any, gets a new nonce. */
-  c->presence.birth_ack_accepted = false;
   set_state_to(c, AZ_IOT_CONN_SCOPE_HUB, AZ_IOT_CONN_STATE_SETTING_UP, AZ_IOT_OK);
 
   az_iot_result br = run_feature_client_binds(c);
@@ -5947,11 +5658,8 @@ static az_iot_result start_connect_attempt(az_iot_connection_client* c)
       c->session_role == AZ_IOT_MQTT_ROLE_HUB_MQTT_V5 && c->opts.iothub_hostname
       && c->opts.device_id)
   {
-    /* MQTTv5: generate the per-attempt connection nonce now so it
-     * rides the CONNECT username (correlationId) and is reused as the birth
-     * Correlation Data. The auth webhook denies an empty username. */
-    presence_gen_nonce(c, c->presence.nonce);
-    if (!presence_build_username(c, c->hub_username, sizeof(c->hub_username)))
+    /* The auth webhook denies an empty user name, and reads api-version from it. */
+    if (!build_hub_mqtt_v5_username(c, c->hub_username, sizeof(c->hub_username)))
     {
       AZ_IOT_LOG_ERROR(
           AZ_IOT_LOG_COMPONENT_CONNECTION,
@@ -6103,6 +5811,13 @@ static az_iot_result start_connect_attempt(az_iot_connection_client* c)
     destroy_session_mqtt_client(c, mc);
     return AZ_IOT_OK;
   }
+  /* The previous CONNECT never got a CONNACK, so whether the broker kept that session is
+   * unknown. */
+  if (c->device_bound_subscription.connack_awaited)
+  {
+    forget_subscription_grants(c);
+  }
+  c->device_bound_subscription.connack_awaited = true;
   az_iot_result r = mc->iface->connect(mc, &copts);
   sas_wipe_token(c);
   release_material(c, AZ_IOT_CONN_SCOPE_HUB);
@@ -6218,8 +5933,7 @@ static bool hub_session_has_unsettled_deliveries(az_iot_connection_client* c)
                                                   NULL,
                                                   AZ_IOT_CONNECTION_SESSION_END_PLANNED,
                                                   NULL,
-                                                  &unsettled,
-                                                  NULL };
+                                                  &unsettled };
   notify_feature_observers(c, &query);
   return unsettled;
 }
@@ -6835,7 +6549,7 @@ static void process_sas_token_request(az_iot_connection_client* c)
 /**
  * @brief @p timeout_ms, capped so a process_loop() wait ends by the next
  * connection deadline: a session's SAS token renewal, a planned hub session
- * end's settle and disconnect bounds, the presence SUBACK or birth-ack timeout, an open
+ * end's settle and disconnect bounds, the gated SUBACKs' timeout, an open
  * certificate renewal's response timeout, a provisioning session's readiness
  * bound, a DPS request's response timeout, or a feature observer's NEXT_DEADLINE.
  * A token request's deadline is not one: its attempt has no session to wait on.
@@ -6900,12 +6614,11 @@ static uint32_t limit_wait_to_connection_deadlines(az_iot_connection_client* c, 
     remaining = unix_left < remaining ? unix_left : remaining;
   }
   remaining = planned_end_left < remaining ? planned_end_left : remaining;
-  /* Once a planned end is under way the presence deadline has done its job; its bound counts. */
-  if ((c->presence.phase == PRESENCE_PHASE_SUBSCRIBING || c->presence.phase == PRESENCE_PHASE_BIRTH)
-      && !planned_hub_session_end_in_progress(c))
+  if (c->subscription_gate.active && c->subscription_gate.gated_outstanding > 0)
   {
-    uint64_t presence_left = az_iot_deadline__remaining_ms(&c->presence.deadline, now);
-    remaining = presence_left < remaining ? presence_left : remaining;
+    uint64_t const gate_left
+        = c->subscription_gate.deadline_ms > now ? c->subscription_gate.deadline_ms - now : 0;
+    remaining = gate_left < remaining ? gate_left : remaining;
   }
   uint64_t const dps_response_left = az_iot_deadline__remaining_ms(&c->dps_response_deadline, now);
   remaining = dps_response_left < remaining ? dps_response_left : remaining;
@@ -6926,7 +6639,6 @@ static uint32_t limit_wait_to_connection_deadlines(az_iot_connection_client* c, 
           NULL,
           AZ_IOT_CONNECTION_SESSION_END_LOST,
           &remaining,
-          NULL,
           NULL };
   notify_feature_observers(c, &deadline_query);
   return (uint64_t)timeout_ms > remaining ? (uint32_t)remaining : timeout_ms;
@@ -7409,8 +7121,9 @@ static void workspace_assign(az_iot_connection_client* c, uint8_t* workspace)
       &cursor, l->max_publish_reservations, sizeof(*c->puback_reservations));
   c->persistent_subs = az_iot_workspace__take(
       &cursor, l->max_persistent_subscriptions, sizeof(*c->persistent_subs));
+  /* One more than the registry: the mqttv5 ih/{deviceId}/dev/# filter's ack. */
   c->subscription_acks = az_iot_workspace__take(
-      &cursor, l->max_persistent_subscriptions, sizeof(*c->subscription_acks));
+      &cursor, l->max_persistent_subscriptions + 1u, sizeof(*c->subscription_acks));
   c->feature_observers
       = az_iot_workspace__take(&cursor, l->max_feature_observers, sizeof(*c->feature_observers));
   c->app_state_observers = az_iot_workspace__take(
@@ -8058,8 +7771,6 @@ AZ_NODISCARD az_iot_result az_iot_connection_client_open(az_iot_connection_clien
   client->retry_attempt[AZ_IOT_CONN_SCOPE_DPS] = 0;
   client->retry_attempt[AZ_IOT_CONN_SCOPE_HUB] = 0;
   client->reconnect_due_ms = 0;
-  /* A fresh connect cycle starts the birth-ack timeout schedule over. */
-  client->presence.consecutive_birth_ack_timeouts = 0;
   reset_identity_recovery(client);
   dps_user_retry_reset(client);
   /* open() starts again at the first credential source. */
@@ -8654,34 +8365,6 @@ static az_iot_result do_work_pass(az_iot_connection_client* client, uint32_t tim
     fail_open_csr(client, AZ_IOT_ERR_TIMEOUT);
   }
 
-  /* Fail a stalled MQTTv5 presence (birth) handshake so a missing SUBACK or
-   * birth-ack can't wedge the client in CONNECTING forever: end the session
-   * with a DISCONNECT, then reconnect when a policy is configured, otherwise
-   * fault. A missed birth-ack escalates the next birth's timeout. */
-  if ((client->presence.phase == AZ_IOT_PRESENCE_PHASE_SUBSCRIBING
-       || client->presence.phase == AZ_IOT_PRESENCE_PHASE_BIRTH)
-      && !planned_hub_session_end_in_progress(client)
-      && az_iot_deadline__has_passed(&client->presence.deadline, az_iot_time_mono_ms()))
-  {
-    if (client->presence.phase == AZ_IOT_PRESENCE_PHASE_BIRTH)
-    {
-      AZ_IOT_LOG_WARNF(
-          AZ_IOT_LOG_COMPONENT_CONNECTION,
-          "no birth-ack within %lu ms; ending the session",
-          (unsigned long)client->presence.birth_ack_timeout_ms);
-    }
-    /* Both paths tear down, which counts the missed birth-ack. close() has
-     * already sent its DISCONNECT and decides how the session ends. */
-    if (client->user_close)
-    {
-      settle_closed_hub_session(client);
-    }
-    else
-    {
-      start_planned_hub_session_end(client, AZ_IOT_ERR_TIMEOUT);
-    }
-  }
-
   /* A gated filter withdrawn while its ack was still outstanding stops holding
    * the transition -- but the ack that would have announced CONNECTED is never
    * coming, so the release has to be noticed here. */
@@ -8973,6 +8656,7 @@ az_iot_result az_iot_connection_client__set_iothub_hostname(
   {
     return AZ_IOT_ERR_ALREADY_INITIALIZED;
   }
+  forget_subscription_grants(client);
   return replace_owned_string(
       client->provisioned_iot_hub_hostname,
       sizeof(client->provisioned_iot_hub_hostname),
@@ -8992,6 +8676,7 @@ az_iot_result az_iot_connection_client__set_device_id(
   {
     return AZ_IOT_ERR_ALREADY_INITIALIZED;
   }
+  forget_subscription_grants(client);
   return replace_owned_string(
       client->provisioned_device_id,
       sizeof(client->provisioned_device_id),
@@ -9105,59 +8790,11 @@ bool az_iot_connection_client__holds_sends_for_session_end(const az_iot_connecti
           || planned_hub_session_end_in_progress(client));
 }
 
-bool az_iot_connection_client__twin_push_expected(const az_iot_connection_client* client)
-{
-  return client && (client->opts.twin_push.push_desired || client->opts.twin_push.push_reported);
-}
-
 bool az_iot_connection_client__deadline_passed_before_pass(
     const az_iot_connection_client* client,
     const az_iot_deadline* deadline)
 {
   return az_iot_deadline__has_passed(deadline, client->do_work_pass_started_ms);
-}
-
-void az_iot_connection_client__presence_force_timeout(az_iot_connection_client* client)
-{
-  if (!client)
-  {
-    return;
-  }
-  if (client->presence.phase == AZ_IOT_PRESENCE_PHASE_SUBSCRIBING
-      || client->presence.phase == AZ_IOT_PRESENCE_PHASE_BIRTH)
-  {
-    az_iot_deadline__expire_now(&client->presence.deadline);
-  }
-}
-
-az_iot_result az_iot_connection_client__presence_twin_versions(
-    const az_iot_connection_client* client,
-    uint64_t* out_desired_version,
-    uint64_t* out_reported_version)
-{
-  if (!client || !out_desired_version || !out_reported_version)
-  {
-    return AZ_IOT_ERR_INVALID_ARG;
-  }
-
-  *out_desired_version = client->presence.desired_version;
-  *out_reported_version = client->presence.reported_version;
-  return AZ_IOT_OK;
-}
-
-az_iot_result az_iot_connection_client__announced_twin_versions(
-    const az_iot_connection_client* client,
-    uint64_t* out_desired_version,
-    uint64_t* out_reported_version)
-{
-  if (!client || !out_desired_version || !out_reported_version)
-  {
-    return AZ_IOT_ERR_INVALID_ARG;
-  }
-
-  *out_desired_version = client->presence.announced_twin_versions.desired_version;
-  *out_reported_version = client->presence.announced_twin_versions.reported_version;
-  return AZ_IOT_OK;
 }
 
 void az_iot_connection_client__gen_uuid(
@@ -9183,51 +8820,30 @@ void az_iot_connection_client__random_bytes(
   fill_random_bytes(client, out, len);
 }
 
-az_iot_result az_iot_connection_client__presence_nonce(
-    const az_iot_connection_client* client,
-    uint8_t out[AZ_IOT_CORRELATION_UUID_LEN])
+bool az_iot_connection_client__recheck_device_bound_subscription(az_iot_connection_client* client)
 {
-  if (!client || !out)
+  if (!client || client->device_bound_subscription.recheck != AZ_IOT_DEVICE_BOUND_RECHECK_AVAILABLE
+      || client->state[AZ_IOT_CONN_SCOPE_HUB] != AZ_IOT_CONN_STATE_CONNECTED
+      || client->deferred != DEFER_NONE || client->user_close || !client->active_client
+      || !client->active_client->iface)
   {
-    return AZ_IOT_ERR_INVALID_ARG;
+    return false;
   }
-  if (!client->presence.birth_ack_accepted)
+  client->device_bound_subscription.recheck = AZ_IOT_DEVICE_BOUND_RECHECK_USED;
+  AZ_IOT_LOG_INFO(
+      AZ_IOT_LOG_COMPONENT_CONNECTION,
+      "request timed out on a resumed session; re-subscribing " DEVICE_BOUND_FILTER_DISPLAY);
+  az_iot_result r = subscribe_device_bound_filter(client);
+  if (r != AZ_IOT_OK)
   {
-    return AZ_IOT_ERR_NOT_CONNECTED;
+    fail_subscription_restore(client, r);
+    return false;
   }
-
-  memcpy(out, client->presence.nonce, AZ_IOT_CORRELATION_UUID_LEN);
-  return AZ_IOT_OK;
-}
-
-az_iot_result az_iot_connection_client__birth_nonce(
-    const az_iot_connection_client* client,
-    uint8_t out[AZ_IOT_CORRELATION_UUID_LEN])
-{
-  if (!client || !out)
+  if (client->subscription_gate.deadline_ms == 0)
   {
-    return AZ_IOT_ERR_INVALID_ARG;
+    client->subscription_gate.deadline_ms = subscription_ack_deadline(client);
   }
-  if ((client->presence.phase != AZ_IOT_PRESENCE_PHASE_BIRTH
-       && client->presence.phase != AZ_IOT_PRESENCE_PHASE_DONE)
-      || client->user_close
-      || client->state[AZ_IOT_CONN_SCOPE_HUB] == AZ_IOT_CONN_STATE_DISCONNECTING)
-  {
-    return AZ_IOT_ERR_NOT_CONNECTED;
-  }
-
-  memcpy(out, client->presence.nonce, AZ_IOT_CORRELATION_UUID_LEN);
-  return AZ_IOT_OK;
-}
-
-bool az_iot_connection_client__twin_push_desired(const az_iot_connection_client* client)
-{
-  return client && client->opts.twin_push.push_desired;
-}
-
-bool az_iot_connection_client__twin_push_reported(const az_iot_connection_client* client)
-{
-  return client && client->opts.twin_push.push_reported;
+  return true;
 }
 
 void az_iot_connection_client__subscription_gate_force_timeout(az_iot_connection_client* client)
@@ -10263,12 +9879,11 @@ size_t az_iot_connection_client__remove_subscriptions_for(
     return 0;
   }
   /* Withdraw each entry from the broker too, on both generations. This cannot
-   * touch MQTTv5's device-wide ih/{device_id}/dev/# subscription: the presence
-   * handshake issues that one directly, not through this registry, so it has no
-   * owner and never appears in the loop below. On MQTTv5, entries in this registry
-   * are application custom topics; feature delivery uses the wildcard instead.
-   * Withdrawing a custom filter leaves the wildcard -- and therefore every
-   * feature's delivery -- untouched. */
+   * touch MQTTv5's device-wide ih/{device_id}/dev/# subscription: the connection
+   * client issues that one itself (begin_feature_subscriptions), not through this
+   * registry, so it has no owner and never appears in the loop below. On MQTTv5, entries in this
+   * registry are application custom topics; feature delivery uses the wildcard instead. Withdrawing
+   * a custom filter leaves the wildcard -- and therefore every feature's delivery -- untouched. */
   const bool unsubscribe_on_the_wire = client->active_client && client->active_client->iface
       && client->active_client->iface->unsubscribe
       && client->state[AZ_IOT_CONN_SCOPE_HUB] == AZ_IOT_CONN_STATE_CONNECTED;

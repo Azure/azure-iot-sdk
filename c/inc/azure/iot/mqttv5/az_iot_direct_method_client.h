@@ -355,8 +355,8 @@ extern "C"
    * payload, so this client holds it until the matching exec authorizes the
    * call.
    *
-   * No subscription of its own: delivery is covered by the presence
-   * handshake's "ih/{device_id}/dev/#".
+   * No subscription of its own: delivery is covered by the connection's
+   * "ih/{device_id}/dev/#" subscription.
    */
   typedef struct az_iot_mqttv5_direct_method_client
   {
@@ -565,8 +565,8 @@ extern "C"
    * it is abandoned (insufficient time) unless that timeout exceeds the
    * method's declared minimum.
    *
-   * Before the connection is CONNECTED (for example between CONNACK and the
-   * birth-ack, or while reconnecting) the result is held, with its slot, and
+   * Before the connection is CONNECTED (for example between CONNACK and its
+   * SUBACK, or while reconnecting) the result is held, with its slot, and
    * published on the next CONNECTED; it is dropped if the deadline passes
    * first. A send the adapter refuses (BUSY, a transport error) is retried the
    * same way. AZ_IOT_OK covers all these cases.

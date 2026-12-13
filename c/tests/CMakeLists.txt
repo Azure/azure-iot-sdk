@@ -332,7 +332,7 @@ target_link_libraries(az_iot_tests_mqttv5_direct_method_codec PRIVATE az_iot_tes
 target_include_directories(az_iot_tests_mqttv5_direct_method_codec PRIVATE
     ${PROJECT_SOURCE_DIR}/src/mqttv5)
 # The shared proto3 codec, pinned against bytes taken from the protobuf spec
-# rather than from itself. The twin and presence clients only exercise the paths
+# rather than from itself. The twin and direct method clients only exercise the paths
 # their own protocols take, so the boundaries are covered here.
 az_iot_add_cmocka_test(az_iot_tests_proto3 unit/proto3_test.c)
 target_link_libraries(az_iot_tests_proto3 PRIVATE az_iot_test_support az_iot_core)

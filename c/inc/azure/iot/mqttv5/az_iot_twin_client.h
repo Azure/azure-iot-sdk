@@ -10,12 +10,8 @@
  * Desired properties reach the handler as a
  * @ref AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT (full document) whenever the device
  * is behind, then as each in-order @ref AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH. The
- * service sends patches and version probes only when
- * `options.twin_push.push_desired` is set, and then also pushes the snapshot on
- * connect. Otherwise (the default), changes made while connected reach the
- * handler only on reconnect or after a GET. The client fetches a snapshot when
- * the birth-ack (without push_desired), a GET, a patch or a probe shows it
- * behind. It holds no twin content, only versions.
+ * client fetches a snapshot on hub CONNECTED and when a GET, a patch or a probe
+ * shows it behind. It holds no twin content, only versions.
  *
  * GET and reported patches are requests: each completes exactly once, with the
  * service's answer, AZ_IOT_ERR_TIMEOUT, or AZ_IOT_ERR_NOT_CONNECTED, timed from
@@ -23,17 +19,6 @@
  * is sent again on the next. A reported patch is sent at once or refused, and one
  * unanswered when its session ends fails with AZ_IOT_ERR_NOT_CONNECTED: it may
  * have been applied. az_iot_connection_client_do_work() times them out.
- *
- * With `options.twin_push.push_desired` or `push_reported` set, the birth asks
- * for a twin-push. Each birth announces the versions last delivered to the
- * desired and reported handlers (0 without a handler, or before the first
- * delivery; kept in memory only), and the service pushes only the requested
- * sections whose version differs. If those sections do not arrive within the
- * mqttv5 defensive timeout of hub CONNECTED (5 to 15 minutes, longer after
- * consecutive misses), the client
- * ends the session with a DISCONNECT and the connection reconnects (or faults
- * without a reconnection policy), since a session without it receives no
- * desired patches. az_iot_connection_client_do_work() checks it.
  */
 #ifndef AZ_IOT_MQTTV5_TWIN_CLIENT_H
 #define AZ_IOT_MQTTV5_TWIN_CLIENT_H
@@ -163,17 +148,6 @@ extern "C"
       size_t payload_len,
       void* user_ctx);
 
-  /**
-   * @brief Delivers the reported section the service pushed on connect.
-   *
-   * Sent only when `options.twin_push.push_reported` is set and the version
-   * last delivered to this handler (0 for none) differs from the service's.
-   * @p section is valid only during the call.
-   */
-  typedef void (*az_iot_mqttv5_twin_reported_callback)(
-      const az_iot_mqttv5_twin_section* section,
-      void* user_ctx);
-
 /** @brief Protobuf framing added around a reported patch. Size the encode buffer to the
  * largest patch plus this. */
 #define AZ_IOT_MQTTV5_TWIN_ENCODE_OVERHEAD 24
@@ -251,41 +225,20 @@ extern "C"
       az_iot_connection_client* conn;
       az_iot_mqttv5_twin_desired_callback desired_handler;
       void* desired_handler_ctx;
-      az_iot_mqttv5_twin_reported_callback reported_handler;
-      void* reported_handler_ctx;
       /* Length of "ih/{device_id}/dev/twin"; 0 until bound. */
       size_t inbound_topic_len;
       /* Highest desired version the service has reported. */
       uint64_t desired_properties_service_version;
       /* Version of the last desired delivery to the handler; 0 before the first. */
       uint64_t desired_properties_device_version;
-      /* The handler's state predates the service's current lineage (the
-       * birth-ack reported a lower version); only a snapshot may follow. */
+      /* The handler's state belongs to a previous identity; only a snapshot may follow. */
       bool desired_snapshot_required;
       /* A patch or probe showed the device behind before hub CONNECTED. */
       bool desired_catch_up_pending;
-      /* Birth nonce of the session whose birth-ack baseline was adopted. */
-      uint8_t birth_nonce[AZ_IOT_MQTTV5_TWIN_CORRELATION_ID_LEN];
-      bool birth_nonce_valid;
       /* Service's reported version; the default `if_match`. */
       uint64_t reported_properties_service_version;
-      /* Version of the last reported section delivered to the handler; 0 before the first. */
-      uint64_t reported_properties_device_version;
       az_span encode_buffer;
       uint32_t request_timeout_ms;
-      /* Defensive wait for the twin-push the birth asks for. */
-      struct
-      {
-        az_iot_deadline deadline; /* none while not waiting */
-        /* Consecutive waits that expired; selects the next wait's attempt. */
-        uint32_t missed_count;
-        /* Birth nonce of the twin-pushes decoded, the sections they carried and those sections'
-         * newest versions. */
-        uint8_t received_birth_nonce[AZ_IOT_MQTTV5_TWIN_CORRELATION_ID_LEN];
-        uint8_t received_sections;
-        uint64_t received_desired_version;
-        uint64_t received_reported_version;
-      } twin_push_wait;
       /* The request each tracker entry holds (index = entry), in the workspace. Kind 0: none. */
       az_iot_mqttv5_twin_request* requests;
       size_t max_pending_requests;
@@ -317,8 +270,8 @@ extern "C"
   /**
    * @brief Initialize the client on @p conn.
    *
-   * Receives on `ih/{device_id}/dev/twin`, which the presence subscription
-   * already covers. @p conn need not be open.
+   * Receives on `ih/{device_id}/dev/twin`, which the connection's
+   * `ih/{device_id}/dev/#` subscription covers. @p conn need not be open.
    *
    * @p options is read during the call only; its workspace is used until deinit().
    *
@@ -370,7 +323,7 @@ extern "C"
    *
    * Sends the service's last known reported version as `if_match`, so a write
    * that raced another writer is refused with VERSION_MISMATCH. That version
-   * is learned from the birth-ack, GET and patch responses, and pushes.
+   * is learned from GET and patch responses.
    *
    * @return AZ_IOT_ERR_NOT_ENOUGH_SPACE when no encode buffer is set or the
    *         framed patch does not fit, or the adapter cannot send it;
@@ -406,13 +359,6 @@ extern "C"
   az_iot_result az_iot_mqttv5_twin_client_set_desired_handler(
       az_iot_mqttv5_twin_client* twin,
       az_iot_mqttv5_twin_desired_callback cb,
-      void* user_ctx);
-
-  /** @brief Set the handler for a pushed reported section. NULL drops it. A new or resumed
-   *  handler holds nothing, so the next birth asks for the full section. */
-  az_iot_result az_iot_mqttv5_twin_client_set_reported_handler(
-      az_iot_mqttv5_twin_client* twin,
-      az_iot_mqttv5_twin_reported_callback cb,
       void* user_ctx);
 
   /**

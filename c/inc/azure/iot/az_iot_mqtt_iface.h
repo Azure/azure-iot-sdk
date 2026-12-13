@@ -501,7 +501,9 @@ extern "C"
   {
     /** @brief Largest outgoing packet, in bytes. */
     size_t send_buffer_size;
-    /** @brief Largest incoming packet, in bytes. MQTT 5: the Maximum Packet Size advertised. */
+    /** @brief Largest incoming packet, in bytes. MQTT 5: the Maximum Packet Size advertised
+     * (az_mqtt; Paho advertises none). The mqttv5 hub requires 160 KiB or more and silently drops
+     * larger packets, such as a large direct method request or twin GET response. */
     size_t receive_buffer_size;
     /** @brief QoS 1 exchanges at once (the SDK uses no QoS 2), 1-32767. MQTT 5: also the Receive
      * Maximum advertised. */

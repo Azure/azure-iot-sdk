@@ -870,8 +870,8 @@ static bool wait_state(fixture* fx, az_iot_connection_state state, service_call*
 }
 
 /* A result answered while the device is not CONNECTED is sent once it is, and an invocation
- * started while the device is offline reaches it as it reconnects -- its probe may arrive
- * before the birth-ack -- and is answered. Last: it closes the connection. */
+ * started while the device is offline reaches it as it reconnects -- its probe may be the first
+ * message on ih/{deviceId}/dev/# -- and is answered. Last: it closes the connection. */
 static void invocations_across_a_reconnect_are_answered(void** state)
 {
   fixture* fx = (fixture*)*state;

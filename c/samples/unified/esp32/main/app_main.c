@@ -12,7 +12,7 @@
  *     other with 404;
  *   - acknowledges each desired twin version by patching {"desiredVersion":v} into reported,
  *     including one set while it was offline (mqttv3: a twin GET on connect; mqttv5: the desired
- *     snapshot the hub pushes on connect).
+ *     snapshot the twin client fetches on connect).
  *
  * The feature clients are built for mqttv3 before open(), what DPS assigns when it names no
  * connectionProfile. If DPS assigns mqttv5, the connection stops with
@@ -664,8 +664,6 @@ void app_main(void)
   static uint8_t connection_workspace[AZ_IOT_CONNECTION_CLIENT_DEFAULT_WORKSPACE_SIZE];
   options.workspace = connection_workspace;
   options.workspace_size = sizeof(connection_workspace);
-  // mqttv5: the hub pushes the desired snapshot on connect and each desired patch.
-  options.twin_push.push_desired = true;
   /* The az_mqtt adapter builds each session's MQTT client in this workspace, one at a time:
    * MQTT 3.1.1 for DPS and an mqttv3 hub, MQTT 5 for an mqttv5 hub. Sizes: menuconfig. */
   static uint8_t mqtt_workspace[AZ_IOT_AZ_MQTT_WORKSPACE_SIZE(
