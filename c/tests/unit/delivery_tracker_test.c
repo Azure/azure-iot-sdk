@@ -485,6 +485,7 @@ static void signal_identity_change(fixture* fx)
                                                   NULL,
                                                   AZ_IOT_CONNECTION_SESSION_END_LOST,
                                                   NULL,
+                                                  NULL,
                                                   NULL };
   for (size_t i = 0; i < fx->connection.opts.limits.max_feature_observers; ++i)
   {

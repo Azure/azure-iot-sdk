@@ -22,11 +22,16 @@ if ($env:E2E_SHARED_KEY_VAULT) {
 else {
     & (Join-Path $PSScriptRoot 'import-test-config.ps1')
 }
-foreach ($name in @('IOTHUB_HOSTNAME_MQTTV5', 'IOT_DPS_CONNECTION_STRING_MQTTV5',
+foreach ($name in @('IOTHUB_HOSTNAME_MQTTV5',
     'IOT_DPS_ID_SCOPE_MQTTV5', 'IOT_DPS_GLOBAL_ENDPOINT_MQTTV5', 'IOT_DPS_SYMM_KEY_GROUP_PRIMARY_KEY_MQTTV5')) {
     if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
         throw "Missing $name in test configuration."
     }
+}
+# A provisioned DPS has local authentication disabled and is reached with Microsoft Entra ID; the shared one with its key.
+if ([string]::IsNullOrWhiteSpace($env:IOT_DPS_SERVICE_HOSTNAME_MQTTV5) -and
+    [string]::IsNullOrWhiteSpace($env:IOT_DPS_CONNECTION_STRING_MQTTV5)) {
+    throw 'Missing IOT_DPS_SERVICE_HOSTNAME_MQTTV5 or IOT_DPS_CONNECTION_STRING_MQTTV5 in test configuration.'
 }
 $results = Join-Path $env:COMMON_TESTRESULTSDIRECTORY 'mqttv5'
 $null = New-Item -ItemType Directory -Force -Path $results

@@ -2,17 +2,19 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 # Fails a PR that adds a dependency (NuGet package or GitHub Action) with a known vulnerability of
-# moderate severity or higher. Runs on every PR (no paths filter) so it can be made a required check.
+# moderate severity or higher. Runs on every PR and merge queue entry (no paths filter) so it can be
+# made a required check.
 name: dependency-review
 
 on:
   pull_request:
+  merge_group:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
