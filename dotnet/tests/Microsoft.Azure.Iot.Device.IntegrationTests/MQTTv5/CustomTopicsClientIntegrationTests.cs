@@ -178,7 +178,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
 
         // After a re-provision, a topic with the placeholder resolves to the newly assigned device ID and is accepted. The
         // enrollment fixes the device ID, so DPS assigns the same one; the unit tests cover a change.
-        [Fact(Timeout = 2 * Setup.TestTimeoutMilliseconds)]
+        [Fact(Timeout = Setup.TestTimeoutMilliseconds + Setup.DeviceConnectionTimeoutMilliseconds)]
         public async Task ATopicSentAfterAReprovisionIsAccepted()
         {
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
