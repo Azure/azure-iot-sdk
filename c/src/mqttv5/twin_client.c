@@ -343,10 +343,8 @@ static void complete_twin_request(
   memset(held, 0, sizeof(*held));
   /* Unanswered on a session whose SUBSCRIBE was skipped: the broker may have lost the
    * subscription that carries the response (connection spec section 2, rule 3). */
-  if (outcome == AZ_IOT_DELIVERY_TRACKER_OUTCOME_EXPIRED)
-  {
-    (void)az_iot_connection_client__recheck_device_bound_subscription(TI(t).conn);
-  }
+  bool const resubscribed = outcome == AZ_IOT_DELIVERY_TRACKER_OUTCOME_EXPIRED
+      && az_iot_connection_client__recheck_device_bound_subscription(TI(t).conn);
   if (TI(t).submit_in_progress && entry_index == TI(t).submitting_entry)
   {
     TI(t).submit_failure = outcome == AZ_IOT_DELIVERY_TRACKER_OUTCOME_EXPIRED
@@ -356,8 +354,10 @@ static void complete_twin_request(
   }
   if (request.kind == TWIN_PENDING_SNAPSHOT)
   {
-    /* Re-requested on the next desired event or reconnect, not on a timer. */
+    /* After a re-SUBSCRIBE, sent again on the next TICK; otherwise re-requested on the next
+     * desired event or reconnect. */
     AZ_IOT_LOG_WARN(AZ_IOT_LOG_COMPONENT_MQTTV5_TWIN, "the desired-snapshot GET went unanswered");
+    TI(t).desired_catch_up_pending = resubscribed;
     return;
   }
   report_twin_request(

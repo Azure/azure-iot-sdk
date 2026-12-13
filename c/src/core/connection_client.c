@@ -5106,25 +5106,19 @@ static az_iot_result subscribe_device_bound_filter(az_iot_connection_client* c)
  * on the SUBACKs of those it depends on (connection spec section 2).
  *
  * On mqttv5 that is ih/{deviceId}/dev/#, which carries every feature's device-bound traffic, plus
- * the registry. When the broker kept the session (@p session_present), filters it already granted
- * are not re-sent; the skipped dev/# leaves one recheck for this connection (rule 3). mqttv3
- * re-subscribes every registry entry on every connect. Announces CONNECTED at once when nothing
- * gated was issued.
+ * the registry. Filters the kept session already granted (grants are forgotten on a CONNACK
+ * without Session Present) are not re-sent; the skipped dev/# leaves one recheck for this
+ * connection (rule 3). mqttv3 re-subscribes every registry entry on every connect. Announces
+ * CONNECTED at once when nothing gated was issued.
  *
  * @param[in,out] c The client.
- * @param[in] session_present The CONNACK's Session Present flag.
  */
-static void begin_feature_subscriptions(az_iot_connection_client* c, bool session_present)
+static void begin_feature_subscriptions(az_iot_connection_client* c)
 {
   memset(&c->subscription_gate, 0, sizeof(c->subscription_gate));
   c->device_bound_subscription.recheck = AZ_IOT_DEVICE_BOUND_RECHECK_NONE;
 
   bool const is_mqttv5 = c->session_role == AZ_IOT_MQTT_ROLE_HUB_MQTT_V5;
-  if (!is_mqttv5 || !session_present)
-  {
-    forget_subscription_grants(c);
-  }
-
   if (!c->active_client || !c->active_client->iface)
   {
     announce_connected(c);
@@ -5344,7 +5338,10 @@ static void on_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
   {
     case AZ_IOT_MQTT_EVT_CONNECTED:
       c->device_bound_subscription.connack_awaited = false;
-      if (evt->status != AZ_IOT_OK)
+      /* Before the close check below: a CONNACK ignored for close() still tells whether the
+       * broker kept the session, and a new empty one must not inherit the old grants. */
+      if (evt->status != AZ_IOT_OK || !evt->session_present
+          || c->session_role != AZ_IOT_MQTT_ROLE_HUB_MQTT_V5)
       {
         forget_subscription_grants(c);
       }
@@ -5371,7 +5368,7 @@ static void on_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
         /* The credential was accepted: kept; a later rejection starts a new pass. */
         c->auth[AZ_IOT_CONN_SCOPE_HUB].pass_from = AZ_IOT_AUTH_SOURCE_NONE;
 
-        begin_feature_subscriptions(c, evt->session_present);
+        begin_feature_subscriptions(c);
       }
       else
       {

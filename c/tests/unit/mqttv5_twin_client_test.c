@@ -2081,6 +2081,28 @@ static void a_timeout_after_a_skipped_subscribe_resubscribes_once(void** state)
   assert_non_null(find_subscribe(fx->mock, "ih/ut-device/dev/#"));
 }
 
+/* The SDK's desired-snapshot GET that times out on a skipped SUBSCRIBE is sent again after the
+ * re-SUBSCRIBE. */
+static void a_snapshot_timeout_after_a_skipped_subscribe_is_sent_again(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_connected(fx);
+  answer_last_get(fx, 5, "{\"s\":5}");
+  drop_session(fx);
+  assert_int_equal(az_iot_connection_client_open(&fx->conn), AZ_IOT_OK);
+  fx->mock = az_iot_mock_mqtt_adapter_last_client();
+  assert_true(az_iot_test_complete_mqttv5_connect_with_session_present(&fx->conn, fx->mock, true));
+  assert_int_equal(count_gets(fx), 1);
+
+  expire_held_twin_requests(fx);
+  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
+  assert_int_equal(az_iot_mock_mqtt_client_count_of(fx->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE), 1);
+  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
+  assert_int_equal(count_gets(fx), 2);
+}
+
 /* A reported patch while disconnected is refused and holds no slot. */
 static void a_patch_while_disconnected_is_refused(void** state)
 {
@@ -2873,6 +2895,8 @@ int main(void)
     cmocka_unit_test_setup_teardown(a_request_times_out_without_the_twin_do_work, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_timeout_after_a_skipped_subscribe_resubscribes_once, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_snapshot_timeout_after_a_skipped_subscribe_is_sent_again, setup, teardown),
     cmocka_unit_test_setup_teardown(a_patch_while_disconnected_is_refused, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_patch_from_a_callback_of_a_patch_call_keeps_the_outer_patch, setup, teardown),

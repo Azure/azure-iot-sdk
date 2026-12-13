@@ -3314,6 +3314,24 @@ static void hub_mqtt_v5_reopen_keeps_the_grant(void** state)
   assert_null(last_call_of_kind(m, AZ_IOT_MOCK_CALL_SUBSCRIBE));
 }
 
+/* A CONNACK ignored because close() came first still reports a new session: the next resumed
+ * session subscribes again. */
+static void hub_mqtt_v5_connack_ignored_for_close_still_forgets_the_grant(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  az_iot_mock_mqtt_client* m = drop_and_reconnect(fx, connect_with_device_bound_granted(fx));
+  assert_int_equal(az_iot_connection_client_close(fx->client), AZ_IOT_OK);
+  deliver_connack(fx, m, false);
+  assert_true(az_iot_mock_mqtt_client_inject_disconnected(m));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  assert_int_equal(
+      az_iot_connection_client_get_state(fx->client, AZ_IOT_CONN_SCOPE_HUB),
+      AZ_IOT_CONN_STATE_IDLE);
+
+  m = open_through_connack(fx, true);
+  assert_int_equal(count_device_bound_subscribes(m), 1);
+}
+
 /* A new hostname or device id is another session: a resumed session subscribes again. */
 static void hub_mqtt_v5_identity_change_forgets_the_grant(void** state)
 {
@@ -4725,6 +4743,10 @@ int main(void)
         teardown),
     cmocka_unit_test_setup_teardown(
         hub_mqtt_v5_reopen_keeps_the_grant, setup_mqtt_v5_with_reconnect, teardown),
+    cmocka_unit_test_setup_teardown(
+        hub_mqtt_v5_connack_ignored_for_close_still_forgets_the_grant,
+        setup_mqtt_v5_with_reconnect,
+        teardown),
     cmocka_unit_test_setup_teardown(
         hub_mqtt_v5_identity_change_forgets_the_grant, setup_mqtt_v5_with_reconnect, teardown),
     cmocka_unit_test_setup_teardown(
