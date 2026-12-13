@@ -630,8 +630,10 @@ ctest --test-dir build/linux-gcc-debug -L samples_mqttv3 -R '_paho$' --no-tests=
 Label `samples_su`: the six samples of
 [`samples/software_update/pc`](../../samples/software_update/pc), on the shared mqttv5 environment
 and its Device Update instance ([Software updates e2e](#software-updates-e2e)). Each runs on a new
-device of its own (`<leg registration ID>-su-<name>`, its certificate and key in
-`AZ_IOT_SAMPLES_E2E_DEVICE_DIRECTORY`) with its own offer, the `SAMPLE_<NAME>` scenario of
+device (its certificate and key in `AZ_IOT_SAMPLES_E2E_DEVICE_DIRECTORY`): `simulated_onboarding`
+on its own (`<leg registration ID>-su-onb`), the five regular-route samples one at a time on one
+they share (`-su-reg`; CTest `RESOURCE_LOCK su_regular_device`), so they share its ADR group too
+(each group created counts toward the namespace's hourly limit). Each has its own offer, the `SAMPLE_<NAME>` scenario of
 `SuE2E.psm1` (zero-filled files, as the samples synthesize them), given through the variables the
 sample reads: `AZ_IOT_SU_MANUFACTURER` and `AZ_IOT_SU_MODEL` (the offer's compatibility) and
 `AZ_IOT_SU_POLL_INTERVAL_S` 30. There is no hub service: the service side is
@@ -649,13 +651,16 @@ recorded `Succeeded` for the device (`-Action Check`).
 | `multi_step` | Same, a three-step update. Prints `: SUCCEEDED, resultCode` for the final report. |
 | `reboot_resume` | Same; install step 1 asks for a reboot and the sample exits with the workflow saved (`Rebooting: ...`), then a second run reads it back (`[load] ...`), finishes it and prints `Workflow completed: outcome 1; final report accepted`. |
 
-The regular-route offer is deleted after the test whatever its outcome (`-Action RemoveRegular`).
+The regular-route offer's job is deleted after the test whatever its outcome (`-Action
+RemoveRegular`); the shared device's group is kept for the next sample.
 CI: job `samples_su` of [`ci-c-e2e-adu`](#software-updates-e2e), {ubuntu-24.04, windows-latest}
-x {paho, az_mqtt}, the image's OpenSSL, after the `offers` job. It issues the leg's six devices
+x {paho, az_mqtt}, the image's OpenSSL, after the `offers` job. It issues the leg's two devices
 (`run-c-e2e-adu.ps1 -Step IssueSampleDevices`, registration IDs
-`ci-ado-sus-<build>-<attempt>-<os><adapter>-su-<name>`), then runs the tests three at a time in an
-Azure CLI task (`-Step RunSamples`: each holds an ADR job run while it runs), and publishes the
-JUnit and each sample's `sample-output.log`.
+`ci-ado-sus-<build>-<attempt>-<os><adapter>-su-onb` and `-su-reg`), then runs the tests in an
+Azure CLI task (`-Step RunSamples`, `ctest -j 3`; the lock leaves two at a time: each holds an ADR
+job run while it runs), deletes the shared device's group whatever the outcome (`-Step
+RemoveSampleGroup`, `Remove-SuE2EDeviceGroup`), and publishes the JUnit and each sample's
+`sample-output.log`.
 
 ---
 
@@ -722,15 +727,21 @@ first. Once it has, the suite runs
 [`scripts/su-e2e-offer.ps1`](../../tests/e2e/scripts/su-e2e-offer.ps1) through
 `e2e_su_offer_script.h` (`pwsh` on `PATH`, the Azure CLI logged in): `-Action StageRegular`
 (`New-SuE2ERegularOffer`) creates a `RegistryDevice` group whose filter selects that device by name or
-external device ID (deleted and created again until the device is a member), a `SoftwareUpdate` job
-on it and one run, and waits until the run is `Active`. ADR fails a run whose update no member of
+external device ID (deleted and created again until the device is a member; reused when it already
+lists that device only), then the scenario's `SoftwareUpdate` job on it and one run, and waits until
+the run is `Active`. A group takes one `SoftwareUpdate` job, so any other regular-route job on it is
+deleted first, waiting until it is gone (at most 5 minutes). Each group created counts toward the
+namespace's hourly group membership refreshes: a create refused for that
+(`GroupRefreshRateLimited`) is tried again every minute for up to 10 minutes, and an accepted create
+then has at least 5 minutes to resolve its members; staging may take up to 20 minutes. ADR fails a run whose update no member of
 the group is recorded as compatible with (`UpdateNotCompatibleWithGroup`), and it records a device's
 compatibility from that device's update checks: so the device first asks once on the regular route
 (answered with no update), and a run failed that way is replaced every 20 s for up to 10 minutes
 while ADR catches up. `-Action Check` (`Test-SuE2EOffer`) waits
 for the device's result on that job, matched by its ADR resource ID; `-Action RemoveRegular`
 (`Remove-SuE2ERegularOffer`), after the scenario whatever its outcome, deletes the job, then the
-group. A group or job per device means a regular-route offer reaches no other device or run. Checks
+group, but keeps a sample's group for the next sample on its device. A group per device, and a job
+per device and scenario, means a regular-route offer reaches no other device or run. Checks
 may be refused or answered empty for a few minutes after the run turns `Active`, so the device asks
 every 15 s until offered. A job offers nothing until it has a run, so
 each gets one run that starts at once. ADR refuses a run of a job just created or modified
@@ -782,10 +793,10 @@ handler is POSIX only: on Windows the offer suite skips the `MICROSOFT_DELTA` sc
 check skips its result (`Test-SuE2EOffers -Skip`). The tests run in an Azure CLI task, for the offer
 suite's regular-route steps, with `AZ_IOT_E2E_SU_OFFERS_STATE` the staged offers' state.
 `Test-SuE2EOffers` checks the onboarding-route offers only. The long Azure CLI tasks renew their
-sign-in (`keepAzSessionActive`). Staging also deletes regular-route offers (`su-e2e-r-*`: the job, then
-the group) whose job and group were both created over 8 h ago, which a test killed before its cleanup
-leaves behind; a failure there is a warning, not a staging failure
-(`Remove-SuE2EStaleRegularOffers`): each holds an `Active` run, and a namespace allows 50.
+sign-in (`keepAzSessionActive`). Staging also deletes regular-route jobs, then groups (`su-e2e-r-*`),
+each created over 8 h ago, which a test killed before its cleanup leaves behind; a failure there is
+a warning, not a staging failure (`Remove-SuE2EStaleRegularOffers`): each job holds an `Active`
+run, and a namespace allows 50 of those and 100 groups.
 Nothing else is deleted per run but the regular-route groups and jobs; offer sets staged by older fixture code are left in place. Inputs: the
 Key Vault secrets `E2E-MQTTV5-SHARED-SUBSCRIPTION-ID`, `-RESOURCE-GROUP`, `-LOCATION`,
 `-ADR-NAMESPACE`, `-SU-ENDPOINT`, `-SU-STORAGE-ACCOUNT`, `-SU-STORAGE-CONTAINER`, `-GROUP-CA`,
