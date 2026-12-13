@@ -123,9 +123,9 @@ switch ($Step) {
         Export-SuE2EOfferVariables -RunId $runId
         New-Item -ItemType Directory -Force -Path $env:E2E_RESULTS_DIRECTORY | Out-Null
         # e2e_su: 10 min. e2e_su_offer: 84.5 min, 11 onboarding offers x (90 s check + 300 s
-        # workflow), plus the scenarios without an offer and setup; and 30 min for the regular
+        # workflow), plus the scenarios without an offer and setup; and 35 min for the regular
         # route (register, stage, ask until offered, workflow, service check, delete).
-        $timeouts = @{ su = 600; su_offer = 6870 }
+        $timeouts = @{ su = 600; su_offer = 7170 }
         $failed = @()
         foreach ($device in $devices.Keys) {
             $suite = $devices[$device]

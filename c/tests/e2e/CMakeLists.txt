@@ -422,9 +422,9 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
                 endif()
             elseif(_sample IN_LIST _su_samples)
                 # Registration and the sample's own limit (15 min each, twice for reboot_resume),
-                # staging and deleting the offer (15 min each) and the service's result (12 min).
+                # staging the offer (20 min), deleting it (15 min) and the service's result (12 min).
                 set(_label samples_su)
-                set(_timeout 5400)
+                set(_timeout 5700)
             endif()
             add_test(NAME ${_test}
                 COMMAND az_iot_tests_e2e_samples ${_group}_${_name} $<TARGET_FILE:${_target}>

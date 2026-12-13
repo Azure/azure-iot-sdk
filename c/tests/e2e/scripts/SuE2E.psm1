@@ -735,6 +735,8 @@ function Get-SuE2EGroupMembers([string]$GroupUri) {
 # ADR limits: a resource name, and a group's query filter.
 $script:MaxAdrNameLength = 63
 $script:MaxGroupFilterLength = 255
+# Minutes an accepted group create has, at least, to resolve its members (New-SuE2EDeviceGroup).
+$script:GroupMembershipMinutes = 5
 
 <#
 .SYNOPSIS
@@ -753,7 +755,8 @@ $script:MaxGroupFilterLength = 255
     toward the namespace's hourly membership refreshes: a group that already
     lists only the device (kept by its earlier scenario) is reused, and a
     create refused for that limit (GroupRefreshRateLimited) is tried again
-    every minute within -Minutes.
+    every minute within -Minutes. Each accepted create then has at least
+    $script:GroupMembershipMinutes to resolve its members, even past -Minutes.
 #>
 function New-SuE2EDeviceGroup {
     param(
@@ -795,12 +798,14 @@ function New-SuE2EDeviceGroup {
             Start-Sleep -Seconds 60
             continue
         }
+        $readyBy = (Get-Date).AddMinutes($script:GroupMembershipMinutes)
+        if ($readyBy -lt $deadline) { $readyBy = $deadline }
         while ($true) {
             $p = (Invoke-SuE2ERest -Method Get -Uri "$($uri)?api-version=$script:ApiVersion" -Resource $script:ArmScope).Body.properties
             $state = if ($p.PSObject.Properties['membershipState']) { $p.membershipState } else { '<none>' }
             if ($state -eq 'Ready') { break }
             if ($state -eq 'FailedToResolveMembers') { throw "Group $GroupName failed to resolve its members" }
-            if ((Get-Date) -gt $deadline) { throw "Group $GroupName not Ready in $Minutes min (membershipState $state)" }
+            if ((Get-Date) -gt $readyBy) { throw "Group $GroupName not Ready by $($readyBy.ToString('u')) (membershipState $state)" }
             Start-Sleep -Seconds 5
         }
         $members = Get-SuE2EGroupMembers $uri

@@ -96,10 +96,10 @@
 /* Twin $lastUpdated may precede the start by the clock difference of runner and hub. */
 #define E2E_SAMPLE_CLOCK_SKEW_S 5
 /* Software updates: a regular-route sample's seconds between update checks; the longest wait for
- * its offer to be staged (group, job, run Active); and for the service's result, which is projected
- * asynchronously. */
+ * its offer to be staged (group, up to 10 min of it waiting out the namespace's hourly group limit;
+ * job; run Active); and for the service's result, which is projected asynchronously. */
 #define E2E_SAMPLE_SU_POLL_INTERVAL_S "30"
-#define E2E_SAMPLE_SU_STAGE_TIMEOUT_S 900
+#define E2E_SAMPLE_SU_STAGE_TIMEOUT_S 1200
 #define E2E_SAMPLE_SU_CHECK_TIMEOUT_S 720
 /** @brief registration_suffix of the device the regular-route software updates samples share: each
  * ADR group created counts toward the namespace's hourly limit, so they share one group too. */

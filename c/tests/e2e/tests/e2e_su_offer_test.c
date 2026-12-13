@@ -126,7 +126,7 @@
 #define E2E_SU_REQUEST_TIMEOUT_MS 60000u
 /* Regular route. */
 #define E2E_SU_REGISTER_BUDGET_S 180 /* registered, hub connected (SAMPLE_CONNECT_TIMEOUT_MS) */
-#define E2E_SU_STAGE_BUDGET_S 900 /* group, job and run Active (su-e2e-offer.ps1) */
+#define E2E_SU_STAGE_BUDGET_S 1200 /* group (rate-limited up to 10 min), job, run Active */
 #define E2E_SU_REGULAR_OFFER_BUDGET_S 600 /* checks refused or empty while the run propagates */
 #define E2E_SU_RECHECK_PAUSE_S 15 /* between two checks that found nothing */
 #define E2E_SU_SERVICE_CHECK_BUDGET_S 720 /* the job result, projected asynchronously */

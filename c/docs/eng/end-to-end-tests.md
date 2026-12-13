@@ -732,7 +732,8 @@ lists that device only), then the scenario's `SoftwareUpdate` job on it and one 
 the run is `Active`. A group takes one `SoftwareUpdate` job, so any other regular-route job on it is
 deleted first, waiting until it is gone (at most 5 minutes). Each group created counts toward the
 namespace's hourly group membership refreshes: a create refused for that
-(`GroupRefreshRateLimited`) is tried again every minute until the staging's deadline. ADR fails a run whose update no member of
+(`GroupRefreshRateLimited`) is tried again every minute for up to 10 minutes, and an accepted create
+then has at least 5 minutes to resolve its members; staging may take up to 20 minutes. ADR fails a run whose update no member of
 the group is recorded as compatible with (`UpdateNotCompatibleWithGroup`), and it records a device's
 compatibility from that device's update checks: so the device first asks once on the regular route
 (answered with no update), and a run failed that way is replaced every 20 s for up to 10 minutes
