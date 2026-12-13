@@ -11,8 +11,8 @@ see [`mqttv5/direct_method_responder`](../../mqttv5/direct_method_responder/READ
 
 - Hub generations: mqttv3 (MQTT 3.1.1) and mqttv5 (MQTT 5), whichever DPS assigns, including after the device is moved to a hub of the other generation.
 - Direct methods differ most between the generations, so each gets its own setup:
--   - mqttv3 has no method registry and no probe. One handler receives every invocation with its arguments, so the sample routes by name and answers unknown names with 404. mqttv3 never learns the caller's timeout, so the sample sets a local response timeout (60 s).
--   - mqttv5 asks before it calls. Methods are declared with `register_method()`; a probe for any other name is answered `METHOD_NOT_FOUND` by the SDK before the arguments are sent. An optional probe handler can decline a declared method (for example `DEVICE_BUSY`); this sample accepts every probe.
+-   - mqttv3 has no method registry. One handler receives every invocation, so the sample routes by name and answers unknown names with 404. mqttv3 never learns the caller's timeout, so the sample sets a local response timeout (60 s).
+-   - mqttv5 methods are declared with `register_method()`; a request for any other name is answered `METHOD_NOT_FOUND` by the SDK without reaching the application, and so are a timeout below the method's declared minimum (`INSUFFICIENT_TIME`) and a request past `limits.max_concurrent_invocations` unanswered ones (`DEVICE_BUSY`).
 - Echo size: an echo must fit the MQTT send buffer. On mqttv3, a payload larger than `SAMPLE_MQTT_ECHO_PAYLOAD_MAX` (the 8 KiB send buffer less 256 bytes for the topic, in [`sample_utils.h`](../../common/sample_utils.h)) is answered 413 with no payload, in the Paho build too; raise `SAMPLE_MQTT_SEND_BUFFER_SIZE` to echo more. On mqttv5, one larger than the default `max_result_body_size` (512 bytes) is answered 413.
 - Rebuilds its clients when DPS assigns the other generation, as [`unified/telemetry`](../telemetry/README.md) does.
 - Platforms: Linux and Windows.
@@ -98,9 +98,7 @@ One line per invocation:
 method 'echo' invoked, 17 byte payload
 ```
 
-On an mqttv5 hub each invocation is preceded by
-`probe for method 'echo', caller waits <N> second(s) for a result`. An unknown name on mqttv3
-prints `method '<name>' is not implemented here`.
+An unknown name on mqttv3 prints `method '<name>' is not implemented here`.
 
 ## Troubleshooting
 
@@ -119,5 +117,5 @@ prints `method '<name>' is not implemented here`.
 | Build or rebuild the method client for a generation | `clients_build()`, `clients_destroy()` |
 | mqttv3: invocations held, in the sample's workspace | `az_iot_mqttv3_direct_method_client_options` (default limits), `mqttv3_workspace` |
 | mqttv3: one handler, route by name, local timeout | `az_iot_mqttv3_direct_method_client_set_handler()`, `on_method_mqttv3()`, `az_iot_mqttv3_direct_method_client_set_response_timeout()` |
-| mqttv5: declare the method, probe handler | `az_iot_mqttv5_direct_method_client_register_method()`, `az_iot_mqttv5_direct_method_client_set_probe_handler()`, `on_echo_mqttv5()` |
+| mqttv5: declare the method | `az_iot_mqttv5_direct_method_client_register_method()`, `on_echo_mqttv5()` |
 | Answer | `az_iot_mqttv3_direct_method_respond()` / `az_iot_mqttv5_direct_method_respond()` |

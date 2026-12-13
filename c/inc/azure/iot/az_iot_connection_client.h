@@ -945,9 +945,8 @@ extern "C"
      * az_iot_connection_client_options_default() sets
      * #AZ_IOT_DEFAULT_MAX_UNCONFIRMED_DELIVERY_TIMEOUT_MS; init() also turns 0 into it.
      *
-     * Cannot be disabled. Today it bounds mqttv5 direct method results for an
-     * exec with no Message Expiry, and queued abandon and probe-ack rejection
-     * notices with no budget. The Message Expiry sent is unchanged (none).
+     * Cannot be disabled. It bounds a tracked SDK request submitted without a
+     * time limit of its own. The Message Expiry sent is unchanged (none).
      * Appended so positional initializers keep their meaning.
      */
     uint32_t max_unconfirmed_delivery_timeout_ms;

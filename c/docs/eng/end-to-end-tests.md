@@ -209,10 +209,12 @@ is no `IOTHUB_SERVICE_ACCESS_TOKEN`) and `AZ_IOT_TRUSTED_CA`):
   which logs the same CONNECT lines).
 - [`e2e_mqttv5_direct_method_test.c`](../../tests/e2e/tests/e2e_mqttv5_direct_method_test.c) —
   methods invoked through the service REST API. Answers (200, 500, no payload, a result body of
-  exactly a run-time `max_result_body_size` of 1024) reach the caller; undeclared, wrong-case, withdrawn,
-  busy and too-short-timeout calls are refused at the probe without running the handler; an
-  unanswered call times out and a late answer is not sent; concurrent calls get their own results.
-  One connection for the suite. `ci-c-e2e-mqttv5`.
+  exactly a run-time `max_result_body_size` of 1024) reach the caller; undeclared, wrong-case and
+  withdrawn calls are refused not found, a call past a run-time `max_concurrent_invocations` busy
+  and a too-short timeout insufficient time, without running the handler; an unanswered call times
+  out and a late answer is not sent; concurrent calls get their own results; an answer while
+  offline is refused `AZ_IOT_ERR_NOT_CONNECTED` and sent after the reconnect, and a call made
+  while offline reaches the device after it. One connection for the suite. `ci-c-e2e-mqttv5`.
 - [`e2e_mqttv5_telemetry_test.c`](../../tests/e2e/tests/e2e_mqttv5_telemetry_test.c) — telemetry
   read back from the events endpoint with its AMQP properties, application properties and
   annotations: routing; `$.ct` / `$.cid` as AMQP content-type / correlation-id; `$.mid`, `$.ce`,

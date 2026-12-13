@@ -512,7 +512,7 @@ if(AZ_IOT_BUILD_E2E_MQTTV5)
         SOURCES tests/e2e_mqttv5_telemetry_test.c tests/e2e_device.c
         LIBS az_iot_e2e_service az_iot_mqttv5)
 
-    # mqttv5 direct methods: probe rejections, timeouts, result size, concurrency.
+    # mqttv5 direct methods: refusals (not found, busy, insufficient time), timeouts, result size, concurrency.
     az_iot_add_e2e_suite(az_iot_tests_e2e_mqttv5_direct_method
         SOURCES tests/e2e_mqttv5_direct_method_test.c tests/e2e_device.c
         LIBS az_iot_e2e_service az_iot_mqttv5)

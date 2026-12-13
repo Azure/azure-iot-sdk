@@ -14,15 +14,16 @@
  * Direct methods are where the two generations differ most, so each gets its
  * own setup:
  *
- *   - MQTTv3 has no method registry and no probe. One handler receives EVERY
- *     invocation, with its arguments already on the wire, so routing by name and
- *     turning down unknown names (404) is the application's job. MQTTv3 never
- *     learns the caller's timeout either, so the SDK applies a local one.
+ *   - MQTTv3 has no method registry. One handler receives EVERY
+ *     invocation, so routing by name and turning down unknown names (404) is
+ *     the application's job. MQTTv3 never learns the caller's timeout either,
+ *     so the SDK applies a local one.
  *
- *   - MQTTv5 asks before it calls. Methods are DECLARED with register_method(); a
- *     probe for any other name is answered METHOD_NOT_FOUND by the SDK before
- *     the arguments are sent. An optional probe handler lets the device decline
- *     a declared method with a reason (e.g. DEVICE_BUSY).
+ *   - MQTTv5 methods are DECLARED with register_method(); a request for any
+ *     other name is answered METHOD_NOT_FOUND by the SDK without reaching the
+ *     application, and so are requests the device cannot take: a response
+ *     timeout below the method's declared minimum (INSUFFICIENT_TIME), or
+ *     limits.max_concurrent_invocations already unanswered (DEVICE_BUSY).
  *
  * DPS is handled internally by the connection client when dps.id_scope is set.
  */
@@ -205,24 +206,7 @@ static void on_method_mqttv3(
 
 /* ---- MQTTv5 (mqttv5) ------------------------------------------------------------ */
 
-/* Optional. The SDK has already checked that the name is declared and that the
- * caller's timeout covers the declared run time, so this only answers whether
- * the device will take the work right now. Answer promptly: the service is
- * holding the caller's connect timeout open. */
-static az_iot_mqttv5_direct_method_probe_result on_probe_mqttv5(
-    const az_iot_mqttv5_direct_method_probe* probe,
-    void* user_ctx)
-{
-  (void)user_ctx;
-  printf(
-      "probe for method '%s', caller waits %u second(s) for a result\n",
-      probe->method_name,
-      (unsigned)probe->response_timeout_seconds);
-  return AZ_IOT_MQTTV5_DM_PROBE_ACCEPT;
-}
-
-/* Only ever called for ECHO_METHOD, after the probe was accepted and the
- * service sent the arguments. */
+/* Only ever called for ECHO_METHOD, once the SDK has admitted the request. */
 static void on_echo_mqttv5(
     az_iot_direct_method_request request,
     const char* method_name,
@@ -274,16 +258,10 @@ static az_iot_result clients_build(
       }
       s->profile = profile;
       s->methods_initialized = 1;
-      /* 0: no declared run time, so any positive caller budget is enough. Names
+      /* 0: no declared minimum, so any response timeout is enough. Names
        * match byte for byte. */
-      result = az_iot_mqttv5_direct_method_client_register_method(
+      return az_iot_mqttv5_direct_method_client_register_method(
           &s->mqttv5, ECHO_METHOD, 0, on_echo_mqttv5, ctx);
-      if (result == AZ_IOT_OK)
-      {
-        result = az_iot_mqttv5_direct_method_client_set_probe_handler(
-            &s->mqttv5, on_probe_mqttv5, ctx);
-      }
-      return result;
     case AZ_IOT_CONNECTION_PROFILE_MQTT_V3:
       /* Default limits: 0 fields. */
       result = az_iot_mqttv3_direct_method_client_init(

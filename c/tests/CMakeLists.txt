@@ -304,22 +304,21 @@ target_link_libraries(az_iot_tests_mqttv5_direct_method_client PRIVATE az_iot_te
 target_include_directories(az_iot_tests_mqttv5_direct_method_client PRIVATE
     ${PROJECT_SOURCE_DIR}/src/core)
 if(UNIX)
-    # Two MQTTv5 direct-method budgets are only observable once a real second has
-    # passed, so the suite calls nanosleep().
+    # A response timeout is whole seconds, so the deadline tests sleep past one with
+    # nanosleep().
     target_compile_definitions(az_iot_tests_mqttv5_direct_method_client PRIVATE
         _POSIX_C_SOURCE=200809L)
 endif()
-# The whole suite again, against the library, at run-time limits of one concurrent invocation
-# and four queued notices: proves the limits reach every pool, loop and admission check, and
-# catches anyone reintroducing a hardcoded bound.
+# The whole suite again, against the library, at a run-time limit of one concurrent invocation:
+# proves the limit reaches every loop and admission check, and catches anyone reintroducing a
+# hardcoded bound.
 az_iot_add_cmocka_test(az_iot_tests_mqttv5_direct_method_client_tuned
     unit/mqttv5_direct_method_client_test.c)
 target_link_libraries(az_iot_tests_mqttv5_direct_method_client_tuned PRIVATE az_iot_test_support az_iot_mqttv5)
 target_include_directories(az_iot_tests_mqttv5_direct_method_client_tuned PRIVATE
     ${PROJECT_SOURCE_DIR}/src/core)
 target_compile_definitions(az_iot_tests_mqttv5_direct_method_client_tuned PRIVATE
-    TEST_MAX_CONCURRENT_INVOCATIONS=1
-    TEST_MAX_QUEUED_NOTICES=4)
+    TEST_MAX_CONCURRENT_INVOCATIONS=1)
 if(UNIX)
     target_compile_definitions(az_iot_tests_mqttv5_direct_method_client_tuned PRIVATE
         _POSIX_C_SOURCE=200809L)
@@ -330,7 +329,8 @@ az_iot_add_cmocka_test(
     az_iot_tests_mqttv5_direct_method_codec unit/mqttv5_direct_method_codec_test.c)
 target_link_libraries(az_iot_tests_mqttv5_direct_method_codec PRIVATE az_iot_test_support az_iot_mqttv5)
 target_include_directories(az_iot_tests_mqttv5_direct_method_codec PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/mqttv5)
+    ${PROJECT_SOURCE_DIR}/src/mqttv5
+    ${PROJECT_SOURCE_DIR}/src/core)
 # The shared proto3 codec, pinned against bytes taken from the protobuf spec
 # rather than from itself. The twin and presence clients only exercise the paths
 # their own protocols take, so the boundaries are covered here.

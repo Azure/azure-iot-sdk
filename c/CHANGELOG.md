@@ -21,6 +21,25 @@ software updates. APIs may change before a stable release.
   transiently is resent in the end-to-end tests.
 - mqttv5: the birth, direct method replies and twin requests are published on `ih/{device_id}/srv`.
 
+### Breaking Changes
+
+- mqttv5 direct methods use the protocol 2.0 messages: a `method-request:1` on
+  `ih/{device_id}/dev/methods` is answered by one `method-result:1` on `ih/{device_id}/srv`, both
+  QoS 0 protobuf (`iothub.methods.v2`). The client answers `METHOD_NOT_FOUND`,
+  `INSUFFICIENT_TIME` (below the method's registered minimum) and `DEVICE_BUSY` (past
+  `max_concurrent_invocations`) itself; otherwise the handler runs once and `respond()` sends
+  `EXECUTED` with the status and body. Probes, ready ids, abandons, execution budgets and resends
+  are gone.
+- Removed `az_iot_mqttv5_direct_method_client_set_probe_handler()`, its types,
+  `limits.max_queued_notices` and `AZ_IOT_MQTTV5_DM_RESERVED_PUBACKS()`;
+  `AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_WORKSPACE_SIZE()` takes three arguments. The client
+  reserves no `max_pending_publishes` slot or publish reservation and takes one feature observer.
+- `respond()` while the hub is not `CONNECTED` returns `AZ_IOT_ERR_NOT_CONNECTED` and keeps the
+  invocation, instead of holding the result; answer again once connected, before the deadline
+  (the request's `response_timeout_seconds` from receipt).
+- `max_concurrent_invocations` defaults to 16 (was 4). The default workspace is 5,103 bytes on a
+  64-bit build (was 6,143 for 4 invocations).
+
 ### Features Added
 
 #### Connecting a device
@@ -93,13 +112,10 @@ software updates. APIs may change before a stable release.
   next session when unanswered. With `twin_push.push_desired`, the hub pushes the desired
   snapshot on connect and each desired patch; with `push_desired` or `push_reported`, a requested
   push that does not arrive ends the session and reconnects.
-- Direct methods, answered in the handler or later, with a probe handler for the hub's delivery
-  probes. Probe-acks, results and abandons are held while the hub is not `CONNECTED` and published
-  again after a lost PUBACK, until their Message Expiry or result deadline; a result is never
-  published at or after its deadline (`respond()` then returns `AZ_IOT_ERR_TIMEOUT`).
-  `az_iot_connection_client_options::max_unconfirmed_delivery_timeout_ms` bounds messages that
-  carry no Message Expiry. A probe redelivered once accepted (token live, invocation running,
-  or among the last `max_concurrent_invocations` ended) is not answered again and takes no capacity.
+- Direct methods (protocol 2.0), answered in the handler or later with one QoS 0 result. The
+  client itself answers an undeclared method, a call with less time than the method's registered
+  minimum and a call past `max_concurrent_invocations`; a result is never published at or after
+  its deadline (`respond()` then returns `AZ_IOT_ERR_TIMEOUT`).
 - Custom topics (`az_iot_custom_topic_client.h`): publish at QoS 0 or 1, with content type, user
   properties and message expiry, to the topics the hub's topic templates allow
   (`az_iot_mqttv5_custom_topic_client_format_topic()` fills in `{deviceId}`). Publish only.

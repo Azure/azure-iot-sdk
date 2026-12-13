@@ -18,17 +18,16 @@
  * `method_name` and `payload` point into the SDK's transient buffers, so
  * anything still needed afterwards must be copied out, as the payload is below.
  *
- * Slow work is where the MQTTv5 handshake earns its round trip, and this sample
- * uses both halves of it:
+ * Two settings let the SDK turn a caller away before the handler runs, with a
+ * reason instead of a timeout:
  *
  *   - The method is declared WITH THE TIME IT NEEDS. A caller whose response
- *     timeout cannot cover SLOW_ECHO_SECONDS is refused INSUFFICIENT_TIME at
- *     the probe, before its arguments are sent -- rather than waiting out a
- *     call this device was never going to finish in time. MQTTv3 has no way
- *     to express that.
+ *     timeout is shorter than SLOW_ECHO_SECONDS is answered INSUFFICIENT_TIME
+ *     rather than waiting out a call this device was never going to finish in
+ *     time. MQTTv3 has no way to express that.
  *
- *   - While one invocation is held, the probe handler answers DEVICE_BUSY, so
- *     the caller is turned away before the arguments cross the wire. MQTTv3
+ *   - The client holds ONE unanswered invocation (limits.max_concurrent_invocations
+ *     = 1), so while one is held the next caller is answered DEVICE_BUSY. MQTTv3
  *     can only take the work and then answer 429.
  *
  * Provision via DPS, open, run for ~60 seconds, close.
@@ -54,7 +53,6 @@
 /* Direct-method status codes are chosen by the application; these mirror the
  * HTTP meanings the service tooling already displays. */
 #define STATUS_OK 200
-#define STATUS_TRY_AGAIN_LATER 429
 #define STATUS_PAYLOAD_TOO_LARGE 413
 
 /* How long the pretend work takes, and the floor declared to the service so the
@@ -90,8 +88,11 @@ typedef struct
   az_iot_certificate_provider_pem certs;
   az_iot_connection_client connection_client;
   az_iot_mqttv5_direct_method_client methods;
-  /* The method client's tokens, invocations and result buffers, for its default limits. */
-  uint8_t methods_workspace[AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_DEFAULT_WORKSPACE_SIZE];
+  /* The method client's one invocation, its methods and its result buffer. */
+  uint8_t methods_workspace[AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_WORKSPACE_SIZE(
+      1,
+      AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_DEFAULT_MAX_METHODS,
+      AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_DEFAULT_MAX_RESULT_BODY_SIZE)];
   int methods_initialized;
 } sample_state;
 
@@ -145,28 +146,6 @@ static void on_conn_state(const az_iot_connection_state_event* event, void* user
   ctx->conn_state = event->state;
 }
 
-/* With one slot to hold an invocation in, saying so at the probe spares the
- * caller a wasted argument transfer: it learns immediately instead of sending
- * its parameters and being told 429.
- *
- * It does not make the busy check in the handler redundant. `pending` is only
- * set once an execute arrives, so two probes racing ahead of either execute
- * both see it clear and are both accepted. This narrows the window; it does not
- * close it. */
-static az_iot_mqttv5_direct_method_probe_result on_probe(
-    const az_iot_mqttv5_direct_method_probe* probe,
-    void* user_ctx)
-{
-  user_context* ctx = (user_context*)user_ctx;
-  printf(
-      "probe for method '%s', caller waits %u second(s) for a result\n",
-      probe->method_name,
-      (unsigned)probe->response_timeout_seconds);
-
-  return ctx->deferred.pending ? AZ_IOT_MQTTV5_DM_PROBE_REJECT_DEVICE_BUSY
-                               : AZ_IOT_MQTTV5_DM_PROBE_ACCEPT;
-}
-
 static void on_slow_echo(
     az_iot_direct_method_request request,
     const char* method_name,
@@ -180,18 +159,9 @@ static void on_slow_echo(
       method_name ? method_name : "(null)",
       (unsigned)SLOW_ECHO_WORK_MS);
 
-  /* The probe declines while one is held, but that is an optimisation rather
-   * than a guarantee: the SDK admits up to limits.max_concurrent_invocations ready
-   * tokens, and `pending` is only set here -- so two probes can both be
-   * accepted before either execute arrives. Without this branch the second
-   * execute would overwrite the first request, and that caller would never be
-   * answered. */
-  if (ctx->deferred.pending)
-  {
-    (void)az_iot_mqttv5_direct_method_respond(
-        &ctx->state->methods, request, STATUS_TRY_AGAIN_LATER, NULL, 0);
-    return;
-  }
+  /* No busy check: with limits.max_concurrent_invocations = 1 the SDK answers
+   * DEVICE_BUSY itself while the held request is unanswered, so this handler
+   * never runs with one pending. */
   if (payload_len > sizeof(ctx->deferred.payload))
   {
     (void)az_iot_mqttv5_direct_method_respond(
@@ -221,16 +191,22 @@ static void deferred_pump(user_context* ctx)
   ctx->deferred.pending = 0;
 
   /* Worth checking, which answering inline never has to. Here the deadline is
-   * the caller's own budget, carried through the probe and the execute -- not
-   * a local guess as on MQTTv3 -- so a late answer is refused and nothing is
-   * sent, because the service has already given up. */
+   * the caller's own response timeout, carried in the request -- not a local
+   * guess as on MQTTv3 -- so a late answer is refused and nothing is sent,
+   * because the service has already given up. */
   az_iot_result result = az_iot_mqttv5_direct_method_respond(
       &ctx->state->methods,
       ctx->deferred.request,
       STATUS_OK,
       ctx->deferred.payload,
       ctx->deferred.payload_len);
-  if (result != AZ_IOT_OK)
+  if (result == AZ_IOT_ERR_NOT_CONNECTED || result == AZ_IOT_ERR_BUSY)
+  {
+    /* Nothing was sent and the request is still live: try again on a later pump,
+     * until respond() reports the deadline passed. */
+    ctx->deferred.pending = 1;
+  }
+  else if (result != AZ_IOT_OK)
   {
     printf("deferred response was not sent: %s\n", az_iot_result_to_string(result));
   }
@@ -306,9 +282,10 @@ int main(void)
   if (az_iot_mqttv5_direct_method_client_init(
           &state.methods,
           &state.connection_client,
-          &(az_iot_mqttv5_direct_method_client_options){ .workspace = state.methods_workspace,
-                                                         .workspace_size
-                                                         = sizeof(state.methods_workspace) })
+          &(az_iot_mqttv5_direct_method_client_options){
+              .limits = { .max_concurrent_invocations = 1 },
+              .workspace = state.methods_workspace,
+              .workspace_size = sizeof(state.methods_workspace) })
       != AZ_IOT_OK)
   {
     sample_state_destroy(&state);
@@ -320,20 +297,10 @@ int main(void)
   state.methods_initialized = 1;
 
   /* Declared with the time the work needs rather than 0, which is what that
-   * argument is for: a caller whose response timeout cannot cover it is turned
-   * away at the probe, before its arguments are sent. */
+   * argument is for: a caller whose response timeout is shorter is answered
+   * INSUFFICIENT_TIME without running the handler. */
   if (az_iot_mqttv5_direct_method_client_register_method(
           &state.methods, SLOW_ECHO_METHOD, SLOW_ECHO_SECONDS, on_slow_echo, &user_ctx)
-      != AZ_IOT_OK)
-  {
-    sample_state_destroy(&state);
-    // Used only by automatic ci-pipeline verification of this sample.
-    // When porting this code to your own application, please ignore this call or return the value
-    // directly.
-    return sample_pipeline_checks_end(1);
-  }
-
-  if (az_iot_mqttv5_direct_method_client_set_probe_handler(&state.methods, on_probe, &user_ctx)
       != AZ_IOT_OK)
   {
     sample_state_destroy(&state);

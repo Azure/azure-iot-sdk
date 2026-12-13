@@ -10,21 +10,20 @@
  * the MQTTv3 route side by side; it is worth reading both, as this is the
  * feature where the two generations differ most.
  *
- * MQTTv5 asks before it calls. Every invocation begins with a probe naming the
- * method and carrying the caller's response timeout, and only a device that
- * accepts is sent the arguments. Two things follow from that, and they are the
- * whole reason this sample does not look like the MQTTv3 one:
+ * In MQTTv5, methods are DECLARED, with register_method(). Each request names
+ * the method and carries the caller's response timeout, and the SDK answers it
+ * before any application code runs when:
  *
- *   - Methods are DECLARED, with register_method(). A probe for a name this
- *     device never declared is answered METHOD_NOT_FOUND by the SDK and never
- *     reaches the application, so an unknown name costs two small messages and
- *     no state instead of a full argument transfer. There is no 404 path here
- *     because the handler only ever sees names it registered.
+ *   - no method of that name was registered: METHOD_NOT_FOUND. There is no 404
+ *     path here because the handler only ever sees names it registered;
+ *   - the caller's timeout is shorter than the minimum the method declared:
+ *     INSUFFICIENT_TIME;
+ *   - limits.max_concurrent_invocations requests are already unanswered:
+ *     DEVICE_BUSY.
  *
- *   - The device can decline, with a reason. set_probe_handler() below is
- *     consulted only for a method that is already declared and whose timing
- *     fits: it answers whether now is a good moment. The caller gets
- *     DEVICE_BUSY rather than a timeout.
+ * Otherwise the handler runs once, and the caller gets the status and payload
+ * it answers with. Nothing is resent: a lost request or result leaves the
+ * caller to time out.
  *
  * The hub is v5, but the DPS leg is still v3.1.1: the adapter builds an MQTT
  * v3.1.1 client to provision, then an MQTT v5 one for the hub.
@@ -115,27 +114,8 @@ static void on_conn_state(const az_iot_connection_state_event* event, void* user
   ctx->conn_state = event->state;
 }
 
-/* Optional. The SDK has already checked that the name is declared and that the
- * caller's timeout covers the declared run time, so this only answers whether
- * the device will take the work right now -- the question no registry can
- * answer for it. A real device declines here while low on battery, mid-update,
- * or otherwise unable to do the job well.
- *
- * Answer promptly: the service is holding the caller's connect timeout open. */
-static az_iot_mqttv5_direct_method_probe_result on_probe(
-    const az_iot_mqttv5_direct_method_probe* probe,
-    void* user_ctx)
-{
-  (void)user_ctx;
-  printf(
-      "probe for method '%s', caller waits %u second(s) for a result\n",
-      probe->method_name,
-      (unsigned)probe->response_timeout_seconds);
-  return AZ_IOT_MQTTV5_DM_PROBE_ACCEPT;
-}
-
-/* Only ever called for a name registered below, after the probe was accepted
- * and the service sent the arguments. Nothing here has to validate the name. */
+/* Only ever called for a name registered below, once the SDK has admitted the
+ * request. Nothing here has to validate the name. */
 static void on_echo(
     az_iot_direct_method_request request,
     const char* method_name,
@@ -151,7 +131,7 @@ static void on_echo(
    * by the message, not by limits.max_result_body_size, which is what bounds
    * the reply. Sending one back that does not fit is refused with
    * AZ_IOT_ERR_NOT_ENOUGH_SPACE and the slot is KEPT -- so ignoring that result
-   * would leave the caller with no answer at all until its budget ran out.
+   * would leave the caller with no answer at all until its response timeout ran out.
    * Answering short is the recovery the SDK leaves open. */
   if (payload_len > AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_DEFAULT_MAX_RESULT_BODY_SIZE)
   {
@@ -255,25 +235,13 @@ int main(void)
   state.methods_initialized = 1;
 
   /* Name, handler and declared run time together, because none of them is any
-   * use alone. 0 means this method needs no floor, so any positive remaining
-   * budget is enough; a method that genuinely takes time should say so, and
-   * then a caller whose timeout cannot cover it is turned away at the probe
-   * instead of being abandoned later. Names match byte for byte -- no case
+   * use alone. 0 means this method needs no floor, so any response timeout is
+   * enough; a method that genuinely takes time should say so, and then a caller
+   * whose timeout is shorter is answered INSUFFICIENT_TIME instead of timing
+   * out. Names match byte for byte -- no case
    * folding, no normalization. */
   if (az_iot_mqttv5_direct_method_client_register_method(
           &state.methods, ECHO_METHOD, 0, on_echo, &user_ctx)
-      != AZ_IOT_OK)
-  {
-    sample_state_destroy(&state);
-    // Used only by automatic ci-pipeline verification of this sample.
-    // When porting this code to your own application, please ignore this call or return the value
-    // directly.
-    return sample_pipeline_checks_end(1);
-  }
-
-  /* Optional: only for conditions the SDK cannot know about. Without it, a
-   * declared method with feasible timing and free capacity is simply accepted. */
-  if (az_iot_mqttv5_direct_method_client_set_probe_handler(&state.methods, on_probe, &user_ctx)
       != AZ_IOT_OK)
   {
     sample_state_destroy(&state);

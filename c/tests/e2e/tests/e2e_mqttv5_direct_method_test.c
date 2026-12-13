@@ -10,8 +10,8 @@
  * request handles, so several invocations can be in flight at once. The handler
  * only records each invocation; the test decides when and how to answer it.
  *
- * Every service outcome is printed with its HTTP status and body. Probe rejections are asserted
- * by the codes the mqttv5 hub returns: 404/404103 method not found, 403/403801 device busy,
+ * Every service outcome is printed with its HTTP status and body. Refusals are asserted by the
+ * codes the mqttv5 hub returns: 404/404103 method not found, 403/403801 device busy,
  * 400/400801 insufficient time, 400/400800 service timeout. 400004 (an invalid request) never
  * counts as a refusal.
  */
@@ -40,7 +40,7 @@
 #define E2E_CONNECT_TIMEOUT_S 30
 /* Local bound on any one invocation completing. */
 #define E2E_CALL_DEADLINE_S 90
-/* A probe rejection must come back well inside E2E_RESPONSE_TIMEOUT_S. */
+/* A refusal must come back well inside E2E_RESPONSE_TIMEOUT_S. */
 #define E2E_REFUSAL_MAX_S 15
 /* How long a refused invocation is watched for a handler that should not run. */
 #define E2E_QUIET_S 3
@@ -53,7 +53,7 @@
 #define E2E_INSUFFICIENT_TIMEOUT_S 10
 #define E2E_SLOW_METHOD_MIN_S 30
 /* Refusal bound for E2E_INSUFFICIENT_TIMEOUT_S: elapsed is whole seconds, so 7 means < 8 s, which
- * leaves 2 s margin before a plain service timeout at 10 s could pass as a probe rejection. */
+ * leaves 2 s margin before a plain service timeout at 10 s could pass as a refusal. */
 #define E2E_INSUFFICIENT_REFUSAL_MAX_S 7
 /* Service codes for a refused or timed-out invocation. */
 #define E2E_HTTP_NOT_FOUND 404
@@ -71,13 +71,10 @@
 #define E2E_BODY_MAX 4096
 #define E2E_MAX_CALLS 8
 #define E2E_MAX_DECLARED 4
-/* Parallel invocations: the device's limit (the default), capped by the service's request
- * handles. */
-#define E2E_CONCURRENT                                                           \
-  ((AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_DEFAULT_MAX_CONCURRENT_INVOCATIONS)       \
-           < (AZ_IOT_E2E_SERVICE_MAX_REQUESTS - 1)                               \
-       ? (AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_DEFAULT_MAX_CONCURRENT_INVOCATIONS) \
-       : (AZ_IOT_E2E_SERVICE_MAX_REQUESTS - 1))
+/* The device's concurrency limit, set at run time: one less than the service's usable request
+ * handles (1 to AZ_IOT_E2E_SERVICE_MAX_REQUESTS - 1), so the busy test has a handle for the call
+ * past the limit. */
+#define E2E_MAX_CONCURRENT (AZ_IOT_E2E_SERVICE_MAX_REQUESTS - 2)
 /* Result body limit set at run time, above the default, so the result-size tests prove the
  * run-time limit reaches the hub. */
 #define E2E_RESULT_BODY_MAX 1024
@@ -111,15 +108,12 @@ typedef struct
   az_iot_e2e_service* service;
   az_iot_mqttv5_direct_method_client dm;
   uint8_t dm_workspace[AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_WORKSPACE_SIZE(
-      AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_DEFAULT_MAX_CONCURRENT_INVOCATIONS,
+      E2E_MAX_CONCURRENT,
       AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_DEFAULT_MAX_METHODS,
-      AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_DEFAULT_MAX_CONCURRENT_INVOCATIONS,
       E2E_RESULT_BODY_MAX)];
   bool dm_ok;
   invocation calls[E2E_MAX_CALLS];
   size_t calls_used;
-  int probes;
-  az_iot_mqttv5_direct_method_probe_result probe_answer;
   const char* declared[E2E_MAX_DECLARED];
   size_t declared_count;
 } fixture;
@@ -151,20 +145,6 @@ static void on_method(
   }
   call->payload[copy] = '\0';
   call->payload_len = payload_len;
-}
-
-static az_iot_mqttv5_direct_method_probe_result on_probe(
-    const az_iot_mqttv5_direct_method_probe* probe,
-    void* user_ctx)
-{
-  fixture* fx = (fixture*)user_ctx;
-  fx->probes++;
-  printf(
-      "[e2e] probe: '%s', response timeout %us, answering %d\n",
-      probe->method_name,
-      (unsigned)probe->response_timeout_seconds,
-      (int)fx->probe_answer);
-  return fx->probe_answer;
 }
 
 /* The time separates runs on a shared device; the counter separates markers within a run. */
@@ -392,7 +372,7 @@ static void assert_refused(const service_call* c, int http, const char* code, lo
   }
 }
 
-/** @brief Answers invocation @p i; the slot stays held only on NOT_ENOUGH_SPACE. */
+/** @brief Answers invocation @p i; the request is released only on AZ_IOT_OK or a timeout. */
 static az_iot_result answer(fixture* fx, size_t i, int status, const char* body, size_t body_len)
 {
   invocation* call = &fx->calls[i];
@@ -404,7 +384,7 @@ static az_iot_result answer(fixture* fx, size_t i, int status, const char* body,
       status,
       body_len,
       az_iot_result_to_string(result));
-  call->answered = result != AZ_IOT_ERR_NOT_ENOUGH_SPACE && result != AZ_IOT_ERR_INVALID_ARG;
+  call->answered = result == AZ_IOT_OK || result == AZ_IOT_ERR_TIMEOUT;
   return result;
 }
 
@@ -430,6 +410,7 @@ static int attach_methods(e2e_device* dev, void* ctx)
 {
   fixture* fx = (fixture*)ctx;
   az_iot_mqttv5_direct_method_client_options options = { 0 };
+  options.limits.max_concurrent_invocations = E2E_MAX_CONCURRENT;
   options.limits.max_result_body_size = E2E_RESULT_BODY_MAX;
   options.workspace = fx->dm_workspace;
   options.workspace_size = sizeof(fx->dm_workspace);
@@ -439,9 +420,7 @@ static int attach_methods(e2e_device* dev, void* ctx)
     return 1;
   }
   fx->dm_ok = true;
-  return az_iot_mqttv5_direct_method_client_set_probe_handler(&fx->dm, on_probe, fx) == AZ_IOT_OK
-      ? 0
-      : 1;
+  return 0;
 }
 
 static int group_setup(void** state)
@@ -503,8 +482,6 @@ static int test_setup(void** state)
   fixture* fx = (fixture*)*state;
   memset(fx->calls, 0, sizeof(fx->calls));
   fx->calls_used = 0;
-  fx->probes = 0;
-  fx->probe_answer = AZ_IOT_MQTTV5_DM_PROBE_ACCEPT;
   fx->declared_count = 0;
   for (time_t start = time(NULL); fx->dev.conn_state != AZ_IOT_CONN_STATE_CONNECTED
        && (time(NULL) - start) < E2E_CALL_DEADLINE_S;)
@@ -539,7 +516,6 @@ static int test_teardown(void** state)
     (void)az_iot_mqttv5_direct_method_client_unregister_method(&fx->dm, fx->declared[i]);
   }
   fx->declared_count = 0;
-  fx->probe_answer = AZ_IOT_MQTTV5_DM_PROBE_ACCEPT;
   return 0;
 }
 
@@ -685,7 +661,7 @@ static void method_with_no_payload(void** state)
   assert_non_null(strstr(c.body, marker));
 }
 
-static void undeclared_method_is_rejected_at_probe(void** state)
+static void undeclared_method_is_not_found(void** state)
 {
   fixture* fx = (fixture*)*state;
   invoke_expect_refused(
@@ -728,15 +704,36 @@ static void unregistered_method_is_rejected_again(void** state)
   assert_int_equal(fx->calls_used, 1);
 }
 
-static void probe_handler_busy_is_reported(void** state)
+static void a_call_past_the_concurrency_limit_is_busy(void** state)
 {
   fixture* fx = (fixture*)*state;
-  declare(fx, "echo", 0);
-  fx->probe_answer = AZ_IOT_MQTTV5_DM_PROBE_REJECT_DEVICE_BUSY;
+  declare(fx, "hold", 0);
+
+  char markers[E2E_MAX_CONCURRENT][E2E_MARKER_MAX];
+  service_call held[E2E_MAX_CONCURRENT];
+  for (size_t i = 0; i < E2E_MAX_CONCURRENT; ++i)
+  {
+    make_marker(markers[i], sizeof(markers[i]), "dmHold");
+    char payload[E2E_MARKER_MAX + 16];
+    marked_payload(payload, sizeof(payload), markers[i]);
+    call_start(fx, &held[i], "hold", payload, E2E_RESPONSE_TIMEOUT_S);
+  }
+  expect_invocations(fx, held, E2E_MAX_CONCURRENT, E2E_MAX_CONCURRENT);
+
   invoke_expect_refused(
-      fx, "echo", E2E_RESPONSE_TIMEOUT_S, E2E_HTTP_BUSY, E2E_CODE_BUSY, E2E_REFUSAL_MAX_S);
-  /* The refusal came from the probe handler, not from a probe that never arrived. */
-  assert_true(fx->probes >= 1);
+      fx, "hold", E2E_RESPONSE_TIMEOUT_S, E2E_HTTP_BUSY, E2E_CODE_BUSY, E2E_REFUSAL_MAX_S);
+
+  /* The refusal took no slot: the held invocations are still answered. */
+  for (size_t i = 0; i < E2E_MAX_CONCURRENT; ++i)
+  {
+    assert_int_equal(answer(fx, i, 200, fx->calls[i].payload, fx->calls[i].payload_len), AZ_IOT_OK);
+  }
+  wait_done(fx, held, E2E_MAX_CONCURRENT, E2E_CALL_DEADLINE_S);
+  for (size_t i = 0; i < E2E_MAX_CONCURRENT; ++i)
+  {
+    assert_answered(&held[i], 200);
+    assert_non_null(strstr(held[i].body, markers[i]));
+  }
 }
 
 static void insufficient_time_is_rejected(void** state)
@@ -830,24 +827,24 @@ static void concurrent_invocations_are_correlated(void** state)
   fixture* fx = (fixture*)*state;
   declare(fx, "echo", 0);
 
-  char markers[E2E_CONCURRENT][E2E_MARKER_MAX];
-  service_call calls[E2E_CONCURRENT];
-  for (size_t i = 0; i < E2E_CONCURRENT; ++i)
+  char markers[E2E_MAX_CONCURRENT][E2E_MARKER_MAX];
+  service_call calls[E2E_MAX_CONCURRENT];
+  for (size_t i = 0; i < E2E_MAX_CONCURRENT; ++i)
   {
     make_marker(markers[i], sizeof(markers[i]), "dmConc");
     char payload[E2E_MARKER_MAX + 16];
     marked_payload(payload, sizeof(payload), markers[i]);
     call_start(fx, &calls[i], "echo", payload, E2E_RESPONSE_TIMEOUT_S);
   }
-  printf("[e2e] %d invocations in flight\n", (int)E2E_CONCURRENT);
+  printf("[e2e] %d invocations in flight\n", (int)E2E_MAX_CONCURRENT);
 
-  expect_invocations(fx, calls, E2E_CONCURRENT, E2E_CONCURRENT);
-  for (size_t i = E2E_CONCURRENT; i-- > 0;)
+  expect_invocations(fx, calls, E2E_MAX_CONCURRENT, E2E_MAX_CONCURRENT);
+  for (size_t i = E2E_MAX_CONCURRENT; i-- > 0;)
   {
     assert_int_equal(answer(fx, i, 200, fx->calls[i].payload, fx->calls[i].payload_len), AZ_IOT_OK);
   }
-  wait_done(fx, calls, E2E_CONCURRENT, E2E_CALL_DEADLINE_S);
-  for (size_t i = 0; i < E2E_CONCURRENT; ++i)
+  wait_done(fx, calls, E2E_MAX_CONCURRENT, E2E_CALL_DEADLINE_S);
+  for (size_t i = 0; i < E2E_MAX_CONCURRENT; ++i)
   {
     assert_answered(&calls[i], 200);
     if (strstr(calls[i].body, markers[i]) == NULL)
@@ -869,9 +866,10 @@ static bool wait_state(fixture* fx, az_iot_connection_state state, service_call*
   return fx->dev.conn_state == state;
 }
 
-/* A result answered while the device is not CONNECTED is sent once it is, and an invocation
- * started while the device is offline reaches it as it reconnects -- its probe may arrive
- * before the birth-ack -- and is answered. Last: it closes the connection. */
+/* An invocation answered while the device is not CONNECTED is refused NOT_CONNECTED and can be
+ * answered once it is, and an invocation started while the device is offline is held by the
+ * service, reaches the device after it reconnects, and is answered. Last: it closes the
+ * connection. */
 static void invocations_across_a_reconnect_are_answered(void** state)
 {
   fixture* fx = (fixture*)*state;
@@ -892,8 +890,8 @@ static void invocations_across_a_reconnect_are_answered(void** state)
   (void)az_iot_connection_client_close(&fx->dev.conn);
   assert_true(wait_state(fx, AZ_IOT_CONN_STATE_IDLE, calls, 1));
 
-  /* Held until CONNECTED, not refused. */
-  assert_int_equal(answer(fx, 0, 200, payload[0], strlen(payload[0])), AZ_IOT_OK);
+  /* Nothing is sent, and the request stays live for a later answer. */
+  assert_int_equal(answer(fx, 0, 200, payload[0], strlen(payload[0])), AZ_IOT_ERR_NOT_CONNECTED);
 
   /* The second invocation reaches the service while the device is offline. */
   call_start(fx, &calls[1], "reconnect", payload[1], E2E_RESPONSE_TIMEOUT_S);
@@ -916,6 +914,7 @@ static void invocations_across_a_reconnect_are_answered(void** state)
   assert_int_equal(az_iot_connection_client_open(&fx->dev.conn), AZ_IOT_OK);
   assert_true(wait_state(fx, AZ_IOT_CONN_STATE_CONNECTED, calls, 2));
 
+  assert_int_equal(answer(fx, 0, 200, payload[0], strlen(payload[0])), AZ_IOT_OK);
   expect_invocations(fx, calls, 2, 2);
   assert_int_equal(answer(fx, 1, 201, payload[1], strlen(payload[1])), AZ_IOT_OK);
   wait_done(fx, calls, 2, E2E_CALL_DEADLINE_S);
@@ -933,10 +932,10 @@ int main(void)
     E2E_TEST(registered_method_echoes_payload),
     E2E_TEST(non_success_status_reaches_caller),
     E2E_TEST(method_with_no_payload),
-    E2E_TEST(undeclared_method_is_rejected_at_probe),
+    E2E_TEST(undeclared_method_is_not_found),
     E2E_TEST(method_name_match_is_case_sensitive),
     E2E_TEST(unregistered_method_is_rejected_again),
-    E2E_TEST(probe_handler_busy_is_reported),
+    E2E_TEST(a_call_past_the_concurrency_limit_is_busy),
     E2E_TEST(insufficient_time_is_rejected),
     E2E_TEST(unanswered_method_times_out_service_side),
     E2E_TEST(late_response_is_not_sent),
