@@ -376,7 +376,7 @@ static void enqueue_status(
   enqueue_status_code(m, kind, status, packet_id, 0);
 }
 
-static void extract_v5_props(queued_event* n, MQTTAsync_message* msg);
+static bool extract_v5_props(queued_event* n, MQTTAsync_message* msg);
 
 /** @brief az_iot_mqtt_user_properties_next_fn over the User Properties of a Paho MQTTProperties. */
 static az_iot_result paho_user_property_next(
@@ -415,15 +415,19 @@ static az_iot_result paho_user_property_next(
 }
 
 /* Allocate + enqueue an inbound MESSAGE event. Topic, payload and v5 Content
- * Type and Correlation Data are copied. When the message carries User
- * Properties, the node keeps `v5_src` instead (payload and User Properties are
- * read from it in place) and returns true, so the caller must not free it.
+ * Type, Response Topic and Correlation Data are copied. When the message
+ * carries User Properties, the node keeps `v5_src` instead (payload and User
+ * Properties are read from it in place) and sets *keeps_v5_src, so the caller
+ * must not free it.
  *
  * `v5_src` carries the properties to extract, or NULL for a v3.1.1 session.
  * They are attached BEFORE the event is published to the queue: q_push() makes
  * the node visible to process_loop() on the user thread, which is free to
  * dispatch and free it immediately, so anything written to the node afterwards
- * races with that free. */
+ * races with that free.
+ *
+ * Returns false when any copy could not be allocated: nothing is queued, so no
+ * message is delivered incomplete. */
 static bool enqueue_message(
     paho_client* m,
     const char* topic,
@@ -432,8 +436,10 @@ static bool enqueue_message(
     int payload_len,
     int qos,
     int retain,
-    MQTTAsync_message* v5_src)
+    MQTTAsync_message* v5_src,
+    bool* keeps_v5_src)
 {
+  *keeps_v5_src = false;
   queued_event* n = (queued_event*)calloc(1, sizeof(*n));
   if (!n)
   {
@@ -445,7 +451,7 @@ static bool enqueue_message(
   n->topic = (char*)malloc(tlen + 1);
   if (!n->topic)
   {
-    free(n);
+    q_free(n);
     return false;
   }
   if (tlen)
@@ -469,8 +475,7 @@ static bool enqueue_message(
     n->payload = (uint8_t*)malloc((size_t)payload_len);
     if (!n->payload)
     {
-      free(n->topic);
-      free(n);
+      q_free(n);
       return false;
     }
     memcpy(n->payload, payload, (size_t)payload_len);
@@ -488,9 +493,10 @@ static bool enqueue_message(
   n->evt.kind = AZ_IOT_MQTT_EVT_MESSAGE;
   n->evt.message = &n->msg;
 
-  if (v5_src && !malformed)
+  if (v5_src && !malformed && !extract_v5_props(n, v5_src))
   {
-    extract_v5_props(n, v5_src);
+    q_free(n);
+    return false;
   }
   if (keep)
   {
@@ -499,9 +505,9 @@ static bool enqueue_message(
     n->msg.user_properties.source = &v5_src->properties;
   }
 
-  bool const kept = n->paho_msg != NULL;
+  *keeps_v5_src = keep;
   q_push(m, n);
-  return kept;
+  return true;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -534,13 +540,14 @@ static char* dup_str_n(const char* src, int len)
   return d;
 }
 
-/* Extract MQTT v5 properties from a Paho MQTTAsync_message into the queued event. */
-static void extract_v5_props(queued_event* n, MQTTAsync_message* msg)
+/* Extract MQTT v5 properties from a Paho MQTTAsync_message into the queued event.
+ * Returns false when a copy could not be allocated: the message is then incomplete. */
+static bool extract_v5_props(queued_event* n, MQTTAsync_message* msg)
 {
   MQTTProperties* props = &msg->properties;
   if (!props || props->count == 0)
   {
-    return;
+    return true;
   }
 
   /* Content Type */
@@ -548,6 +555,10 @@ static void extract_v5_props(queued_event* n, MQTTAsync_message* msg)
   if (ct)
   {
     n->content_type = dup_str_n(ct->value.data.data, ct->value.data.len);
+    if (!n->content_type)
+    {
+      return false;
+    }
     n->msg.content_type = n->content_type;
   }
 
@@ -556,6 +567,10 @@ static void extract_v5_props(queued_event* n, MQTTAsync_message* msg)
   if (rt)
   {
     n->response_topic = dup_str_n(rt->value.data.data, rt->value.data.len);
+    if (!n->response_topic)
+    {
+      return false;
+    }
     n->msg.response_topic = n->response_topic;
   }
 
@@ -572,13 +587,14 @@ static void extract_v5_props(queued_event* n, MQTTAsync_message* msg)
   if (cd && cd->value.data.len > 0)
   {
     n->correlation_data = (uint8_t*)malloc((size_t)cd->value.data.len);
-    if (n->correlation_data)
+    if (!n->correlation_data)
     {
-      memcpy(n->correlation_data, cd->value.data.data, (size_t)cd->value.data.len);
-      n->correlation_data_len = (size_t)cd->value.data.len;
-      n->msg.correlation_data = n->correlation_data;
-      n->msg.correlation_data_len = n->correlation_data_len;
+      return false;
     }
+    memcpy(n->correlation_data, cd->value.data.data, (size_t)cd->value.data.len);
+    n->correlation_data_len = (size_t)cd->value.data.len;
+    n->msg.correlation_data = n->correlation_data;
+    n->msg.correlation_data_len = n->correlation_data_len;
   }
 
   /* Message Expiry Interval */
@@ -588,25 +604,29 @@ static void extract_v5_props(queued_event* n, MQTTAsync_message* msg)
   {
     n->msg.message_expiry_seconds = (uint32_t)me->value.integer4;
   }
+  return true;
 }
 
 static int paho_msg_arrived(void* context, char* topic, int topic_len, MQTTAsync_message* msg)
 {
   paho_client* m = (paho_client*)context;
-  bool kept = false;
-  if (m && msg)
+  bool keeps_msg = false;
+  if (m && msg
+      && !enqueue_message(
+          m,
+          topic,
+          topic_len,
+          msg->payload,
+          msg->payloadlen,
+          msg->qos,
+          msg->retained,
+          (m->version == AZ_IOT_MQTT_VERSION_5) ? msg : NULL,
+          &keeps_msg))
   {
-    kept = enqueue_message(
-        m,
-        topic,
-        topic_len,
-        msg->payload,
-        msg->payloadlen,
-        msg->qos,
-        msg->retained,
-        (m->version == AZ_IOT_MQTT_VERSION_5) ? msg : NULL);
+    /* Out of memory: Paho keeps the message and topic and delivers them again later. */
+    return 0;
   }
-  if (!kept)
+  if (!keeps_msg)
   {
     MQTTAsync_freeMessage(&msg);
   }
@@ -1882,10 +1902,11 @@ static az_iot_result paho_iface_publish(
   MQTTProperties props = MQTTProperties_initializer;
   if (m->version == AZ_IOT_MQTT_VERSION_5)
   {
-    /* MQTT strings and binary data carry a 2-byte length; a Response Topic is a Topic Name. */
+    /* MQTT strings and binary data carry a 2-byte length; a Response Topic is a non-empty Topic
+     * Name. */
     if ((msg->content_type != NULL && strlen(msg->content_type) > UINT16_MAX)
         || (msg->response_topic != NULL
-            && (strlen(msg->response_topic) > UINT16_MAX
+            && (msg->response_topic[0] == '\0' || strlen(msg->response_topic) > UINT16_MAX
                 || strpbrk(msg->response_topic, "+#") != NULL))
         || (msg->correlation_data != NULL && msg->correlation_data_len > UINT16_MAX)
         || msg->payload_format_indicator > 1)
@@ -1901,7 +1922,7 @@ static az_iot_result paho_iface_publish(
       p.value.data.len = (int)strlen(msg->content_type);
       added = MQTTProperties_add(&props, &p) == 0;
     }
-    if (is_nonempty_cstr(msg->response_topic))
+    if (msg->response_topic != NULL)
     {
       MQTTProperty p;
       p.identifier = MQTTPROPERTY_CODE_RESPONSE_TOPIC;

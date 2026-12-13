@@ -761,7 +761,7 @@ static void inbound_retain_response_topic_and_payload_format_are_delivered(void*
 }
 
 /* A publish carries its Response Topic and Payload Format Indicator; an indicator other than 0 or
- * 1, or a Response Topic with a wildcard, is refused before anything is sent. */
+ * 1, or a Response Topic that is empty or has a wildcard, is refused before anything is sent. */
 static void publish_sends_response_topic_and_payload_format(void** state)
 {
   (void)state;
@@ -794,6 +794,9 @@ static void publish_sends_response_topic_and_payload_format(void** state)
   assert_int_equal(mock_paho_send_calls(), sent);
   msg.payload_format_indicator = 0;
   msg.response_topic = "reply/+";
+  assert_int_equal(f.client->iface->publish(f.client, &msg, NULL), AZ_IOT_ERR_INVALID_ARG);
+  assert_int_equal(mock_paho_send_calls(), sent);
+  msg.response_topic = "";
   assert_int_equal(f.client->iface->publish(f.client, &msg, NULL), AZ_IOT_ERR_INVALID_ARG);
   assert_int_equal(mock_paho_send_calls(), sent);
   fixture_teardown(&f);

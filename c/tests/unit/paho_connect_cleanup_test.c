@@ -956,6 +956,87 @@ static void a_publish_without_memory_for_its_completion_is_not_sent(void** state
 
   client->iface->destroy(client);
 }
+
+/** @brief The inbound messages delivered, with the v5 fields that are heap copies. */
+typedef struct
+{
+  int messages;
+  bool complete;
+} message_sink;
+
+static void on_message(const az_iot_mqtt_event* e, void* ctx)
+{
+  message_sink* s = (message_sink*)ctx;
+  if (e->kind == AZ_IOT_MQTT_EVT_MESSAGE)
+  {
+    s->messages++;
+    const az_iot_mqtt_message* m = e->message;
+    s->complete = m->topic != NULL && strcmp(m->topic, "t/1") == 0 && m->payload_len == 2
+        && m->content_type != NULL && strcmp(m->content_type, "ct") == 0
+        && m->response_topic != NULL && strcmp(m->response_topic, "reply") == 0
+        && m->correlation_data_len == 2;
+  }
+}
+
+/* No inbound message is delivered without one of its copies: the callback returns 0, which makes
+ * Paho keep the message and deliver it again, and the second delivery is complete. Allocations: 0
+ * the event, 1 the topic, 2 the payload, 3 Content Type, 4 Response Topic, 5 Correlation Data. */
+static void an_inbound_message_without_memory_for_a_copy_is_delivered_again(void** state)
+{
+  (void)state;
+  mock_paho_reset();
+  uint8_t workspace[AZ_IOT_PAHO_WORKSPACE_SIZE];
+  puback_sink unused = { 0 };
+  az_iot_mqtt_client* client
+      = connect_publishing_client(AZ_IOT_MQTT_VERSION_5, workspace, sizeof(workspace), &unused);
+  message_sink sink = { 0 };
+  client->iface->set_inbound_cb(client, on_message, &sink);
+
+  char content_type[] = "ct";
+  char response_topic[] = "reply";
+  char correlation_data[] = "cd";
+  MQTTProperty props[3];
+  memset(props, 0, sizeof(props));
+  props[0].identifier = MQTTPROPERTY_CODE_CONTENT_TYPE;
+  props[0].value.data.data = content_type;
+  props[0].value.data.len = 2;
+  props[1].identifier = MQTTPROPERTY_CODE_RESPONSE_TOPIC;
+  props[1].value.data.data = response_topic;
+  props[1].value.data.len = 5;
+  props[2].identifier = MQTTPROPERTY_CODE_CORRELATION_DATA;
+  props[2].value.data.data = correlation_data;
+  props[2].value.data.len = 2;
+  static const MQTTAsync_message initializer = MQTTAsync_message_initializer;
+  MQTTAsync_messageArrived* arrived = mock_paho_message_arrived();
+
+  for (int fail_at = 0; fail_at < 6; ++fail_at)
+  {
+    MQTTAsync_message* msg = (MQTTAsync_message*)malloc(sizeof(*msg));
+    assert_non_null(msg);
+    *msg = initializer;
+    msg->payload = (void*)(uintptr_t) "pl";
+    msg->payloadlen = 2;
+    msg->properties.count = 3;
+    msg->properties.max_count = 3;
+    msg->properties.array = props;
+    memset(&sink, 0, sizeof(sink));
+
+    fail_malloc_after(fail_at);
+    int const handled = arrived(mock_paho_callback_context(), (char*)(uintptr_t) "t/1", 3, msg);
+    stop_failing_malloc();
+    assert_int_equal(handled, 0);
+    assert_int_equal(client->iface->process_loop(client, 0), AZ_IOT_OK);
+    assert_int_equal(sink.messages, 0);
+
+    /* Paho's retry: the message it kept is delivered whole. */
+    assert_int_equal(arrived(mock_paho_callback_context(), (char*)(uintptr_t) "t/1", 3, msg), 1);
+    assert_int_equal(client->iface->process_loop(client, 0), AZ_IOT_OK);
+    assert_int_equal(sink.messages, 1);
+    assert_true(sink.complete);
+  }
+
+  client->iface->destroy(client);
+}
 #endif
 
 /* Paho may complete a publish before MQTTAsync_sendMessage() returns (a write that fails at once,
@@ -1044,6 +1125,8 @@ int main(void)
 #if defined(AZ_IOT_TEST_WRAP_MALLOC)
     cmocka_unit_test_setup_teardown(
         a_publish_without_memory_for_its_completion_is_not_sent, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_inbound_message_without_memory_for_a_copy_is_delivered_again, setup, teardown),
 #endif
     cmocka_unit_test_setup_teardown(
         a_publish_completed_before_publish_returns_reports_its_packet_id, setup, teardown),
