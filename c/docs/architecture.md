@@ -92,7 +92,7 @@ The samples under [`samples/unified`](../samples/unified) handle both generation
 | Device twin | Yes | Yes |
 | Direct methods | Yes | Yes |
 | Cloud-to-device messages | Yes | No |
-| Custom topics (publish) | No | Yes |
+| Custom topics (publish, subscribe, receive) | No | Yes |
 | File upload | Yes | No |
 | Certificate renewal over the hub | Yes | No |
 | [Software updates](software-update.md) | Yes, over DPS | Yes, over DPS |

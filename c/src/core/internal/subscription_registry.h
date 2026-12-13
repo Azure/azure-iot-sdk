@@ -104,6 +104,27 @@ extern "C"
       const void* owner);
 
   /**
+   * @brief Count the live (not withdrawn) filters of @p profile, whatever their state.
+   *
+   * @param filter_prefix Count only filters starting with it; NULL for all.
+   * @param excluded_filter A filter not to count, so re-registering it is not counted twice; may
+   *        be NULL.
+   */
+  size_t az_iot_subscription_registry__count_live(
+      const az_iot_subscription_registry* registry,
+      az_iot_connection_profile profile,
+      const char* filter_prefix,
+      const char* excluded_filter);
+
+  /** @brief Whether a live filter of @p owner, `{deviceId}` replaced by @p device_id, matches
+   *  @p topic. */
+  bool az_iot_subscription_registry__owner_filter_matches(
+      const az_iot_subscription_registry* registry,
+      const void* owner,
+      const char* device_id,
+      const char* topic);
+
+  /**
    * @brief Write pass: send every pending SUBSCRIBE and UNSUBSCRIBE while the session is writable.
    *
    * Stops early, and sets az_iot_subscription_registry__write_pass_pending(), when the adapter is

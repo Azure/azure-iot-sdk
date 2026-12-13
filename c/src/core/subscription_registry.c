@@ -420,6 +420,49 @@ size_t az_iot_subscription_registry__remove_owner(
   return removed;
 }
 
+size_t az_iot_subscription_registry__count_live(
+    const az_iot_subscription_registry* registry,
+    az_iot_connection_profile profile,
+    const char* filter_prefix,
+    const char* excluded_filter)
+{
+  size_t const prefix_len = filter_prefix != NULL ? strlen(filter_prefix) : 0;
+  size_t count = 0;
+  for (size_t i = 0; i < registry->capacity; ++i)
+  {
+    const az_iot_connection_persistent_subscription* s = &registry->entries[i];
+    if (subscription_is_live(s) && s->profile == profile
+        && (prefix_len == 0 || strncmp(s->topic_filter, filter_prefix, prefix_len) == 0)
+        && (excluded_filter == NULL || strcmp(s->topic_filter, excluded_filter) != 0))
+    {
+      ++count;
+    }
+  }
+  return count;
+}
+
+bool az_iot_subscription_registry__owner_filter_matches(
+    const az_iot_subscription_registry* registry,
+    const void* owner,
+    const char* device_id,
+    const char* topic)
+{
+  for (size_t i = 0; i < registry->capacity; ++i)
+  {
+    const az_iot_connection_persistent_subscription* s = &registry->entries[i];
+    char filter[AZ_IOT_PERSISTENT_SUB_TOPIC_MAX + AZ_IOT_DPS_DEVICE_ID_BUF];
+    if (subscription_is_live(s) && s->owner == owner
+        && az_iot_topic_template__expand(
+               s->topic_filter, device_id != NULL ? device_id : "", filter, sizeof(filter), NULL)
+            == AZ_IOT_OK
+        && az_iot_topic_filter__matches(filter, topic))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 /* A filter that cannot be sent costs what its refusal would: a FAILS_SESSION one fails the
  * session, a FAILS_SELF one is reported and dropped. An UNSUBSCRIBE stays pending for a later pass,
  * unless the adapter can never send it. */

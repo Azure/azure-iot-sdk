@@ -604,6 +604,28 @@ extern "C"
       const void* owner,
       const char* topic_filter);
 
+  /**
+   * @brief Live persistent subscriptions of @p profile: not withdrawn, whatever their state.
+   *
+   * @param filter_prefix Count only filters starting with it; NULL for all.
+   * @param excluded_filter A filter not to count, so re-registering it is not counted twice; may
+   *        be NULL.
+   */
+  size_t az_iot_connection_client__count_live_subscriptions(
+      const az_iot_connection_client* client,
+      az_iot_connection_profile profile,
+      const char* filter_prefix,
+      const char* excluded_filter);
+
+  /**
+   * @brief Whether a live persistent subscription of @p owner, `{deviceId}` expanded, matches
+   * @p topic.
+   */
+  bool az_iot_connection_client__subscription_matches_topic(
+      const az_iot_connection_client* client,
+      const void* owner,
+      const char* topic);
+
   /* Build the topics a feature client needs, once the connection knows the
    * device id and generation it will actually use.
    *
