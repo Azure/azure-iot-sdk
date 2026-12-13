@@ -238,6 +238,8 @@ jobs:
     displayName: Software updates samples
     dependsOn: offers
     timeoutInMinutes: 170
+    # Room for the always() group deletion (up to 15 min) after a timeout or cancellation.
+    cancelTimeoutInMinutes: 15
     strategy:
       matrix:
         Linux_paho:
