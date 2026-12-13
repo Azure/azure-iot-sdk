@@ -157,6 +157,7 @@ typedef struct
   request_record requests[AZ_IOT_TWIN_CLIENT_DEFAULT_MAX_PENDING_REQUESTS + 1];
   /* The twin client's requests, at the default limits. */
   uint8_t twin_workspace[AZ_IOT_MQTTV5_TWIN_CLIENT_DEFAULT_WORKSPACE_SIZE];
+  uint8_t desired_patch_buffer[AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH_BUFFER_SIZE(E2E_SECTION_MAX)];
 } fixture;
 
 static fixture g_fx;
@@ -306,8 +307,11 @@ static int attach_twin(e2e_device* dev, void* ctx)
       || az_iot_mqttv5_twin_client_init(
              &fx->twin,
              &dev->conn,
-             &(az_iot_mqttv5_twin_client_options){ .workspace = fx->twin_workspace,
-                                                   .workspace_size = sizeof(fx->twin_workspace) })
+             &(az_iot_mqttv5_twin_client_options){
+                 .workspace = fx->twin_workspace,
+                 .workspace_size = sizeof(fx->twin_workspace),
+                 .desired_updates = true,
+                 .desired_patch_buffer = AZ_SPAN_FROM_BUFFER(fx->desired_patch_buffer) })
           != AZ_IOT_OK)
   {
     return 1;

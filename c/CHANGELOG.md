@@ -12,8 +12,10 @@
 - mqttv5: all device-to-service messages except telemetry are published on `ih/{device_id}/srv`.
 - mqttv5 twin: `az_iot_connection_client_options.twin_push`,
   `az_iot_mqttv5_twin_client_set_reported_handler()` and `az_iot_mqttv5_twin_reported_callback`
-  are removed. Message types are `twin-get:1` and `twin-reported-patch:1`. With a desired handler,
-  the twin client fetches the desired snapshot after each connect.
+  are removed. Message types are `twin-get:1` and `twin-reported-patch:1`. Desired updates are
+  opt-in: `az_iot_mqttv5_twin_client_options.desired_updates` (default false) enables the desired
+  handler, which then gets a snapshot after each connect and patches in version order;
+  `desired_patch_buffer` holds patches that arrive while the client fetches the desired state.
   `az_iot_mqttv5_twin_client_patch_reported_if_match()` is removed: the client sets `if_match`
   itself (reading the reported version first when it has none) and holds one reported patch, which
   it sends again, unchanged, after a timeout or a reconnect until the service answers; another

@@ -15,7 +15,9 @@
  * delivery tracker entry. The twin owns every resend: on its twin spec 4.6
  * timeout, after a retryable answer, and (patch only) on the next CONNECTED.
  * Application GETs wait in the workspace and share the wire GET with the
- * client's own needs (the reported version for a patch, desired catch-up).
+ * client's own needs (the reported version for a patch, a desired resync).
+ * Desired patches that arrive during a resync wait in the borrowed desired
+ * patch buffer until the GET answers.
  *
  * Tracker callbacks and nested API calls only change state; the work they
  * cause (sending, application callbacks) runs in one pass, run_passes().
@@ -77,6 +79,9 @@
 #define TWIN_GET_ENTRY 0u
 #define TWIN_PATCH_ENTRY 1u
 
+/* A buffered desired patch: its version, its payload length, then the payload. */
+#define TWIN_DESIRED_RECORD_HEADER (sizeof(uint64_t) + sizeof(uint32_t))
+
 /* A need joins the wire GET only this long after it was sent: the service answers a GET only up
  * to 2 minutes old (twin spec section 9.1). */
 #define TWIN_GET_ATTACH_WINDOW_MS 120000u
@@ -92,6 +97,8 @@ typedef char
 /* Field 2 of the largest patch (tag, 3-byte length) plus field 1 fit the documented overhead. */
 typedef char az_iot_twin_patch_framing_fits
     [(4u + TWIN_PATCH_IF_MATCH_FIELD_MAX <= AZ_IOT_MQTTV5_TWIN_ENCODE_OVERHEAD) ? 1 : -1];
+typedef char az_iot_twin_desired_record_overhead_agrees
+    [(TWIN_DESIRED_RECORD_HEADER == AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH_RECORD_OVERHEAD) ? 1 : -1];
 
 /* ------------------------------------------------------------------------- */
 /* helpers                                                                   */
@@ -209,18 +216,24 @@ static bool get_reported_version_need(
   return true;
 }
 
-/** @brief The client's own need for desired state, if any, in @p out. */
+/** @brief Whether desired updates run: enabled in the options and a handler set (twin spec 4.1). */
+static bool desired_updates_active(const az_iot_mqttv5_twin_client* t)
+{
+  return TI(t).desired_updates && TI(t).desired_handler != NULL;
+}
+
+/** @brief The desired GET of a resync (twin spec 4.2, 4.3), if any, in @p out. */
 static bool get_desired_need(
     const az_iot_mqttv5_twin_client* t,
     az_iot_mqttv5_twin_get_options* out)
 {
-  if (!TI(t).desired_handler || !TI(t).desired_get_needed)
+  if (!desired_updates_active(t) || !TI(t).desired_resyncing)
   {
     return false;
   }
   memset(out, 0, sizeof(*out));
   out->sections = AZ_IOT_MQTTV5_TWIN_SECTIONS_DESIRED;
-  out->if_not_match_desired = TI(t).desired_properties_device_version;
+  out->if_not_match_desired = TI(t).desired_version;
   return true;
 }
 
@@ -902,17 +915,12 @@ static void filter_section_for_waiter(
   }
 }
 
-/** @brief Raise the tracked service desired version; versions only move forward. */
-static void note_desired_service_version(az_iot_mqttv5_twin_client* t, uint64_t version)
-{
-  if (version > TI(t).desired_properties_service_version)
-  {
-    TI(t).desired_properties_service_version = version;
-  }
-}
+/* ------------------------------------------------------------------------- */
+/* desired (twin spec 4.2-4.4)                                               */
+/* ------------------------------------------------------------------------- */
 
 /**
- * @brief Call the desired handler with @p kind at @p version, after setting the delivered
+ * @brief Call the desired handler with @p kind at @p version, after setting the applied
  *        version. @return false when the handler deinitialized the client.
  */
 static bool deliver_desired(
@@ -922,17 +930,195 @@ static bool deliver_desired(
     const uint8_t* payload,
     size_t payload_len)
 {
-  TI(t).desired_properties_device_version = version;
+  TI(t).desired_version = version;
   az_iot_delivery_tracker_binding const bound = az_iot_delivery_tracker__binding(&TI(t).tracker);
   TI(t).desired_handler(kind, version, payload, payload_len, TI(t).desired_handler_ctx);
   return az_iot_delivery_tracker__has_binding(&TI(t).tracker, bound);
 }
 
-/** @brief Whether the handler is behind the service's desired version. */
-static void update_desired_get_needed(az_iot_mqttv5_twin_client* t)
+/** @brief Raise P_max to @p version (twin spec 4.3 rule 1). */
+static void raise_desired_announced_version(az_iot_mqttv5_twin_client* t, uint64_t version)
 {
-  TI(t).desired_get_needed = TI(t).desired_handler
-      && TI(t).desired_properties_service_version > TI(t).desired_properties_device_version;
+  if (version > TI(t).desired_highest_announced_version)
+  {
+    TI(t).desired_highest_announced_version = version;
+  }
+}
+
+/** @brief Read the version and payload length of the buffered patch at @p record. */
+static void read_buffered_desired_patch(const uint8_t* record, uint64_t* version, uint32_t* length)
+{
+  memcpy(version, record, sizeof(*version));
+  memcpy(length, record + sizeof(*version), sizeof(*length));
+}
+
+/** @brief Empty the desired patch buffer. */
+static void clear_desired_patch_buffer(az_iot_mqttv5_twin_client* t)
+{
+  TI(t).desired_patch_buffer_used = 0;
+  TI(t).desired_buffered_patch_count = 0;
+}
+
+/** @brief Back to idle (twin spec 4.3 rule 9, 4.7): no buffer, no announced version. */
+static void end_desired_resync(az_iot_mqttv5_twin_client* t)
+{
+  TI(t).desired_resyncing = false;
+  TI(t).desired_highest_announced_version = 0;
+  clear_desired_patch_buffer(t);
+}
+
+/**
+ * @brief Buffer a desired patch (twin spec 4.3 rule 1). When it does not fit, the buffer is
+ *        emptied and P_max raised to every version dropped, so the GET on the wire still
+ *        finishes and a later one catches up (twin spec 4.3 rules 2, 8).
+ */
+static void buffer_desired_patch(
+    az_iot_mqttv5_twin_client* t,
+    uint64_t version,
+    const uint8_t* payload,
+    size_t payload_len)
+{
+  uint8_t* const buffer = az_span_ptr(TI(t).desired_patch_buffer);
+  size_t const room
+      = (size_t)az_span_size(TI(t).desired_patch_buffer) - TI(t).desired_patch_buffer_used;
+  if (TI(t).desired_buffered_patch_count < AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH_BUFFER_MAX_PATCHES
+      && room >= TWIN_DESIRED_RECORD_HEADER && payload_len <= room - TWIN_DESIRED_RECORD_HEADER)
+  {
+    uint8_t* const record = buffer + TI(t).desired_patch_buffer_used;
+    uint32_t const length = (uint32_t)payload_len;
+    memcpy(record, &version, sizeof(version));
+    memcpy(record + sizeof(version), &length, sizeof(length));
+    if (payload_len > 0u)
+    {
+      memcpy(record + TWIN_DESIRED_RECORD_HEADER, payload, payload_len);
+    }
+    TI(t).desired_patch_buffer_used += TWIN_DESIRED_RECORD_HEADER + payload_len;
+    TI(t).desired_buffered_patch_count++;
+    return;
+  }
+  AZ_IOT_LOG_WARN(
+      AZ_IOT_LOG_COMPONENT_MQTTV5_TWIN,
+      "the desired patch buffer is full; dropping it and fetching the desired state again");
+  raise_desired_announced_version(t, version);
+  for (size_t offset = 0; offset < TI(t).desired_patch_buffer_used;)
+  {
+    uint64_t dropped = 0;
+    uint32_t length = 0;
+    read_buffered_desired_patch(buffer + offset, &dropped, &length);
+    raise_desired_announced_version(t, dropped);
+    offset += TWIN_DESIRED_RECORD_HEADER + length;
+  }
+  clear_desired_patch_buffer(t);
+}
+
+/**
+ * @brief Drop buffered patches at or below the applied version; find the one right after it.
+ * @return Its record, or NULL.
+ */
+static const uint8_t* compact_desired_patch_buffer(az_iot_mqttv5_twin_client* t)
+{
+  uint8_t* const buffer = az_span_ptr(TI(t).desired_patch_buffer);
+  uint64_t const applied = TI(t).desired_version;
+  size_t kept = 0;
+  size_t kept_count = 0;
+  size_t next = SIZE_MAX;
+  for (size_t offset = 0; offset < TI(t).desired_patch_buffer_used;)
+  {
+    uint64_t version = 0;
+    uint32_t length = 0;
+    read_buffered_desired_patch(buffer + offset, &version, &length);
+    size_t const record_length = TWIN_DESIRED_RECORD_HEADER + length;
+    if (version > applied)
+    {
+      memmove(buffer + kept, buffer + offset, record_length);
+      next = (applied != UINT64_MAX && version == applied + 1u && next == SIZE_MAX) ? kept : next;
+      kept += record_length;
+      kept_count++;
+    }
+    offset += record_length;
+  }
+  TI(t).desired_patch_buffer_used = kept;
+  TI(t).desired_buffered_patch_count = kept_count;
+  return next == SIZE_MAX ? NULL : buffer + next;
+}
+
+/**
+ * @brief Apply buffered patches in version order while each is the next version (twin spec 4.3
+ *        rule 6). A handler changed by a callback empties the buffer, which ends the loop.
+ * @return false when the handler deinitialized the client.
+ */
+static bool apply_buffered_desired_patches(az_iot_mqttv5_twin_client* t)
+{
+  const uint8_t* record = compact_desired_patch_buffer(t);
+  while (record != NULL)
+  {
+    uint64_t version = 0;
+    uint32_t length = 0;
+    read_buffered_desired_patch(record, &version, &length);
+    if (!deliver_desired(
+            t,
+            AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH,
+            version,
+            record + TWIN_DESIRED_RECORD_HEADER,
+            length))
+    {
+      return false;
+    }
+    record = compact_desired_patch_buffer(t);
+  }
+  return true;
+}
+
+/**
+ * @brief The desired section of a GET answer: in a resync twin spec 4.3 rules 4-9, else 4.4
+ *        rule 4. @return false when the handler deinitialized the client.
+ */
+static bool apply_desired_from_get(
+    az_iot_mqttv5_twin_client* t,
+    const az_iot_mqttv5_twin_section* desired)
+{
+  if (!desired_updates_active(t)
+      || ((unsigned)TI(t).get_options.sections & (unsigned)AZ_IOT_MQTTV5_TWIN_SECTIONS_DESIRED)
+          == 0u)
+  {
+    return true; /* Twin spec 4.3 rule 5. */
+  }
+  uint32_t const generation = TI(t).desired_handler_generation;
+  bool const resyncing = TI(t).desired_resyncing;
+  if (desired->version > TI(t).desired_version
+      || (resyncing && desired->version == TI(t).desired_version))
+  {
+    if (desired->payload)
+    {
+      if (!deliver_desired(
+              t,
+              AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT,
+              desired->version,
+              desired->payload,
+              desired->payload_len))
+      {
+        return false;
+      }
+    }
+    else if (resyncing)
+    {
+      TI(t).desired_version = desired->version; /* Its if_not_match matched. */
+    }
+  }
+  if (resyncing && generation == TI(t).desired_handler_generation)
+  {
+    if (!apply_buffered_desired_patches(t))
+    {
+      return false;
+    }
+    /* Otherwise still resyncing: its need sends the next desired GET (twin spec 4.3 rules 7, 8). */
+    if (generation == TI(t).desired_handler_generation && TI(t).desired_buffered_patch_count == 0u
+        && TI(t).desired_version >= TI(t).desired_highest_announced_version)
+    {
+      end_desired_resync(t);
+    }
+  }
+  return true;
 }
 
 /**
@@ -957,23 +1143,9 @@ static bool on_get_response(az_iot_mqttv5_twin_client* t, const az_iot_mqtt_mess
 
   apply_reported_version_from_get(
       t, twin.reported.version, TI(t).get_reported_generation == TI(t).reported_generation);
-
-  if ((unsigned)TI(t).get_options.sections & (unsigned)AZ_IOT_MQTTV5_TWIN_SECTIONS_DESIRED)
+  if (!apply_desired_from_get(t, &twin.desired))
   {
-    note_desired_service_version(t, twin.desired.version);
-    /* Twin spec 4.4 rule 4. */
-    if (TI(t).desired_handler && twin.desired.payload
-        && twin.desired.version > TI(t).desired_properties_device_version
-        && !deliver_desired(
-            t,
-            AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT,
-            twin.desired.version,
-            twin.desired.payload,
-            twin.desired.payload_len))
-    {
-      return false;
-    }
-    update_desired_get_needed(t);
+    return false;
   }
 
   /* Waiters a callback adds are not attached: they wait for the next GET. */
@@ -1143,12 +1315,12 @@ static void process(az_iot_mqttv5_twin_client* t)
 }
 
 /* ------------------------------------------------------------------------- */
-/* desired (interim: snapshot on CONNECTED, in-order patches)                */
+/* desired-patch (twin spec 4.3)                                             */
 /* ------------------------------------------------------------------------- */
 
 /**
- * @brief desired-patch: DesiredPatch { 1 version, 2 optional payload }. Delivered when it is the
- *        next version; otherwise the handler catches up from a GET.
+ * @brief desired-patch: DesiredPatch { 1 version, 2 optional payload }. Ignored unless desired
+ *        updates run (twin spec 4.1).
  * @return false when the handler deinitialized the client.
  */
 static bool on_desired_patch(az_iot_mqttv5_twin_client* t, const az_iot_mqtt_message* msg)
@@ -1189,14 +1361,38 @@ static bool on_desired_patch(az_iot_mqttv5_twin_client* t, const az_iot_mqtt_mes
     return true;
   }
 
-  note_desired_service_version(t, version);
-  if (TI(t).desired_handler && has_payload && TI(t).desired_properties_device_version != UINT64_MAX
-      && version == TI(t).desired_properties_device_version + 1u
-      && !deliver_desired(t, AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH, version, patch, patch_len))
+  if (!desired_updates_active(t))
   {
-    return false;
+    return true;
   }
-  update_desired_get_needed(t);
+  uint64_t const applied = TI(t).desired_version;
+  if (TI(t).desired_resyncing)
+  {
+    if (has_payload)
+    {
+      buffer_desired_patch(t, version, patch, patch_len);
+    }
+    else
+    {
+      raise_desired_announced_version(t, version);
+    }
+  }
+  else if (version <= applied)
+  {
+    return true;
+  }
+  else if (has_payload && version == applied + 1u)
+  {
+    return deliver_desired(t, AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH, version, patch, patch_len);
+  }
+  else
+  {
+    if (has_payload)
+    {
+      buffer_desired_patch(t, version, patch, patch_len);
+    }
+    TI(t).desired_resyncing = true;
+  }
   TI(t).work_pending = true;
   return true;
 }
@@ -1235,9 +1431,9 @@ static void on_twin_inbound(void* user_ctx, const az_iot_mqtt_message* msg)
 }
 
 /**
- * @brief The session ended or the hub left CONNECTED: the wire GET is dropped; the patch stays
- *        and is sent again on CONNECTED (twin spec 4.7). Queued entries are withdrawn too, so
- *        the tracker never sends them on the next session.
+ * @brief The session ended or the hub left CONNECTED: the wire GET and the desired resync are
+ *        dropped; the patch stays and is sent again on CONNECTED (twin spec 4.7). Queued
+ *        entries are withdrawn too, so the tracker never sends them on the next session.
  */
 static void on_hub_disconnected(az_iot_mqttv5_twin_client* t)
 {
@@ -1245,12 +1441,13 @@ static void on_hub_disconnected(az_iot_mqttv5_twin_client* t)
   az_iot_deadline__clear(&TI(t).get.resend_deadline);
   cancel_wire_request(t, &TI(t).patch);
   az_iot_deadline__clear(&TI(t).patch.resend_deadline);
+  end_desired_resync(t);
 }
 
-/** @brief Hub CONNECTED: desired catch-up when a handler is set, the patch again, GETs. */
+/** @brief Hub CONNECTED: a desired resync (twin spec 4.2), the patch again, GETs. */
 static void on_hub_connected(az_iot_mqttv5_twin_client* t)
 {
-  TI(t).desired_get_needed = TI(t).desired_handler != NULL;
+  TI(t).desired_resyncing = desired_updates_active(t);
   az_iot_deadline__clear(&TI(t).patch.resend_deadline);
   process(t);
 }
@@ -1263,9 +1460,7 @@ static void reset_for_identity_change(az_iot_mqttv5_twin_client* t)
 {
   TI(t).identity_changes_seen = TI(t).conn->identity_changes;
   set_reported_version(t, 0u);
-  TI(t).desired_properties_device_version = 0;
-  TI(t).desired_properties_service_version = 0;
-  TI(t).desired_get_needed = false;
+  TI(t).desired_version = 0;
   for (size_t i = 0; i < TI(t).max_pending_requests; ++i)
   {
     if (waiter_is_waiting(&TI(t).waiters[i]))
@@ -1445,6 +1640,13 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_twin_client_init(
         AZ_IOT_LOG_COMPONENT_MQTTV5_TWIN, "init: limits.max_pending_requests is above its maximum");
     return AZ_IOT_ERR_INVALID_ARG;
   }
+  if (az_span_size(options->desired_patch_buffer) < 0
+      || (az_span_size(options->desired_patch_buffer) > 0
+          && az_span_ptr(options->desired_patch_buffer) == NULL))
+  {
+    AZ_IOT_LOG_ERROR(AZ_IOT_LOG_COMPONENT_MQTTV5_TWIN, "init: malformed desired_patch_buffer");
+    return AZ_IOT_ERR_INVALID_ARG;
+  }
   const size_t workspace_size = AZ_IOT_MQTTV5_TWIN_CLIENT_WORKSPACE_SIZE(max_pending_requests);
   az_iot_result result
       = az_iot_workspace__check(options->workspace, options->workspace_size, workspace_size);
@@ -1475,6 +1677,8 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_twin_client_init(
   TI(client).workspace = options->workspace;
   TI(client).workspace_size = options->workspace_size;
   TI(client).request_timeout_ms = AZ_IOT_MQTTV5_TWIN_REQUEST_TIMEOUT_MS_DEFAULT;
+  TI(client).desired_updates = options->desired_updates;
+  TI(client).desired_patch_buffer = options->desired_patch_buffer;
 
   result = az_iot_connection_client__register_feature_client_bind(conn, client, bind_topics);
   if (result == AZ_IOT_OK)
@@ -1683,11 +1887,15 @@ az_iot_result az_iot_mqttv5_twin_client_set_desired_handler(
   }
   TI(twin).desired_handler = cb;
   TI(twin).desired_handler_ctx = user_ctx;
-  /* A new or resumed handler holds nothing yet. */
-  TI(twin).desired_properties_device_version = 0;
-  update_desired_get_needed(twin);
+  TI(twin).desired_handler_generation++;
+  /* A new or resumed handler holds nothing yet: it resyncs now if connected, else on connect. */
+  TI(twin).desired_version = 0;
+  end_desired_resync(twin);
+  TI(twin).get_answers_desired_need = false;
   if (TI(twin).conn)
   {
+    TI(twin).desired_resyncing
+        = desired_updates_active(twin) && az_iot_connection_client__is_connected(TI(twin).conn);
     process(twin);
   }
   return AZ_IOT_OK;
