@@ -396,8 +396,10 @@ extern "C"
      * client takes one, hub certificate renewal one when csr_payload_buffer is set. Default 2, at
      * most 254. */
     size_t max_publish_reservations;
-    /** Topic filters re-subscribed on every session. A fully loaded mqttv3 device uses 5; mqttv5
-     * feature clients use none. Default 8, at most 255. */
+    /** Topic filters restored on every session (on mqttv5, skipped when the broker kept a session
+     * that already holds them). A fully loaded mqttv3 device uses 5; mqttv5 feature clients use
+     * none, since the client's own ih/{deviceId}/dev/# subscription carries all their traffic.
+     * Default 8, at most 255. */
     size_t max_persistent_subscriptions;
     /** Feature-client observers of connection state, session end, publish completion and the
      * do_work() tick. Default 10. */
@@ -461,11 +463,11 @@ extern "C"
 
     /* How long CONNECTED may be withheld waiting for the SUBACKs of the
      * persistent filters issued on connect, in seconds. Also bounds the SUBACK
-     * of the mqttv5 presence (dev/#) SUBSCRIBE. 0 selects
+     * of the mqttv5 ih/{deviceId}/dev/# SUBSCRIBE. 0 selects
      * AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS.
      *
      * Nothing else bounds that wait: connect_timeout_seconds covers the CONNACK,
-     * the mqttv5 birth-ack has its own timeout, and keep-alive cannot help
+     * and keep-alive cannot help
      * because the link is alive -- a broker that accepts the connection and then
      * never answers the SUBSCRIBE would otherwise hold the client in CONNECTING
      * indefinitely.
@@ -707,38 +709,6 @@ extern "C"
      * here to be explicit and independent of the environment. */
     az_iot_mqtt_proxy_options proxy;
 
-    /* MQTTv5 hub twin push advertisement. These two bits ride the birth
-     * message on every connection and tell the service which twin traffic this
-     * device wants dispatched to it. They reflect the application's
-     * configuration at init and MUST stay constant for the lifetime of the
-     * client: changing push mode at runtime would desynchronize the device's
-     * expectation from the service's most recently recorded decision.
-     *
-     * Both default to false. With push_desired, the service pushes the desired
-     * snapshot on connect and each desired patch while connected. Without it
-     * (pull mode) the service sends no desired patches: the mqttv5 twin client
-     * fetches the snapshot on connect when behind, and later changes are seen
-     * only on reconnect or after az_iot_mqttv5_twin_client_get(). With
-     * push_reported, a pushed reported section reaches
-     * az_iot_mqttv5_twin_client_set_reported_handler(); without a handler it is
-     * dropped. Ignored for MQTTv3 hubs and for DPS sessions.
-     *
-     * A device that does not use twin initializes no twin client and leaves
-     * both false: the birth then requests no twin session and the service sends
-     * no twin traffic. A bit set without a twin client makes the service push
-     * sections that the device drops.
-     *
-     * Appended, like the options above it and for the same reason: this struct
-     * is filled by callers, so a member inserted anywhere else would shift
-     * every one after it for positional aggregate initializers. */
-    struct
-    {
-      bool push_desired; /* request push of the desired payload on connect,
-                          * plus incremental desired patches while connected */
-      bool push_reported; /* request one-shot rehydration of the reported
-                           * payload on connect (for volatile devices) */
-    } twin_push;
-
     /* Last Will and Testament for the HUB session, announced in CONNECT and
      * published by the broker if the device disappears without an orderly
      * close. Leave zeroed (topic NULL) for no Will, which is the default.
@@ -813,7 +783,9 @@ extern "C"
      * must outlive the client.
      *
      * Required by software updates, which also need verify_rs256. NULL is
-     * fine for a client without software updates. init() rejects a backend
+     * fine for a client without software updates, but on mqttv5 its
+     * random_bytes is what keeps the connection nonce and request ids
+     * unpredictable (see az_iot_crypto::random_bytes). init() rejects a backend
      * without SHA-256 or of another version with AZ_IOT_ERR_INVALID_ARG.
      */
     const az_iot_crypto* crypto;
@@ -1003,7 +975,7 @@ extern "C"
     AZ_IOT_CONN_STATE_IDLE = 0,
     /** @brief The network connect is starting: announced just before the
      * adapter's connect(), then held while the handshake is in flight (on the
-     * hub, until subscriptions or the birth-ack complete). To cancel the
+     * hub, until the session's subscriptions are acknowledged). To cancel the
      * attempt, call close() after the do_work() or open() that announced it
      * returns. */
     AZ_IOT_CONN_STATE_CONNECTING,
@@ -1472,9 +1444,8 @@ extern "C"
 #ifndef AZ_IOT_MAX_CERTS_PER_ROLE
 #define AZ_IOT_MAX_CERTS_PER_ROLE 4
 #endif
-/* Default SUBACK wait: the subscription gate and the mqttv5 presence (dev/#)
- * SUBSCRIBE. The broker answers a SUBSCRIBE itself, so this is far shorter than
- * the mqttv5 birth-ack timeout (5 to 15 min), which waits on the service. */
+/* Default SUBACK wait for the subscriptions issued on connect, the mqttv5
+ * ih/{deviceId}/dev/# one included. The broker answers a SUBSCRIBE itself. */
 #ifndef AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS
 #define AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS 60
 #endif
@@ -1521,11 +1492,6 @@ extern "C"
 #endif
 /* MQTT user name, terminator included. */
 #define AZ_IOT_MQTT_USERNAME_BUF 256
-/* Buffer sizing the ih/{deviceId}/srv|dev/presence topics built for the
- * MQTTv5 birth handshake. */
-#ifndef AZ_IOT_PRESENCE_TOPIC_BUF
-#define AZ_IOT_PRESENCE_TOPIC_BUF 256
-#endif
 
 /* How long registration may be held for a pre-registration exchange on the
  * provisioning session before it proceeds anyway. The hold is advisory: a
@@ -1563,14 +1529,16 @@ extern "C"
      * order so the existing phase values do not shift. */
     AZ_IOT_DPS_PHASE_HOLD
   };
-  /* MQTTv5 presence (birth) handshake phases. MQTTv3/DPS sessions never
-   * leave AZ_IOT_PRESENCE_PHASE_NONE. */
+  /* Whether the mqttv5 re-SUBSCRIBE of ih/{deviceId}/dev/# after a request timeout (connection
+   * spec section 2, rule 3) may still be used on this connection. */
   enum
   {
-    AZ_IOT_PRESENCE_PHASE_NONE = 0,
-    AZ_IOT_PRESENCE_PHASE_SUBSCRIBING,
-    AZ_IOT_PRESENCE_PHASE_BIRTH,
-    AZ_IOT_PRESENCE_PHASE_DONE
+    /* Not applicable: this connection issued its own SUBSCRIBE. */
+    AZ_IOT_DEVICE_BOUND_RECHECK_NONE = 0,
+    /* The SUBSCRIBE was skipped because the broker kept the session; one recheck is left. */
+    AZ_IOT_DEVICE_BOUND_RECHECK_AVAILABLE,
+    /* Used on this connection. */
+    AZ_IOT_DEVICE_BOUND_RECHECK_USED
   };
 
   /* Session role: determines which Azure service the connection targets and
@@ -1677,12 +1645,15 @@ extern "C"
      * which reports through the connection state instead. */
     az_iot_subscription_failed_callback on_failed;
     bool in_use;
+    /* The broker granted this filter in the current MQTT session (mqttv5 only), so a
+     * reconnect that resumes that session skips its SUBSCRIBE. */
+    bool granted;
   } az_iot_connection_persistent_subscription;
   /* A SUBACK still outstanding for a persistent filter issued on this session. */
   typedef struct az_iot_connection_subscription_ack
   {
     uint16_t packet_id;
-    uint8_t sub_index; /* into persistent_subs[] */
+    uint8_t sub_index; /* into persistent_subs[]; UINT8_MAX for mqttv5 ih/{deviceId}/dev/# */
     bool gated;
   } az_iot_connection_subscription_ack;
   typedef struct az_iot_connection_feature_client_bind
@@ -1720,7 +1691,7 @@ extern "C"
    + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                                         \
        (persistent_subscriptions) * sizeof(az_iot_connection_persistent_subscription)) \
    + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                                         \
-       (persistent_subscriptions) * sizeof(az_iot_connection_subscription_ack))        \
+       ((persistent_subscriptions) + 1u) * sizeof(az_iot_connection_subscription_ack)) \
    + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                                         \
        (feature_observers) * sizeof(az_iot_connection_feature_observer))               \
    + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                                         \
@@ -2075,26 +2046,21 @@ extern "C"
       bool active;
     } subscription_gate;
 
-    /* MQTTv5 presence (birth) handshake. After CONNACK on a HUB_MQTT_V5 (v5)
-     * session the client SUBSCRIBEs to ih/{deviceId}/dev/#, PUBLISHes a birth
-     * message to ih/{deviceId}/srv/presence, and only announces CONNECTED once
-     * it receives a birth-ack -- matched by the exact ih/{deviceId}/dev/presence
-     * topic -- whose correlation data matches `nonce`.
-     * MQTTv3/DPS sessions leave phase == AZ_IOT_PRESENCE_PHASE_NONE. */
+    /* The mqttv5 ih/{deviceId}/dev/# subscription that carries every device-bound feature
+     * message (connection spec section 2). The broker keeps it with the MQTT session, so a
+     * reconnect that resumes the session skips the SUBSCRIBE. */
     struct
     {
-      int phase;
-      bool session_present; /* observed in CONNACK; reported in birth */
-      uint16_t sub_packet_id; /* SUBACK correlation for the dev/# sub */
-      uint8_t nonce[16]; /* connection nonce echoed by birth-ack */
-      az_iot_deadline deadline; /* handshake timeout */
-      /* Birth-acks missed in a row since open() or the last birth-ack in time;
-       * selects the escalating timeout of the next birth. */
-      uint32_t consecutive_birth_ack_timeouts;
-      uint32_t birth_ack_timeout_ms; /* timeout armed for the last birth */
-      uint64_t desired_version; /* authoritative twin versions carried by the */
-      uint64_t reported_version; /* last birth-ack (0 when the service omits them) */
-    } presence;
+      /* The broker granted it in the current MQTT session. Cleared whenever that session may
+       * be gone: a refused or missing CONNACK, a CONNACK without Session Present, or an
+       * identity, hostname or device-id change. */
+      bool granted;
+      /* A CONNECT is in flight with no CONNACK yet; if another attempt starts, the session
+       * state is unknown. */
+      bool connack_awaited;
+      /* AZ_IOT_DEVICE_BOUND_RECHECK_*: the one re-SUBSCRIBE allowed per connection. */
+      uint8_t recheck;
+    } device_bound_subscription;
     /* Start of the current do_work() pass. Its waits end by the connection's and feature
      * clients' deadlines, so input it dispatches is late only if a deadline had passed by then. */
     uint64_t do_work_pass_started_ms;

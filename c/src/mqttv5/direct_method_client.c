@@ -9,10 +9,10 @@
  * design and common/Protos/directmethods.proto:
  *
  *   probe:1      service -> device   ih/{device_id}/dev/methods
- *   probe-ack:1  device -> service   ih/{device_id}/srv/methods
+ *   probe-ack:1  device -> service   ih/{device_id}/srv
  *   exec:1       service -> device   ih/{device_id}/dev/methods
- *   abandon:1    device -> service   ih/{device_id}/srv/methods
- *   result:1     device -> service   ih/{device_id}/srv/methods
+ *   abandon:1    device -> service   ih/{device_id}/srv
+ *   result:1     device -> service   ih/{device_id}/srv
  *
  * The service asks first and sends the arguments only to a device that said
  * yes. The acceptance carries a ready id and the service quotes it back on the
@@ -43,15 +43,6 @@
 
 #define DI(d) ((d)->_internal)
 #define RI(r) ((r)->_internal)
-
-/* Multiplier and increment of the 64-bit linear congruential generator that
- * advances the ready-id state. */
-#define DM_READY_ID_LCG_MULTIPLIER 6364136223846793005ull
-#define DM_READY_ID_LCG_INCREMENT 1442695040888963407ull
-/* One draw from that generator supplies this many bytes of the ready id. */
-#define DM_READY_ID_BYTES_PER_DRAW 8u
-/* Bits to shift a draw by to reach its Nth byte. */
-#define DM_BITS_PER_BYTE 8u
 
 /* Both method topics are built from three parts: the "ih/" root, the device id
  * and the direction-specific tail. */
@@ -87,23 +78,15 @@ static az_iot_mqttv5_direct_method_registration* method_find(
 /* ready slots                                                               */
 /* ------------------------------------------------------------------------- */
 
-/* Fill `out` with a ready id. Uniqueness is the whole requirement: the token is
- * single-use, good for one exec, and the service only knows it because this
- * device just published it. Same generator the presence nonce uses. */
+/* Fill `out` with a ready id from the connection's random source (the crypto
+ * backend's CSPRNG when it has one). The token is single-use, good for one exec,
+ * and must not repeat across restarts: the service only knows it because this
+ * device just published it. */
 static void generate_ready_id(
     az_iot_mqttv5_direct_method_client* dm,
     uint8_t out[AZ_IOT_MQTTV5_DM_READY_ID_LEN])
 {
-  for (size_t i = 0; i < AZ_IOT_MQTTV5_DM_READY_ID_LEN; i += DM_READY_ID_BYTES_PER_DRAW)
-  {
-    uint64_t x = az_iot_time_mono_ms()
-        ^ (DI(dm).rng_state * DM_READY_ID_LCG_MULTIPLIER + DM_READY_ID_LCG_INCREMENT);
-    DI(dm).rng_state = x;
-    for (size_t b = 0; b < DM_READY_ID_BYTES_PER_DRAW; ++b)
-    {
-      out[i + b] = (uint8_t)(x >> (b * DM_BITS_PER_BYTE));
-    }
-  }
+  az_iot_connection_client__random_bytes(DI(dm).conn, out, AZ_IOT_MQTTV5_DM_READY_ID_LEN);
 }
 
 static az_iot_mqttv5_direct_method_ready_slot* ready_find(
@@ -557,7 +540,7 @@ static void handle_probe(
     }
     else if (RI(slot).in_use && !RI(slot).probe_ack_published)
     {
-      /* Typically between CONNACK and the birth-ack, or every PUBACK slot is in
+      /* Typically between CONNACK and its SUBACK, or every PUBACK slot is in
        * use. The probe was already acknowledged to the broker, so dropping the
        * answer would lose the invocation; it goes out on a later CONNECTED,
        * PUBACK or do_work() instead. */
@@ -874,7 +857,7 @@ static az_iot_result bind_topics(void* owner, az_iot_connection_client* conn)
   }
 
   const char* inbound_parts[] = { "ih/", device_id, "/dev/methods" };
-  const char* outbound_parts[] = { "ih/", device_id, "/srv/methods" };
+  const char* outbound_parts[] = { "ih/", device_id, AZ_IOT_SERVICE_BOUND_TOPIC_SUFFIX };
   if (az_iot_span_writer_build_str(
           AZ_SPAN_FROM_BUFFER(DI(client).inbound_topic), NULL, inbound_parts, DM_TOPIC_PART_COUNT)
           != AZ_IOT_OK
@@ -897,8 +880,8 @@ static az_iot_result bind_topics(void* owner, az_iot_connection_client* conn)
     return AZ_IOT_ERR_INTERNAL;
   }
 
-  /* No SUBSCRIBE: ih/{device_id}/dev/# from the presence handshake already
-   * covers this. */
+  /* No SUBSCRIBE: the connection's ih/{device_id}/dev/# subscription covers
+   * this. */
   return az_iot_connection_client__register_inbound_handler(
       conn, DI(client).inbound_topic, on_method_message, client);
 }
@@ -1038,7 +1021,6 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_direct_method_client_init(
   DI(client).workspace_size = options->workspace_size;
   memset(options->workspace, 0, workspace_size);
   az_iot_delivery_tracker_entry* tracker_entries = workspace_assign(client, options->workspace);
-  DI(client).rng_state = az_iot_time_mono_ms();
   /* Seeded rather than started from zero: deinit() zeroes the client, so a
    * fresh init would otherwise reissue the same {slot, seq} a request from the
    * previous lifetime still names. */
@@ -1293,7 +1275,7 @@ az_iot_result az_iot_mqttv5_direct_method_respond(
   }
   if (!az_iot_connection_client__is_connected(DI(dm).conn))
   {
-    /* The handler may have run between CONNACK and the birth-ack: the slot is
+    /* The handler may have run between CONNACK and its SUBACK: the slot is
      * kept and the result sent on the next CONNECTED. */
     AZ_IOT_LOG_INFOF(
         AZ_IOT_LOG_COMPONENT_MQTTV5_DIRECT_METHOD,

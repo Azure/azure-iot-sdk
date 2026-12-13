@@ -13,6 +13,11 @@
 
 #include "internal/dispatch.h"
 
+/* Service-bound MQTTv5 traffic other than telemetry (direct method results, twin
+ * requests) is published on "ih/" + device id + this suffix; the `type` user
+ * property identifies the operation. */
+#define AZ_IOT_SERVICE_BOUND_TOPIC_SUFFIX "/srv"
+
 #ifdef __cplusplus
 extern "C"
 {
@@ -57,11 +62,6 @@ extern "C"
    */
   size_t az_iot_connection_client__sas_token_area(size_t buffer_size, size_t key_count);
 
-  /* Test seam: force any in-flight MQTTv5 presence (birth) handshake to time
-   * out on the next do_work(). No-op when no handshake is active. Lets unit tests
-   * exercise the SUBACK and birth-ack timeout paths without waiting them out. */
-  void az_iot_connection_client__presence_force_timeout(az_iot_connection_client* client);
-
   /**
    * @brief Replace the random source of defensive-timeout jitter.
    *
@@ -81,8 +81,8 @@ extern "C"
   /**
    * @brief Replace the defensive-timeout schedule.
    *
-   * Test seam: e2e tests use a seconds-scale schedule so a missed birth-ack
-   * recovers within their connect windows.
+   * Test seam: e2e tests use a seconds-scale schedule so a twin request
+   * timeout recovers within their windows.
    *
    * @param[in,out] client The client.
    * @param[in] base_ms_by_attempt Base of attempts 1..@p attempt_count; the last
@@ -104,8 +104,8 @@ extern "C"
    * @brief mqttv5 defensive timeout of 1-based @p attempt, with jitter drawn
    * from the client's random source.
    *
-   * Arms the presence birth-ack timeout; for any wait on a service message
-   * that must follow the same schedule (see internal/defensive_timeout.h).
+   * For any wait on a service message that follows the spec's schedule (twin
+   * request timeouts; see internal/defensive_timeout.h).
    *
    * @param[in,out] client The client; its PRNG advances unless a source is set.
    * @param[in] attempt Attempt number (0 is treated as 1).
@@ -117,52 +117,47 @@ extern "C"
       az_iot_connection_client* client,
       uint32_t attempt);
 
-  /* Authoritative twin versions the service reported on the most recent MQTTv5
-   * birth-ack, as of birth admission on the current connection. The twin client
-   * uses `reported_version` as the if_match anchor for its next reported patch
-   * and `desired_version` as its view of the current desired version. Both are 0
-   * before the first birth-ack, on MQTTv3/DPS sessions, and when the service
-   * omits the fields. Returns AZ_IOT_ERR_INVALID_ARG on NULL arguments. */
-  az_iot_result az_iot_connection_client__presence_twin_versions(
-      const az_iot_connection_client* client,
-      uint64_t* out_desired_version,
-      uint64_t* out_reported_version);
-
-/* Width of the MQTT v5 Correlation Data every MQTTv5 flow uses: a 16-byte UUID,
- * for the connection's birth nonce and for per-request correlation ids alike. */
+/* Width of the MQTT v5 Correlation Data every MQTTv5 request/response flow uses:
+ * a 16-byte UUID. */
 #define AZ_IOT_CORRELATION_UUID_LEN 16u
 
-  /* Fill `out` with a fresh RFC 4122 version 4 UUID from the client's PRNG.
-   * Feature clients use this for the per-attempt Correlation Data that the MQTTv5
-   * request/response flows (twin GET, reported patch, ...) require. */
+  /* Fill `out` with a fresh RFC 4122 version 4 UUID from
+   * az_iot_connection_client__random_bytes(). Feature clients use this for the
+   * per-attempt Correlation Data that the MQTTv5 request/response flows (twin
+   * GET, reported patch, ...) require. */
   void az_iot_connection_client__gen_uuid(
       az_iot_connection_client* client,
       uint8_t out[AZ_IOT_CORRELATION_UUID_LEN]);
 
-  /* Copy the current connection's birth nonce into `out`. Backend-initiated
-   * dev-bound messages (twin-push, desired-patch) carry it as Correlation Data
-   * so the device can tell traffic for this connection from traffic left over
-   * from a defunct one. Returns AZ_IOT_ERR_NOT_CONNECTED when no presence
-   * handshake has completed on this connection (MQTTv3/DPS sessions included). */
-  az_iot_result az_iot_connection_client__presence_nonce(
-      const az_iot_connection_client* client,
-      uint8_t out[AZ_IOT_CORRELATION_UUID_LEN]);
+  /**
+   * @brief Fills @p out with @p len bytes from the client's crypto backend
+   * (az_iot_crypto::random_bytes), falling back to a non-cryptographic
+   * generator seeded by the monotonic clock when it has none or it fails.
+   *
+   * @param[in,out] client Client whose backend and fallback state to use.
+   * @param[out]    out    Destination; nothing is written when NULL.
+   * @param[in]     len    Bytes to write.
+   */
+  void az_iot_connection_client__random_bytes(
+      az_iot_connection_client* client,
+      uint8_t* out,
+      size_t len);
 
-  /* As az_iot_connection_client__presence_nonce(), but available once the birth is
-   * sent: the service may send dev-bound messages before the birth-ack. Not available
-   * once close() is requested. */
-  az_iot_result az_iot_connection_client__birth_nonce(
-      const az_iot_connection_client* client,
-      uint8_t out[AZ_IOT_CORRELATION_UUID_LEN]);
-
-  /** @brief Whether options.twin_push.push_desired asks the service to push desired state. */
-  bool az_iot_connection_client__twin_push_desired(const az_iot_connection_client* client);
-
-  /** @brief Whether options.twin_push.push_reported asks the service to push reported state. */
-  bool az_iot_connection_client__twin_push_reported(const az_iot_connection_client* client);
-
-  /** @brief Whether options.twin_push asks the service for a twin-push on each connect. */
-  bool az_iot_connection_client__twin_push_expected(const az_iot_connection_client* client);
+  /**
+   * @brief Re-subscribe `ih/{device_id}/dev/#` once on this connection, after a twin
+   * request timed out (connection spec section 2 rule 3).
+   *
+   * Only when this connection skipped that SUBSCRIBE (Session Present with the
+   * subscription already granted) and has not rechecked it yet. The SUBSCRIBE is
+   * gated like the one after CONNACK: a refusal or a missing SUBACK ends the session.
+   *
+   * @param[in,out] client The client.
+   * @return true when the SUBSCRIBE was written: the caller sends its request again
+   *         now. false when no recheck applies, or the SUBSCRIBE could not be written
+   *         (the session then ends).
+   */
+  bool az_iot_connection_client__recheck_device_bound_subscription(
+      az_iot_connection_client* client);
 
   /**
    * @brief Whether @p deadline had passed when the current do_work() pass began. Input that pass
@@ -548,10 +543,9 @@ extern "C"
    *
    * Each removed entry is also UNSUBSCRIBEd when connected, on both
    * generations. MQTTv5's device-wide `ih/{device_id}/dev/#` subscription is not
-   * at risk from this: the presence handshake takes it out directly rather than
-   * through the persistent-subscription registry, so it has no owner and this
-   * function can never select it. Withdrawing an entry underneath it does not
-   * disturb it either -- the wildcard keeps matching.
+   * at risk from this: the connection owns it outside the registry's slots, so it
+   * has no owner and this function can never select it. Withdrawing an entry
+   * underneath it does not disturb it either -- the wildcard keeps matching.
    *
    * On MQTTv5 this is now a registry removal in practice, because no feature
    * client registers a filter there any more: the wildcard covers them all. It

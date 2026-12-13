@@ -128,55 +128,11 @@ static void open_mqtt_v3(fixture* test)
   assert_int_equal(az_iot_connection_client_do_work(&test->connection, 0), AZ_IOT_OK);
 }
 
-/* Drives an mqttv5 session through CONNACK, SUBACKs and the birth handshake to CONNECTED. */
+/* Drives an mqttv5 session through CONNACK and its SUBACKs to CONNECTED. */
 static void open_v5(fixture* test)
 {
   start_open(test);
-
-  az_iot_mqtt_event connected = { 0 };
-  connected.kind = AZ_IOT_MQTT_EVT_CONNECTED;
-  connected.status = AZ_IOT_OK;
-  assert_true(az_iot_mock_mqtt_client_inject_event(test->mock, &connected));
-  assert_int_equal(az_iot_connection_client_do_work(&test->connection, 0), AZ_IOT_OK);
-
-  uint16_t packet_ids[16];
-  size_t packet_id_count = 0;
-  size_t call_count = az_iot_mock_mqtt_client_call_count(test->mock);
-  for (size_t i = 0; i < call_count && packet_id_count < ARRAY_SIZE(packet_ids); ++i)
-  {
-    const az_iot_mock_call* call = az_iot_mock_mqtt_client_call_at(test->mock, i);
-    if (call->kind == AZ_IOT_MOCK_CALL_SUBSCRIBE)
-    {
-      packet_ids[packet_id_count++] = call->packet_id;
-    }
-  }
-  for (size_t i = 0; i < packet_id_count; ++i)
-  {
-    az_iot_mqtt_event suback = { 0 };
-    suback.kind = AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK;
-    suback.status = AZ_IOT_OK;
-    suback.packet_id = packet_ids[i];
-    assert_true(az_iot_mock_mqtt_client_inject_event(test->mock, &suback));
-    assert_int_equal(az_iot_connection_client_do_work(&test->connection, 0), AZ_IOT_OK);
-  }
-
-  const az_iot_mock_call* birth = find_publish(test, "ih/" DEVICE_ID "/srv/presence");
-  assert_non_null(birth);
-  assert_int_equal(birth->correlation_data_len, 16);
-
-  uint8_t nonce[16];
-  memcpy(nonce, birth->correlation_data, sizeof(nonce));
-  az_iot_mqtt_user_property type = { "type", "birth-ack:1" };
-  az_iot_mqtt_message message = { 0 };
-  message.topic = "ih/" DEVICE_ID "/dev/presence";
-  message.correlation_data = nonce;
-  message.correlation_data_len = sizeof(nonce);
-  message.user_properties = az_iot_mqtt_user_properties_from_array(&type, 1);
-  az_iot_mqtt_event ack = { 0 };
-  ack.kind = AZ_IOT_MQTT_EVT_MESSAGE;
-  ack.message = &message;
-  assert_true(az_iot_mock_mqtt_client_inject_event(test->mock, &ack));
-  assert_int_equal(az_iot_connection_client_do_work(&test->connection, 0), AZ_IOT_OK);
+  assert_true(az_iot_test_complete_mqttv5_connect(&test->connection, test->mock));
   assert_int_equal(
       az_iot_connection_client_get_state(&test->connection, AZ_IOT_CONN_SCOPE_HUB),
       AZ_IOT_CONN_STATE_CONNECTED);
@@ -778,39 +734,18 @@ static void dps_assign(dps_fixture* fx, const char* device_id)
   }
 }
 
-/** @brief Drives the newest hub session for @p device_id through the birth handshake. */
+/** @brief Connects the newest hub session, whose dev/# SUBSCRIBE must name @p device_id. */
 static void dps_hub_connect(dps_fixture* fx, const char* device_id)
 {
   az_iot_mock_mqtt_client* hub = az_iot_mock_mqtt_adapter_last_client();
   assert_non_null(hub);
-  assert_true(az_iot_mock_mqtt_client_inject_connected(hub, AZ_IOT_OK));
-  (void)az_iot_connection_client_do_work(&fx->connection, 0);
-  const az_iot_mock_call* sub = az_iot_mock_mqtt_client_last_of(hub, AZ_IOT_MOCK_CALL_SUBSCRIBE);
-  assert_non_null(sub);
-  assert_true(az_iot_mock_mqtt_client_inject_suback(hub, sub->packet_id, AZ_IOT_OK));
-  (void)az_iot_connection_client_do_work(&fx->connection, 0);
+  assert_true(az_iot_test_complete_mqttv5_connect(&fx->connection, hub));
 
   char topic[64];
-  (void)snprintf(topic, sizeof(topic), "ih/%s/srv/presence", device_id);
-  const az_iot_mock_call* birth = az_iot_mock_mqtt_client_last_of(hub, AZ_IOT_MOCK_CALL_PUBLISH);
-  assert_non_null(birth);
-  assert_string_equal(birth->topic, topic);
-  assert_int_equal(birth->correlation_data_len, 16);
-
-  uint8_t nonce[16];
-  memcpy(nonce, birth->correlation_data, sizeof(nonce));
-  (void)snprintf(topic, sizeof(topic), "ih/%s/dev/presence", device_id);
-  az_iot_mqtt_user_property type = { "type", "birth-ack:1" };
-  az_iot_mqtt_message message = { 0 };
-  message.topic = topic;
-  message.correlation_data = nonce;
-  message.correlation_data_len = sizeof(nonce);
-  message.user_properties = az_iot_mqtt_user_properties_from_array(&type, 1);
-  az_iot_mqtt_event ack = { 0 };
-  ack.kind = AZ_IOT_MQTT_EVT_MESSAGE;
-  ack.message = &message;
-  assert_true(az_iot_mock_mqtt_client_inject_event(hub, &ack));
-  (void)az_iot_connection_client_do_work(&fx->connection, 0);
+  (void)snprintf(topic, sizeof(topic), "ih/%s/dev/#", device_id);
+  const az_iot_mock_call* sub = az_iot_mock_mqtt_client_last_of(hub, AZ_IOT_MOCK_CALL_SUBSCRIBE);
+  assert_non_null(sub);
+  assert_string_equal(sub->topic, topic);
   assert_int_equal(
       az_iot_connection_client_get_state(&fx->connection, AZ_IOT_CONN_SCOPE_HUB),
       AZ_IOT_CONN_STATE_CONNECTED);

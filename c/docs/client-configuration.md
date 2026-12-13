@@ -103,7 +103,7 @@ stack or heap), with no allocation by the adapter, sized by `az_iot_mqtt_limits`
 | Field | Meaning |
 | --- | --- |
 | `send_buffer_size` | Largest outgoing packet. A larger connect or publish fails. |
-| `receive_buffer_size` | Largest incoming packet; MQTT 5: the Maximum Packet Size advertised, and the server drops larger messages. MQTT 3.1.1: a larger packet ends the session. |
+| `receive_buffer_size` | Largest incoming packet; MQTT 5: the Maximum Packet Size advertised (az_mqtt; Paho advertises none), and the server drops larger messages. The mqttv5 hub requires 160 KiB or more, which holds a full direct method request and a twin GET response with both sections; with less, larger ones never arrive and time out. MQTT 3.1.1: a larger packet ends the session. |
 | `max_in_flight_messages` | QoS 1 exchanges at once (the SDK uses no QoS 2), 1-32767; MQTT 5: the Receive Maximum advertised. |
 | `message_store_size` | Copies of unacknowledged QoS 1 PUBLISH the adapter keeps while a session outlives the connection (at least one packet of `send_buffer_size` plus 18 bytes); never resent (see [Message store](#message-store)). 0: clean sessions only. The connection client's `init()` returns `AZ_IOT_ERR_INVALID_ARG` unless `session_continuity` is `AZ_IOT_SESSION_CONTINUITY_CLEAN` or `dps.provision_only` is set; used without the connection client, a connect with `clean_start` false (MQTT 5: and `session_expiry_seconds` > 0) returns `AZ_IOT_ERR_NOT_SUPPORTED`. |
 | `connect_strings_size` | Copies a connect makes of its strings (host, credentials, TLS paths or PEM, proxy, will, user properties), one NUL each. |
@@ -319,7 +319,7 @@ Compile-time macros, only read by SDK source files:
 | --- | --- | --- |
 | `AZ_IOT_DPS_TOPIC_BUF` | 256 | DPS publish topic. |
 | `AZ_IOT_DPS_REGISTRATION_PAYLOAD_MAX` | 512 | Custom registration payload that `AZ_IOT_DPS_REGISTRATION_BODY_STORAGE()` leaves room for. Application-side only; you can also size the buffer yourself. |
-| `AZ_IOT_PRESENCE_TOPIC_BUF` | 256 | mqttv5 presence topics. |
+| `AZ_IOT_HUB_MQTT_V5_API_VERSION` | `"2026-12-10"` | `api-version` the mqttv5 CONNECT `userName` sends: the hub protocol version. Override only to test against a hub that expects another version. |
 
 Defaults used when the matching option is left at 0:
 
@@ -327,7 +327,7 @@ Defaults used when the matching option is left at 0:
 | --- | --- | --- |
 | `AZ_IOT_DEFAULT_KEEP_ALIVE_SECONDS` | 30 | `keep_alive_seconds` |
 | `AZ_IOT_DEFAULT_CONNECT_TIMEOUT_SECONDS` | 30 | `connect_timeout_seconds` |
-| `AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS` | 60 | `subscription_ack_timeout_seconds` (also the mqttv5 presence SUBACK) |
+| `AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS` | 60 | `subscription_ack_timeout_seconds` (also the mqttv5 `ih/{device_id}/dev/#` SUBACK) |
 | `AZ_IOT_DEFAULT_SESSION_EXPIRY_SECONDS` | 3600 | `session_expiry_seconds` (mqttv5) |
 | `AZ_IOT_DEFAULT_MAX_UNCONFIRMED_DELIVERY_TIMEOUT_MS` | 300000 | `max_unconfirmed_delivery_timeout_ms`: how long an SDK message with no Message Expiry is kept for confirmation or resend (mqttv5 direct method results and notices); cannot be disabled |
 | `AZ_IOT_DEFAULT_CSR_RESPONSE_TIMEOUT_MS` | 120000 | `csr_response_timeout_ms`: how long a certificate renewal waits for a terminal response, restarted by a `202` |
@@ -367,7 +367,7 @@ entries live in the options' `workspace` (static, stack or heap), owned by the c
 | | `max_methods` | 8 | Method names one client can declare, at most 1024. |
 | | `max_queued_notices` | `max_concurrent_invocations` | Probe rejections and abandons kept until their PUBACK, to be published again after a reconnect, at most 1024. Past it, one is sent untracked while `CONNECTED` and dropped otherwise. |
 | | `max_result_body_size` | 512 | Result body bytes, at most 131072 (the IoT Hub direct method payload limit). The client holds one result buffer per concurrent invocation, so a result can wait for `CONNECTED` and be published again if its PUBACK is lost with the connection. A larger body is refused with `AZ_IOT_ERR_NOT_ENOUGH_SPACE`. |
-| mqttv3 and mqttv5 twin (`az_iot_twin_client_limits`) | `max_pending_requests` | 8 | Twin requests (GET, reported patch) awaiting their answer, at most 1024. A request past it is refused with `AZ_IOT_ERR_NOT_SUPPORTED`. The mqttv5 workspace holds one more, for the client's own desired-snapshot GET. |
+| mqttv3 and mqttv5 twin (`az_iot_twin_client_limits`) | `max_pending_requests` | 8 | Twin requests awaiting their answer, at most 1024: mqttv3 GETs and reported patches; mqttv5 application GETs only (one reported patch is held besides, and another returns `AZ_IOT_ERR_BUSY` until it is acknowledged). A request past it is refused with `AZ_IOT_ERR_NOT_SUPPORTED`. |
 
 ```c
 /* mqttv3 direct methods, one invocation at a time. */
@@ -555,7 +555,7 @@ always the same thing.
 | `az_iot_certificate_provider_managed_options` | Bootstrap and operational certificate and key files, key type (EC P-256, EC P-384 or RSA 2048) | [az_iot_certificate_provider_managed.h](../adapters/cert_openssl/az_iot_certificate_provider_managed.h), [sample](../samples/authentication/dps_csr_managed/README.md) |
 | `az_iot_mqttv3_direct_method_client_options` (`az_iot_mqttv3_direct_method_client_options_default()`) | Invocations held, and the workspace that holds them | [Feature clients](#feature-clients-az_iot_messageh-and-the-client-headers), [az_iot_direct_method_client.h](../inc/azure/iot/mqttv3/az_iot_direct_method_client.h) |
 | `az_iot_mqttv5_direct_method_client_options` (`az_iot_mqttv5_direct_method_client_options_default()`) | Invocations, declared methods, queued notices and result size, and the workspace that holds them | [Feature clients](#feature-clients-az_iot_messageh-and-the-client-headers), [az_iot_direct_method_client.h](../inc/azure/iot/mqttv5/az_iot_direct_method_client.h) |
-| `az_iot_mqttv3_twin_client_options`, `az_iot_mqttv5_twin_client_options` (`az_iot_mqttv3_twin_client_options_default()`, `az_iot_mqttv5_twin_client_options_default()`) | Twin requests held, and the workspace that holds them | [Feature clients](#feature-clients-az_iot_messageh-and-the-client-headers), [mqttv3](../inc/azure/iot/mqttv3/az_iot_twin_client.h), [mqttv5](../inc/azure/iot/mqttv5/az_iot_twin_client.h) |
+| `az_iot_mqttv3_twin_client_options`, `az_iot_mqttv5_twin_client_options` (`az_iot_mqttv3_twin_client_options_default()`, `az_iot_mqttv5_twin_client_options_default()`) | Twin requests held, and the workspace that holds them; mqttv5: desired updates (`desired_updates`, off by default) and the buffer for desired patches that arrive while the desired state is fetched (`desired_patch_buffer`, sized with `AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH_BUFFER_SIZE()`) | [Feature clients](#feature-clients-az_iot_messageh-and-the-client-headers), [mqttv3](../inc/azure/iot/mqttv3/az_iot_twin_client.h), [mqttv5](../inc/azure/iot/mqttv5/az_iot_twin_client.h) |
 | `az_iot_su_client_config_options` (`az_iot_su_client_config_options_default()`) | Platform hooks, root keys, device properties, replacement policy. Crypto comes from the connection client. | [az_iot_su.h](../inc/azure/iot/az_iot_su.h), [samples](../samples/software_update/pc/simulated_onboarding/README.md) |
 | `az_iot_mqttv5_twin_get_options` (`az_iot_mqttv5_twin_get_options_default()`) | Per request to `az_iot_mqttv5_twin_client_get_with_options()`: sections to fetch, and versions to skip if unchanged | [az_iot_twin_client.h](../inc/azure/iot/mqttv5/az_iot_twin_client.h) |
 

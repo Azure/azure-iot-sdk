@@ -1,5 +1,30 @@
 # Release History
 
+## 2.0.0-preview.3 (Unreleased)
+
+### Breaking Changes
+
+- mqttv5 hubs: the client speaks hub protocol 2.0. The CONNECT `userName` carries `correlationId`,
+  `api-version` and `clientVersion`; the birth message, the presence topic and the birth-ack
+  timeout are gone. After each CONNACK the client subscribes to `ih/{device_id}/dev/#` and reports
+  CONNECTED after the SUBACK, or right after the CONNACK when the broker kept the session and the
+  subscription. A twin request that times out on such a session re-subscribes once.
+- mqttv5: all device-to-service messages except telemetry are published on `ih/{device_id}/srv`.
+- mqttv5 twin: `az_iot_connection_client_options.twin_push`,
+  `az_iot_mqttv5_twin_client_set_reported_handler()` and `az_iot_mqttv5_twin_reported_callback`
+  are removed. Message types are `twin-get:1` and `twin-reported-patch:1`. Desired updates are
+  opt-in: `az_iot_mqttv5_twin_client_options.desired_updates` (default false) enables the desired
+  handler, which then gets a snapshot after each connect and patches in version order;
+  `desired_patch_buffer` holds patches that arrive while the client fetches the desired state.
+  `az_iot_mqttv5_twin_client_patch_reported_if_match()` is removed: the client sets `if_match`
+  itself (reading the reported version first when it has none) and holds one reported patch, which
+  it sends again, unchanged, after a timeout or a reconnect until the service answers; another
+  patch returns `AZ_IOT_ERR_BUSY` meanwhile, and one over 32 KiB `AZ_IOT_ERR_INVALID_ARG`.
+  Concurrent GETs share one GET on the wire. Unanswered requests are sent again after 5 to 15
+  minutes. `limits.max_pending_requests` counts GETs only.
+- The samples' MQTT receive buffer is 160 KiB, the smallest Maximum Packet Size an mqttv5 hub
+  allows.
+
 ## 2.0.0-preview.2 (2026-11-07)
 
 Public preview of the C SDK for Azure IoT Hub (mqttv3 and mqttv5), the Azure IoT Hub Device

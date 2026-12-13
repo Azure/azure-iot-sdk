@@ -25,6 +25,9 @@ menu "Azure IoT SDK az_mqtt adapter"
             twice (packet and inbound strings). Must hold the largest
             update the software updates client accepts (limits.max_update_size) plus its
             topic, properties and envelope. MQTT 5: also the Maximum Packet Size advertised.
+            The mqttv5 hub requires 160 KiB (163840) or more; it silently drops larger
+            packets, so with the default a direct method request or twin GET response
+            above about 11 KiB (payload plus topic and properties) never arrives.
 
     config AZ_IOT_AZ_MQTT_INFLIGHT_MAX
         int "Requests in flight at once"

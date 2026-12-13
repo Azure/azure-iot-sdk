@@ -14,7 +14,7 @@ a property (PATCH), and closes. For a device that must serve either generation, 
 - Builds its client before `open()`: an mqttv5 client records the generation it needs instead of reading it from a live connection.
 - GET returns the desired and reported sections separately, each with its own version.
 - PATCH reports the service's verdict as well as a transport status. A patch can complete and still be refused (another writer moved the version first), so the run succeeds only when the verdict is OK.
-- The client encodes patches into an application-supplied buffer. `az_iot_connection_client_do_work()` times its requests out.
+- The client encodes patches into an application-supplied buffer and sets their `if_match` itself. `az_iot_connection_client_do_work()` times GETs out; an unanswered patch is sent again, unchanged, until the service answers.
 - Platforms: Linux and Windows.
 
 ## Service requirements
@@ -108,6 +108,6 @@ patch_reported: done=1 status=AZ_IOT_OK verdict=1 version=2
 | What | Code |
 | --- | --- |
 | MQTT adapter and the workspace it builds each MQTT client in | `mqtt_adapter` (`az_iot_paho_get_adapter()`; az_mqtt: `az_iot_az_mqtt_get_adapter()`), `mqtt_limits`, `mqtt_workspace`; sizes in [`sample_utils.h`](../../common/sample_utils.h) |
-| Create the client, its workspace (two requests), encode buffer, desired handler | `az_iot_mqttv5_twin_client_init()` with `az_iot_mqttv5_twin_client_options`, `az_iot_mqttv5_twin_client_set_encode_buffer()`, `az_iot_mqttv5_twin_client_set_desired_handler()` |
+| Create the client, its workspace (two requests), encode buffer, desired updates (`desired_updates`, `desired_patch_buffer`) and handler | `az_iot_mqttv5_twin_client_init()` with `az_iot_mqttv5_twin_client_options`, `az_iot_mqttv5_twin_client_set_encode_buffer()`, `az_iot_mqttv5_twin_client_set_desired_handler()` |
 | GET | `az_iot_mqttv5_twin_client_get()`, `on_get()` |
 | PATCH and its verdict | `az_iot_mqttv5_twin_client_patch_reported()`, `on_patch()` |

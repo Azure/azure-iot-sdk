@@ -7,7 +7,7 @@
  * through the public API and the in-memory mock_mqtt_iface.
  *
  * The MQTTv5 protocol is a probe / probe-ack / exec / result handshake over two
- * flat topics -- ih/{device}/dev/methods inbound and ih/{device}/srv/methods
+ * flat topics -- ih/{device}/dev/methods inbound and ih/{device}/srv
  * outbound -- discriminated by a `type` user property, with the request id in
  * MQTT v5 Correlation Data and protobuf payloads. Neither topic names the
  * method: the name arrives in the probe and has to survive until the exec.
@@ -74,7 +74,7 @@
 #define DM_TEST_HOLDS_TWO_AT_ONCE (CONCURRENT_CAPACITY >= 2 && NOTICE_CAPACITY >= 2)
 
 #define DEV_TOPIC "ih/ut-device/dev/methods"
-#define SRV_TOPIC "ih/ut-device/srv/methods"
+#define SRV_TOPIC "ih/ut-device/srv"
 
 /* Some tests turn on a budget actually elapsing, and the budgets are whole
  * seconds off a monotonic clock with no test seam behind it. Anything under a
@@ -367,7 +367,7 @@ static int probe_ack_rejected_reason(const az_iot_mock_call* c)
 }
 
 /* Open and deliver CONNACK. On MQTTv5 this leaves the
- * session CONNECTING with only the presence filter subscribed. */
+ * session CONNECTING until the ih/{id}/dev/# SUBACK. */
 static void open_conn(fixture* fx)
 {
   assert_int_equal(az_iot_connection_client_open(&fx->conn), AZ_IOT_OK);
@@ -382,67 +382,10 @@ static void open_conn(fixture* fx)
   assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
 }
 
-/* Ack every filter the session issued; on MQTTv5 the presence SUBACK publishes
- * the birth, leaving the session CONNECTING until the birth-ack. */
-static void ack_presence_subscription(fixture* fx)
+/* SUBACK the session's outstanding filters: the hub reaches CONNECTED. */
+static void finish_connect(fixture* fx)
 {
-  /* Collect the packet ids first: injecting appends to the same history the
-   * iteration walks, so acking in-place would read a moving array. */
-  uint16_t ids[16];
-  size_t id_count = 0;
-  size_t n = az_iot_mock_mqtt_client_call_count(fx->mock);
-  for (size_t i = 0; i < n && id_count < (sizeof(ids) / sizeof(ids[0])); ++i)
-  {
-    const az_iot_mock_call* c = az_iot_mock_mqtt_client_call_at(fx->mock, i);
-    if (c->kind == AZ_IOT_MOCK_CALL_SUBSCRIBE)
-    {
-      ids[id_count++] = c->packet_id;
-    }
-  }
-  assert_true(id_count > 0);
-
-  for (size_t i = 0; i < id_count; ++i)
-  {
-    az_iot_mqtt_event suback;
-    memset(&suback, 0, sizeof(suback));
-    suback.kind = AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK;
-    suback.status = AZ_IOT_OK;
-    suback.packet_id = ids[i];
-    assert_true(az_iot_mock_mqtt_client_inject_event(fx->mock, &suback));
-    assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
-  }
-}
-
-/* Echo the birth nonce back as a birth-ack so the session reaches CONNECTED. */
-static void send_birth_ack(fixture* fx)
-{
-  const az_iot_mock_call* birth
-      = find_call(fx->mock, AZ_IOT_MOCK_CALL_PUBLISH, "ih/ut-device/srv/presence");
-  assert_non_null(birth);
-  assert_int_equal(birth->correlation_data_len, 16);
-
-  uint8_t nonce[16];
-  memcpy(nonce, birth->correlation_data, sizeof(nonce));
-  az_iot_mqtt_user_property ack_type = { "type", "birth-ack:1" };
-  az_iot_mqtt_message ack_msg;
-  memset(&ack_msg, 0, sizeof(ack_msg));
-  ack_msg.topic = "ih/ut-device/dev/presence";
-  ack_msg.correlation_data = nonce;
-  ack_msg.correlation_data_len = sizeof(nonce);
-  ack_msg.user_properties = az_iot_mqtt_user_properties_from_array(&ack_type, 1);
-  az_iot_mqtt_event ack;
-  memset(&ack, 0, sizeof(ack));
-  ack.kind = AZ_IOT_MQTT_EVT_MESSAGE;
-  ack.message = &ack_msg;
-  assert_true(az_iot_mock_mqtt_client_inject_event(fx->mock, &ack));
-  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
-}
-
-/* Ack the presence filter, then the birth: the session reaches CONNECTED. */
-static void finish_birth(fixture* fx)
-{
-  ack_presence_subscription(fx);
-  send_birth_ack(fx);
+  assert_true(az_iot_test_grant_pending_subscriptions(&fx->conn, fx->mock));
 }
 
 /* Drive an MQTTv5 session all the way to CONNECTED. Unlike the MQTTv3 path,
@@ -450,10 +393,7 @@ static void finish_birth(fixture* fx)
 static void open_to_connected(fixture* fx)
 {
   open_conn(fx);
-  finish_birth(fx);
-  /* mqttv5 feature delivery uses the presence wildcard; there are no later
-   * per-feature SUBACKs to wait for. */
-  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+  finish_connect(fx);
 }
 
 /* Deliver one service-to-device method message. */
@@ -704,11 +644,11 @@ static void init_does_not_subscribe_a_redundant_methods_filter(void** state)
   fixture* fx = (fixture*)*state;
   open_conn(fx);
 
-  /* CONNACK alone buys only the presence filter. */
+  /* CONNACK alone buys only the device-bound filter. */
   assert_non_null(find_call(fx->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE, "ih/ut-device/dev/#"));
   assert_null(find_call(fx->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE, DEV_TOPIC));
 
-  finish_birth(fx);
+  finish_connect(fx);
 
   /* And still nothing afterwards: ih/ut-device/dev/# already covers
    * ih/ut-device/dev/methods, so a second filter would be redundant.
@@ -753,6 +693,38 @@ static void a_probe_is_accepted_and_answered_with_a_ready_id(void** state)
   assert_non_null(ack);
   uint8_t ready_id[16];
   probe_ack_ready_id(ack, ready_id);
+}
+
+/** @brief az_iot_crypto::random_bytes that writes 0xC5 to every byte. */
+static az_iot_result fill_c5_random_bytes(const az_iot_crypto* self, uint8_t* out, size_t len)
+{
+  (void)self;
+  memset(out, 0xC5, len);
+  return AZ_IOT_OK;
+}
+
+/* Ready ids come from the connection's crypto backend, so a device whose boot
+ * timing is deterministic does not reissue the ids of its previous run. */
+static void the_ready_id_comes_from_crypto_random_bytes(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  static const az_iot_crypto crypto = { .random_bytes = fill_c5_random_bytes };
+  fx->conn.opts.crypto = &crypto;
+  open_to_connected(fx);
+
+  probe_record probe = { 0 };
+  probe.answer = AZ_IOT_MQTTV5_DM_PROBE_ACCEPT;
+  assert_int_equal(
+      az_iot_mqttv5_direct_method_client_set_probe_handler(&fx->dm, on_probe, &probe), AZ_IOT_OK);
+
+  uint8_t request_id[16];
+  make_request_id(request_id, 0x11);
+  uint8_t ready_id[16];
+  probe_and_accept(fx, request_id, "reboot", 300, ready_id);
+
+  uint8_t expected[16];
+  memset(expected, 0xC5, sizeof(expected));
+  assert_memory_equal(ready_id, expected, sizeof(expected));
 }
 
 static void the_probe_ack_carries_the_protocol_envelope(void** state)
@@ -1856,7 +1828,7 @@ static void refused_probes_past_the_notice_queue_leave_results_tracked(void** st
     tracked_notices = NOTICE_CAPACITY;
   }
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "result:1"), 1);
   assert_int_equal(count_phase(fx->mock, "probe-ack:1"), tracked_notices);
 }
@@ -1907,7 +1879,7 @@ static void an_ended_tokens_probe_ack_does_not_hold_a_puback_slot(void** state)
 
   /* Tracked: a reconnect before its PUBACK publishes it again. */
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "result:1"), 1);
 }
 
@@ -2041,7 +2013,7 @@ static void a_result_whose_send_fails_is_sent_again(void** state)
 }
 
 /* ------------------------------------------------------------------------- */
-/* between CONNACK and the birth-ack                                         */
+/* between CONNACK and the dev/# SUBACK                                      */
 /* ------------------------------------------------------------------------- */
 
 /* PUBLISHes on the service topic carrying the given `type`. */
@@ -2061,8 +2033,8 @@ static size_t count_phase(az_iot_mock_mqtt_client* m, const char* type_value)
   return count;
 }
 
-/* Close the session and open a new one up to CONNACK: CONNECTING, birth-ack
- * still to come. */
+/* Close the session and open a new one up to CONNACK: CONNECTING, dev/#
+ * SUBACK still to come. */
 static void reconnect_to_connack(fixture* fx)
 {
   (void)az_iot_connection_client_close(&fx->conn);
@@ -2075,7 +2047,7 @@ static void reconnect_to_connack(fixture* fx)
   open_conn(fx);
 }
 
-static void a_probe_before_the_birth_ack_is_answered_once_connected(void** state)
+static void a_probe_before_the_device_bound_suback_is_answered_once_connected(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_conn(fx);
@@ -2088,15 +2060,11 @@ static void a_probe_before_the_birth_ack_is_answered_once_connected(void** state
   uint8_t frame[128];
   size_t frame_len = build_probe(frame, "reboot", 300);
 
-  /* Redelivered right after CONNACK, before the presence SUBACK. */
+  /* Redelivered right after CONNACK, before the dev/# SUBACK. */
   inject_dm(fx, DEV_TOPIC, "probe:1", request_id, 16, frame, frame_len, 30);
   assert_null(find_phase(fx->mock, "probe-ack:1"));
 
-  /* Still held once the birth is out: the hub is not CONNECTED yet. */
-  ack_presence_subscription(fx);
-  assert_null(find_phase(fx->mock, "probe-ack:1"));
-
-  send_birth_ack(fx);
+  finish_connect(fx);
   const az_iot_mock_call* ack = find_phase(fx->mock, "probe-ack:1");
   assert_non_null(ack);
   assert_memory_equal(ack->correlation_data, request_id, 16);
@@ -2112,26 +2080,7 @@ static void a_probe_before_the_birth_ack_is_answered_once_connected(void** state
   assert_string_equal(rec.method_name, "reboot");
 }
 
-static void a_probe_after_the_birth_before_its_ack_is_answered_once_connected(void** state)
-{
-  fixture* fx = (fixture*)*state;
-  open_conn(fx);
-  ack_presence_subscription(fx);
-  assert_non_null(find_call(fx->mock, AZ_IOT_MOCK_CALL_PUBLISH, "ih/ut-device/srv/presence"));
-
-  uint8_t request_id[16];
-  make_request_id(request_id, 0xD2);
-  uint8_t frame[128];
-  size_t frame_len = build_probe(frame, "reboot", 300);
-  inject_dm(fx, DEV_TOPIC, "probe:1", request_id, 16, frame, frame_len, 30);
-  assert_null(find_phase(fx->mock, "probe-ack:1"));
-
-  send_birth_ack(fx);
-  uint8_t ready_id[16];
-  probe_ack_ready_id(find_phase(fx->mock, "probe-ack:1"), ready_id);
-}
-
-static void an_exec_before_the_birth_ack_has_its_result_sent_once_connected(void** state)
+static void an_exec_before_the_device_bound_suback_has_its_result_sent_once_connected(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
@@ -2144,7 +2093,7 @@ static void an_exec_before_the_birth_ack_has_its_result_sent_once_connected(void
   uint8_t ready_id[16];
   probe_and_accept(fx, request_id, "dump", 300, ready_id);
 
-  /* The device reconnects; the exec lands before the new birth-ack. */
+  /* The device reconnects; the exec lands before the new dev/# SUBACK. */
   reconnect_to_connack(fx);
   uint8_t exec[64];
   size_t exec_len = build_exec(exec, ready_id, 16, NULL, 0);
@@ -2162,7 +2111,7 @@ static void an_exec_before_the_birth_ack_has_its_result_sent_once_connected(void
       az_iot_mqttv5_direct_method_respond(&fx->dm, rec.request, 500, NULL, 0),
       AZ_IOT_ERR_INVALID_ARG);
 
-  finish_birth(fx);
+  finish_connect(fx);
   const az_iot_mock_call* result = find_phase(fx->mock, "result:1");
   assert_non_null(result);
   assert_memory_equal(result->correlation_data, request_id, 16);
@@ -2222,7 +2171,7 @@ static void several_held_results_are_each_sent_once_with_their_own_bytes(void** 
   }
   assert_int_equal(count_phase(fx->mock, "result:1"), 0);
 
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "result:1"), HELD);
   size_t matched = 0;
   size_t n = az_iot_mock_mqtt_client_call_count(fx->mock);
@@ -2285,7 +2234,7 @@ static void a_held_result_whose_budget_runs_out_is_dropped_on_connected(void** s
   /* CONNECTED alone, with no further method message, drops it and frees the slot. */
   log_capture cap;
   install_capture(&cap, AZ_IOT_LOG_LEVEL_WARN);
-  finish_birth(fx);
+  finish_connect(fx);
   az_iot_log_set_global_sink(NULL);
   assert_int_equal(count_phase(fx->mock, "result:1"), 0);
   assert_non_null(strstr(cap.all, "passed before its result was sent"));
@@ -2301,7 +2250,7 @@ static void a_held_result_whose_budget_runs_out_is_dropped_on_connected(void** s
   assert_int_equal(count_phase(fx->mock, "result:1"), 0);
 }
 
-static void a_rejected_probe_before_the_birth_ack_is_answered_once_connected(void** state)
+static void a_rejected_probe_before_the_device_bound_suback_is_answered_once_connected(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_conn(fx);
@@ -2313,14 +2262,14 @@ static void a_rejected_probe_before_the_birth_ack_is_answered_once_connected(voi
   inject_dm(fx, DEV_TOPIC, "probe:1", request_id, 16, frame, frame_len, 30);
   assert_null(find_phase(fx->mock, "probe-ack:1"));
 
-  finish_birth(fx);
+  finish_connect(fx);
   const az_iot_mock_call* ack = find_phase(fx->mock, "probe-ack:1");
   assert_non_null(ack);
   assert_memory_equal(ack->correlation_data, request_id, 16);
   assert_int_equal(probe_ack_rejected_reason(ack), 1 /* METHOD_NOT_FOUND */);
 }
 
-static void an_abandon_before_the_birth_ack_is_sent_once_connected(void** state)
+static void an_abandon_before_the_device_bound_suback_is_sent_once_connected(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
@@ -2341,7 +2290,7 @@ static void an_abandon_before_the_birth_ack_is_sent_once_connected(void** state)
   assert_false(rec.fired);
   assert_null(find_phase(fx->mock, "abandon:1"));
 
-  finish_birth(fx);
+  finish_connect(fx);
   const az_iot_mock_call* abandon = find_phase(fx->mock, "abandon:1");
   assert_non_null(abandon);
   assert_memory_equal(abandon->correlation_data, request_id, 16);
@@ -2371,7 +2320,7 @@ static void a_notice_past_the_full_queue_is_dropped_while_not_connected(void** s
   az_iot_log_set_global_sink(NULL);
   assert_non_null(strstr(cap.all, "notice-queue entries are in use"));
 
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "probe-ack:1"), NOTICE_CAPACITY);
   size_t seen[NOTICE_CAPACITY] = { 0 };
   size_t n = az_iot_mock_mqtt_client_call_count(fx->mock);
@@ -2431,7 +2380,7 @@ static void held_abandons_expire_with_their_exec_budget(void** state)
   size_t frame_len = build_probe(frame, "not-declared", 300);
   inject_dm(fx, DEV_TOPIC, "probe:1", request_id, 16, frame, frame_len, 30);
 
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "abandon:1"), 0);
   assert_int_equal(count_phase(fx->mock, "probe-ack:1"), 1);
   const az_iot_mock_call* ack = find_phase(fx->mock, "probe-ack:1");
@@ -2453,7 +2402,7 @@ static void a_held_probe_ack_past_its_connect_budget_is_dropped(void** state)
   /* The service stops waiting for it: sending it late would promise a token
    * the caller can no longer use. */
   sleep_past_one_second();
-  finish_birth(fx);
+  finish_connect(fx);
   assert_null(find_phase(fx->mock, "probe-ack:1"));
 
   /* And the token it would have carried no longer holds capacity. */
@@ -2486,7 +2435,7 @@ static void held_probe_acks_past_their_connect_budget_free_capacity(void** state
   make_request_id(request_id, 0xAF);
   inject_dm(fx, DEV_TOPIC, "probe:1", request_id, 16, frame, frame_len, 30);
 
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "probe-ack:1"), 1);
   const az_iot_mock_call* ack = find_phase(fx->mock, "probe-ack:1");
   assert_memory_equal(ack->correlation_data, request_id, 16);
@@ -2510,7 +2459,7 @@ static void a_held_probe_ack_past_its_ready_wait_is_dropped(void** state)
   (void)az_iot_connection_client_do_work(&fx->conn, 0);
 
   /* A ready id advertised now would name a token the exec could no longer find. */
-  finish_birth(fx);
+  finish_connect(fx);
   assert_null(find_phase(fx->mock, "probe-ack:1"));
   assert_null(find_phase(fx->mock, "abandon:1"));
 }
@@ -2534,7 +2483,7 @@ static void expired_held_notices_do_not_block_new_ones(void** state)
   make_request_id(request_id, 0xCF);
   inject_dm(fx, DEV_TOPIC, "probe:1", request_id, 16, frame, frame_len, 30);
 
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "probe-ack:1"), 1);
   const az_iot_mock_call* ack = find_phase(fx->mock, "probe-ack:1");
   assert_memory_equal(ack->correlation_data, request_id, 16);
@@ -2585,7 +2534,7 @@ static void a_result_whose_puback_is_lost_is_published_again_after_reconnect(voi
   assert_true(first_len <= sizeof(first_payload));
   memcpy(first_payload, first->payload, first_len);
 
-  /* The link drops before the PUBACK. Nothing goes out before the birth-ack. */
+  /* The link drops before the PUBACK. Nothing goes out before CONNECTED. */
   reconnect_to_connack(fx);
   assert_null(find_phase(fx->mock, "result:1"));
   /* Still answered: the application cannot, and need not, answer again. */
@@ -2593,7 +2542,7 @@ static void a_result_whose_puback_is_lost_is_published_again_after_reconnect(voi
       az_iot_mqttv5_direct_method_respond(&fx->dm, rec.request, 500, NULL, 0),
       AZ_IOT_ERR_INVALID_ARG);
 
-  finish_birth(fx);
+  finish_connect(fx);
   const az_iot_mock_call* again[4];
   assert_int_equal(collect_phase(fx->mock, "result:1", again, 4), 1);
   uint8_t request_id[16];
@@ -2638,7 +2587,7 @@ static void an_acknowledged_result_is_not_published_again(void** state)
   ack_last_phase(fx, "result:1");
 
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "result:1"), 0);
 }
 
@@ -2664,7 +2613,7 @@ static void a_result_failed_without_a_puback_is_published_again_after_reconnect(
   assert_null(strstr(cap.all, "rejected"));
 
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  finish_connect(fx);
   const az_iot_mock_call* again = find_phase(fx->mock, "result:1");
   assert_non_null(again);
   uint8_t request_id[16];
@@ -2693,7 +2642,7 @@ static void a_published_probe_ack_keeps_its_token_past_the_connect_budget(void**
   reconnect_to_connack(fx);
   sleep_past_one_second();
   sleep_past_one_second();
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "probe-ack:1"), 0);
 
   uint8_t exec[64];
@@ -2720,7 +2669,7 @@ static void a_refusal_without_a_reason_code_is_not_published_again(void** state)
   inject_puback(fx, sent->packet_id, AZ_IOT_ERR_PUBLISH_REFUSED);
 
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "result:1"), 0);
 
   /* And its slot is free. */
@@ -2733,13 +2682,12 @@ static void a_refusal_without_a_reason_code_is_not_published_again(void** state)
   }
 }
 
-/* Reconnect up to the birth-ack, with the first publish after it failing BUSY. */
+/* Reconnect to CONNECTED, with the first publish after it failing BUSY. */
 static void reconnect_with_a_busy_replay(fixture* fx)
 {
   reconnect_to_connack(fx);
-  ack_presence_subscription(fx);
   az_iot_mock_mqtt_client_set_next_result(fx->mock, AZ_IOT_MOCK_CALL_PUBLISH, AZ_IOT_ERR_BUSY);
-  send_birth_ack(fx);
+  finish_connect(fx);
 }
 
 /* A message that only triggers the client's sweep: an exec nothing matches. */
@@ -2811,7 +2759,7 @@ static void a_notice_with_no_puback_slot_left_goes_out_untracked(void** state)
   assert_int_equal(count_phase(fx->mock, "probe-ack:1"), CONCURRENT_CAPACITY + 1);
 
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "probe-ack:1"), CONCURRENT_CAPACITY);
 }
 static void a_queued_result_whose_replay_fails_is_kept_and_retried(void** state)
@@ -2927,7 +2875,7 @@ static void a_dropped_publish_with_a_diagnostic_code_is_published_again(void** s
   assert_null(strstr(cap.all, "rejected a 'result:1'"));
 
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "result:1"), 1);
 }
 
@@ -3098,7 +3046,7 @@ static void announce_identity_change(az_iot_connection_client* conn)
 }
 
 /* Close, move the connection to another hub (@p new_hub) or device id (@p new_device_id; NULL
- * keeps each), announce the change as DPS does, and reconnect up to the birth-ack. */
+ * keeps each), announce the change as DPS does, and reconnect to CONNECTED. */
 static void reassign_and_reconnect(fixture* fx, const char* new_hub, const char* new_device_id)
 {
   (void)az_iot_connection_client_close(&fx->conn);
@@ -3117,29 +3065,11 @@ static void reassign_and_reconnect(fixture* fx, const char* new_hub, const char*
   }
   announce_identity_change(&fx->conn);
   const char* device_id = new_device_id != NULL ? new_device_id : "ut-device";
-  char presence_out[64];
-  char presence_in[64];
-  snprintf(presence_out, sizeof(presence_out), "ih/%s/srv/presence", device_id);
-  snprintf(presence_in, sizeof(presence_in), "ih/%s/dev/presence", device_id);
+  char device_bound_filter[64];
+  snprintf(device_bound_filter, sizeof(device_bound_filter), "ih/%s/dev/#", device_id);
   open_conn(fx);
-  ack_presence_subscription(fx);
-
-  const az_iot_mock_call* birth = find_call(fx->mock, AZ_IOT_MOCK_CALL_PUBLISH, presence_out);
-  assert_non_null(birth);
-  uint8_t nonce[16];
-  memcpy(nonce, birth->correlation_data, sizeof(nonce));
-  az_iot_mqtt_user_property ack_type = { "type", "birth-ack:1" };
-  az_iot_mqtt_message ack_msg;
-  memset(&ack_msg, 0, sizeof(ack_msg));
-  ack_msg.topic = presence_in;
-  ack_msg.correlation_data = nonce;
-  ack_msg.correlation_data_len = sizeof(nonce);
-  ack_msg.user_properties = az_iot_mqtt_user_properties_from_array(&ack_type, 1);
-  memset(&evt, 0, sizeof(evt));
-  evt.kind = AZ_IOT_MQTT_EVT_MESSAGE;
-  evt.message = &ack_msg;
-  assert_true(az_iot_mock_mqtt_client_inject_event(fx->mock, &evt));
-  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
+  assert_non_null(find_call(fx->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE, device_bound_filter));
+  finish_connect(fx);
   assert_true(az_iot_connection_client__is_connected(&fx->conn));
 }
 
@@ -3176,7 +3106,9 @@ static void assert_replies_are_dropped_on_reassignment(
   for (size_t i = 0; i < n; ++i)
   {
     const az_iot_mock_call* c = az_iot_mock_mqtt_client_call_at(fx->mock, i);
-    if (c->kind == AZ_IOT_MOCK_CALL_PUBLISH && strstr(c->topic, "/srv/methods") != NULL)
+    if (c->kind == AZ_IOT_MOCK_CALL_PUBLISH
+        && (strcmp(c->user_type, "probe-ack:1") == 0 || strcmp(c->user_type, "abandon:1") == 0
+            || strcmp(c->user_type, "result:1") == 0))
     {
       replies++;
     }
@@ -3239,7 +3171,7 @@ static void replies_survive_a_reconnect_to_the_same_identity(void** state)
   assert_int_equal(
       az_iot_mqttv5_direct_method_respond(&fx->dm, rec.request, 200, NULL, 0), AZ_IOT_OK);
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "result:1"), 1);
 }
 
@@ -3258,7 +3190,7 @@ static void a_broker_rejected_result_is_not_published_again(void** state)
   inject_puback_refusal(fx, sent->packet_id);
 
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "result:1"), 0);
 }
 
@@ -3289,7 +3221,7 @@ static void an_unacknowledged_result_past_its_budget_is_dropped_after_reconnect(
 
   log_capture cap;
   install_capture(&cap, AZ_IOT_LOG_LEVEL_WARN);
-  finish_birth(fx);
+  finish_connect(fx);
   az_iot_log_set_global_sink(NULL);
   assert_int_equal(count_phase(fx->mock, "result:1"), 0);
   assert_non_null(strstr(cap.all, "passed before its result was sent"));
@@ -3322,7 +3254,7 @@ static void a_probe_ack_whose_puback_is_lost_is_published_again_after_reconnect(
 
   reconnect_to_connack(fx);
   assert_null(find_phase(fx->mock, "probe-ack:1"));
-  finish_birth(fx);
+  finish_connect(fx);
 
   const az_iot_mock_call* again[4];
   assert_int_equal(collect_phase(fx->mock, "probe-ack:1", again, 4), 1);
@@ -3353,7 +3285,7 @@ static void an_exec_ends_the_probe_ack_retransmission(void** state)
   ack_last_phase(fx, "result:1");
 
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "probe-ack:1"), 0);
 }
 
@@ -3385,7 +3317,7 @@ static void notices_whose_puback_is_lost_are_published_again_after_reconnect(voi
   assert_non_null(find_phase(fx->mock, "abandon:1"));
 
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  finish_connect(fx);
 
   const az_iot_mock_call* abandons[4];
   assert_int_equal(collect_phase(fx->mock, "abandon:1", abandons, 4), 1);
@@ -3404,7 +3336,7 @@ static void notices_whose_puback_is_lost_are_published_again_after_reconnect(voi
   inject_puback(fx, abandon_packet_id, AZ_IOT_OK);
   inject_puback(fx, ack_packet_id, AZ_IOT_OK);
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "abandon:1"), 0);
   assert_int_equal(count_phase(fx->mock, "probe-ack:1"), 0);
 }
@@ -3425,7 +3357,7 @@ static void an_unacknowledged_notice_past_its_budget_is_dropped_after_reconnect(
   reconnect_to_connack(fx);
   sleep_past_one_second();
   sleep_past_one_second();
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "probe-ack:1"), 0);
 }
 
@@ -3446,7 +3378,7 @@ static void deinit_forgets_pending_pubacks(void** state)
   /* What the application's memory may hold once it reuses it. */
   memset(&fx->dm, 0xA5, sizeof(fx->dm));
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "result:1"), 0);
   const uint8_t* bytes = (const uint8_t*)&fx->dm;
   for (size_t i = 0; i < sizeof(fx->dm); ++i)
@@ -3521,7 +3453,7 @@ static void assert_a_late_completion_leaves_the_replacement_alone(
   assert_int_equal(count_phase_for(fx->mock, type_value, replacement_seed), 1);
 
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase_for(fx->mock, type_value, replacement_seed), 1);
 }
 
@@ -3693,7 +3625,7 @@ static void assert_a_new_init_serves_invocations(fixture* fx, bool already_open)
   if (already_open)
   {
     reconnect_to_connack(fx);
-    finish_birth(fx);
+    finish_connect(fx);
   }
   else
   {
@@ -3969,7 +3901,7 @@ static void a_held_result_without_expiry_is_sent_with_none(void** state)
   assert_int_equal(
       az_iot_mqttv5_direct_method_respond(&fx->dm, rec.request, 200, NULL, 0), AZ_IOT_OK);
 
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "result:1"), 1);
   assert_int_equal(find_phase(fx->mock, "result:1")->message_expiry_seconds, 0);
 }
@@ -3997,7 +3929,7 @@ static void a_held_result_without_expiry_is_dropped_past_the_option(void** state
   sleep_past_one_second();
   log_capture cap;
   install_capture(&cap, AZ_IOT_LOG_LEVEL_WARN);
-  finish_birth(fx);
+  finish_connect(fx);
   az_iot_log_set_global_sink(NULL);
   assert_int_equal(count_phase(fx->mock, "result:1"), 0);
   assert_non_null(strstr(cap.all, "passed before its result was sent"));
@@ -4016,7 +3948,7 @@ static void a_held_notice_without_budget_is_dropped_past_the_option(void** state
   inject_dm(fx, DEV_TOPIC, "probe:1", request_id, 16, frame, frame_len, 0);
 
   sleep_past_one_second();
-  finish_birth(fx);
+  finish_connect(fx);
   assert_null(find_phase(fx->mock, "probe-ack:1"));
 }
 
@@ -4044,7 +3976,7 @@ static void notices_without_budget_past_the_option_free_their_entries(void** sta
   az_iot_log_set_global_sink(NULL);
   assert_null(strstr(cap.all, "notice-queue entries are in use"));
 
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "probe-ack:1"), 1);
   assert_memory_equal(find_phase(fx->mock, "probe-ack:1")->correlation_data, request_id, 16);
 }
@@ -4189,7 +4121,6 @@ static void a_held_probe_ack_is_not_sent_past_its_ready_wait_on_connected(void**
   uint8_t frame[128];
   size_t frame_len = build_probe(frame, "reboot", 300);
   inject_dm(fx, DEV_TOPIC, "probe:1", request_id, 16, frame, frame_len, 0);
-  ack_presence_subscription(fx);
   for (size_t i = 0; i < CONCURRENT_CAPACITY; ++i)
   {
     if (fx->dm._internal.ready_pool[i]._internal.in_use)
@@ -4197,7 +4128,7 @@ static void a_held_probe_ack_is_not_sent_past_its_ready_wait_on_connected(void**
       fx->dm._internal.ready_pool[i]._internal.expires_at_ms = az_iot_time_mono_ms();
     }
   }
-  send_birth_ack(fx);
+  finish_connect(fx);
   assert_null(find_phase(fx->mock, "probe-ack:1"));
 }
 
@@ -4213,12 +4144,11 @@ static void a_held_notice_past_its_budget_is_not_sent_on_connected(void** state)
   uint8_t frame[128];
   size_t frame_len = build_probe(frame, "not-declared", 300);
   inject_dm(fx, DEV_TOPIC, "probe:1", request_id, 16, frame, frame_len, 30);
-  ack_presence_subscription(fx);
   for (size_t i = 0; i < NOTICE_CAPACITY; ++i)
   {
     fx->dm._internal.notices[i]._internal.budget_start_ms -= 31000u;
   }
-  send_birth_ack(fx);
+  finish_connect(fx);
   assert_null(find_phase(fx->mock, "probe-ack:1"));
 }
 
@@ -4285,7 +4215,7 @@ static void a_result_past_its_deadline_is_not_sent_by_a_replay(void** state)
   assert_int_equal(
       az_iot_mqttv5_direct_method_respond(&fx->dm, rec.request, 200, NULL, 0), AZ_IOT_OK);
   *result_deadline_of(fx, rec.request) = az_iot_time_mono_ms();
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "result:1"), 0);
   assert_false(fx->dm._internal.invocations[rec.request._internal.slot].slot._internal.in_use);
 }
@@ -4322,7 +4252,7 @@ static void an_abandon_is_held_when_spent_notices_fill_the_queue(void** state)
   }
   (void)az_iot_connection_client_do_work(&fx->conn, 0);
 
-  finish_birth(fx);
+  finish_connect(fx);
   const az_iot_mock_call* abandon = find_phase(fx->mock, "abandon:1");
   assert_non_null(abandon);
   assert_memory_equal(abandon->correlation_data, token_id, 16);
@@ -4416,7 +4346,7 @@ static void a_held_result_is_dropped_once_its_deadline_passes(void** state)
 
   /* Most of the 300 s budget is left; only the deadline has passed. */
   expire_held_result(fx, rec.request);
-  finish_birth(fx);
+  finish_connect(fx);
   assert_int_equal(count_phase(fx->mock, "result:1"), 0);
   assert_false(fx->dm._internal.invocations[rec.request._internal.slot].slot._internal.in_use);
 }
@@ -4641,7 +4571,7 @@ static void a_probe_redelivered_after_its_unsent_probe_ack_expired_is_not_answer
   size_t frame_len = build_probe(frame, "reboot", 300);
   inject_dm(fx, DEV_TOPIC, "probe:1", request_id, 16, frame, frame_len, 1);
   sleep_past_one_second();
-  finish_birth(fx);
+  finish_connect(fx);
   assert_null(find_phase(fx->mock, "probe-ack:1"));
 
   az_iot_mock_mqtt_client_clear_calls(fx->mock);
@@ -5376,6 +5306,7 @@ int main(void)
         init_does_not_subscribe_a_redundant_methods_filter, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_probe_is_accepted_and_answered_with_a_ready_id, setup, teardown),
+    cmocka_unit_test_setup_teardown(the_ready_id_comes_from_crypto_random_bytes, setup, teardown),
     cmocka_unit_test_setup_teardown(the_probe_ack_carries_the_protocol_envelope, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_declared_method_is_accepted_without_a_probe_handler, setup, teardown),
@@ -5446,11 +5377,9 @@ int main(void)
         an_adapter_busy_is_not_mistaken_for_a_full_ack_table, setup, teardown),
     cmocka_unit_test_setup_teardown(a_result_whose_send_fails_is_sent_again, setup, teardown),
     cmocka_unit_test_setup_teardown(
-        a_probe_before_the_birth_ack_is_answered_once_connected, setup, teardown),
+        a_probe_before_the_device_bound_suback_is_answered_once_connected, setup, teardown),
     cmocka_unit_test_setup_teardown(
-        a_probe_after_the_birth_before_its_ack_is_answered_once_connected, setup, teardown),
-    cmocka_unit_test_setup_teardown(
-        an_exec_before_the_birth_ack_has_its_result_sent_once_connected, setup, teardown),
+        an_exec_before_the_device_bound_suback_has_its_result_sent_once_connected, setup, teardown),
 #if DM_TEST_HOLDS_TWO_AT_ONCE
     cmocka_unit_test_setup_teardown(
         several_held_results_are_each_sent_once_with_their_own_bytes, setup, teardown),
@@ -5458,9 +5387,11 @@ int main(void)
     cmocka_unit_test_setup_teardown(
         a_held_result_whose_budget_runs_out_is_dropped_on_connected, setup, teardown),
     cmocka_unit_test_setup_teardown(
-        a_rejected_probe_before_the_birth_ack_is_answered_once_connected, setup, teardown),
+        a_rejected_probe_before_the_device_bound_suback_is_answered_once_connected,
+        setup,
+        teardown),
     cmocka_unit_test_setup_teardown(
-        an_abandon_before_the_birth_ack_is_sent_once_connected, setup, teardown),
+        an_abandon_before_the_device_bound_suback_is_sent_once_connected, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_notice_past_the_full_queue_is_dropped_while_not_connected, setup, teardown),
     cmocka_unit_test_setup_teardown(held_abandons_expire_with_their_exec_budget, setup, teardown),

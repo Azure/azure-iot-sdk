@@ -347,7 +347,7 @@ extern "C"
    * Two flat topics, neither carrying a method name:
    *
    *   Inbound   "ih/{device_id}/dev/methods"   probe:1, exec:1
-   *   Outbound  "ih/{device_id}/srv/methods"   probe-ack:1, abandon:1, result:1
+   *   Outbound  "ih/{device_id}/srv"           probe-ack:1, abandon:1, result:1
    *
    * The phase is a `type` user property, the request id is 16 bytes of MQTT v5
    * correlation data, and every payload is protobuf
@@ -355,8 +355,8 @@ extern "C"
    * payload, so this client holds it until the matching exec authorizes the
    * call.
    *
-   * No subscription of its own: delivery is covered by the presence
-   * handshake's "ih/{device_id}/dev/#".
+   * No subscription of its own: delivery is covered by the connection's
+   * "ih/{device_id}/dev/#" subscription.
    */
   typedef struct az_iot_mqttv5_direct_method_client
   {
@@ -390,9 +390,6 @@ extern "C"
        * authoritative. Empty before the first connect. */
       char inbound_topic[AZ_IOT_MQTTV5_DM_TOPIC_MAX];
       char outbound_topic[AZ_IOT_MQTTV5_DM_TOPIC_MAX];
-      /* Ready-id generator state. Uniqueness, not unpredictability: the token
-       * is single-use and the service only knows it because we sent it. */
-      uint64_t rng_state;
       /* Probe rejections and abandons kept until their PUBACK: limits.max_queued_notices
        * entries, in the workspace. */
       az_iot_mqttv5_direct_method_notice* notices;
@@ -568,8 +565,8 @@ extern "C"
    * it is abandoned (insufficient time) unless that timeout exceeds the
    * method's declared minimum.
    *
-   * Before the connection is CONNECTED (for example between CONNACK and the
-   * birth-ack, or while reconnecting) the result is held, with its slot, and
+   * Before the connection is CONNECTED (for example between CONNACK and its
+   * SUBACK, or while reconnecting) the result is held, with its slot, and
    * published on the next CONNECTED; it is dropped if the deadline passes
    * first. A send the adapter refuses (BUSY, a transport error) is retried the
    * same way. AZ_IOT_OK covers all these cases.

@@ -34,8 +34,9 @@ typedef struct sample_config
  *
  * - Send 8 KiB: CONNECT with a SAS token, a DPS request with a CSR, telemetry, twin patches and
  *   method responses of the samples.
- * - Receive 132 KiB: a 128 KB direct method payload with its topic and properties. Also holds a
- *   full twin, a 64 KB cloud-to-device message and a DPS response with an issued chain.
+ * - Receive 160 KiB: the smallest Maximum Packet Size the mqttv5 hub allows; holds a full direct
+ *   method request and a twin GET response with both sections. Also holds a 64 KB cloud-to-device
+ *   message and a DPS response with an issued chain.
  * - 8 QoS 1 exchanges in flight.
  * - Message store 16 KiB: unacknowledged messages kept for the resumed hub session, one of full
  *   size or many of the samples' size.
@@ -44,7 +45,7 @@ typedef struct sample_config
  * @{
  */
 #define SAMPLE_MQTT_SEND_BUFFER_SIZE ((size_t)8u * 1024u)
-#define SAMPLE_MQTT_RECEIVE_BUFFER_SIZE ((size_t)132u * 1024u)
+#define SAMPLE_MQTT_RECEIVE_BUFFER_SIZE ((size_t)160u * 1024u)
 #define SAMPLE_MQTT_MAX_IN_FLIGHT_MESSAGES 8u
 #define SAMPLE_MQTT_MESSAGE_STORE_SIZE ((size_t)16u * 1024u)
 #define SAMPLE_MQTT_CONNECT_STRINGS_SIZE ((size_t)4u * 1024u)
@@ -348,14 +349,18 @@ void sample_sleep_until_tick_end(uint64_t tick_start_ms, uint32_t tick_ms);
 
 /**
  * @brief Longest wait for a connection client to reach CONNECTED after open(), DPS registration
- * included. One DPS registration can take over 60 s when the service retries a request, so this
- * allows for two such retries.
+ * included. DPS assignment can remain pending beyond 180 s, so allow the e2e suites' 300 s DPS
+ * budget plus 60 s for the hub connection.
  */
-#define SAMPLE_CONNECT_TIMEOUT_MS 180000u
+#define SAMPLE_CONNECT_TIMEOUT_MS 360000u
+
+/** @brief Longest wait, once a sample's loop ended, for its send in flight to complete. */
+#define SAMPLE_SEND_COMPLETION_TIMEOUT_MS 5000u
 
 /**
  * @brief How long a sample runs: up to SAMPLE_CONNECT_TIMEOUT_MS to connect, then a fixed time
- * from the first connect, so a slow DPS registration does not shorten the run.
+ * from the first connect, so a slow DPS registration does not shorten the run. A stop request ends
+ * it early.
  */
 typedef struct
 {
@@ -377,7 +382,8 @@ void sample_run_deadline_start(sample_run_deadline* deadline, uint32_t run_ms);
  *
  * @param[in,out] deadline     From sample_run_deadline_start().
  * @param[in]     is_connected Whether the client is CONNECTED now.
- * @return false once the run is over, or when the client did not connect in time (printed).
+ * @return false once the run is over, when the client did not connect in time, or once a stop was
+ * requested (sample_is_stop_requested(); printed).
  */
 bool sample_run_deadline_has_time_left(sample_run_deadline* deadline, bool is_connected);
 

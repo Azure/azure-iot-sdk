@@ -108,6 +108,8 @@ static void sample_state_destroy(sample_state* s)
 /* MQTTv5 frames a reported patch into protobuf before it goes out, and the SDK does
  * not allocate, so the application supplies the scratch for it. */
 static uint8_t s_twin_encode_buffer[256];
+/* Desired patches that arrive while the mqttv5 twin client fetches the desired state. */
+static uint8_t s_twin_desired_patch_buffer[AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH_BUFFER_SIZE(128)];
 
 static void on_conn_state(const az_iot_connection_state_event* event, void* user_ctx)
 {
@@ -262,8 +264,11 @@ static az_iot_result clients_build(
       result = az_iot_mqttv5_twin_client_init(
           &s->mqttv5,
           &s->connection_client,
-          &(az_iot_mqttv5_twin_client_options){ .workspace = s->twin_workspace,
-                                                .workspace_size = sizeof(s->twin_workspace) });
+          &(az_iot_mqttv5_twin_client_options){
+              .workspace = s->twin_workspace,
+              .workspace_size = sizeof(s->twin_workspace),
+              .desired_updates = true,
+              .desired_patch_buffer = AZ_SPAN_FROM_BUFFER(s_twin_desired_patch_buffer) });
       if (result != AZ_IOT_OK)
       {
         return result;

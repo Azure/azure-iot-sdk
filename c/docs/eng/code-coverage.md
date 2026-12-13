@@ -81,8 +81,8 @@ software updates e2e tracefile (`coverage-trace-e2e-adu`, from the separate Azur
   pull requests, and is not part of the gate.
 - Every tracefile comes from the run's commit: tracefiles from different revisions would give a
   plausible but wrong percentage, and `combine-coverage.sh` does not detect that itself.
-- It runs only when the merged e2e coverage exists (every `test` job passed), so it never produces
-  a unit-only report. A failed `test_csr` leaves the CSR tracefile out, with a warning.
+- It runs only when every `test` job passed, so the e2e coverage exists and it never produces a
+  unit-only report. A failed `test_csr` leaves the CSR tracefile out, with a warning.
 - It writes per-suite and combined reports (summary, Markdown, Cobertura, lcov) to artifact
   `coverage-combined`, and the Markdown ones to the run's Extensions tab.
 - `collect-coverage.sh` is the only place the gcovr filters are defined. Tracefiles collected with

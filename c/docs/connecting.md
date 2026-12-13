@@ -337,12 +337,12 @@ What survives a reconnect:
 | Kept | Lost |
 | --- | --- |
 | The hub assignment and connection profile | In-flight QoS 1 publishes that were not yet acknowledged |
-| Subscriptions registered by feature clients | Pending twin reported-property patches, and mqttv3 direct-method invocations not yet answered |
+| Subscriptions registered by feature clients | mqttv3 pending twin reported-property patches, and mqttv3 direct-method invocations not yet answered |
 | The operational certificate | Desired-property updates sent while disconnected (mqttv3). Call the twin client's `get()` to resynchronize. |
 | Software update progress and unsent reports | |
 
-Re-send the publishes and patches once the connection is back. The SDK resends pending twin get
-requests and mqttv5 direct-method responses itself: see
+Re-send the publishes and mqttv3 patches once the connection is back. The SDK resends pending
+twin get requests, the mqttv5 reported patch and mqttv5 direct-method responses itself: see
 [Resumed sessions and retries](#resumed-sessions-and-retries).
 
 ## Network: WebSockets and proxies
@@ -373,13 +373,15 @@ Examples: [`samples/unified/websockets`](../samples/unified/websockets/main.c),
 | `session_expiry_seconds` | mqttv5 only. How long the broker keeps the session after a disconnect. Default 1 hour. |
 | `lwt` | Optional Last Will. The SDK sets none of its own. |
 | `keep_alive_seconds`, `connect_timeout_seconds` | Default 30 s each. |
-| `twin_push` | mqttv5 only. Fixed for the client's lifetime. `push_desired` (default `false`): the service pushes the desired snapshot on connect and each desired patch while connected. When `false`, no desired patches are sent; the twin client fetches the snapshot on connect when behind, and later changes are seen only on reconnect or after `az_iot_mqttv5_twin_client_get()`. `push_reported` (default `false`): the service pushes the reported section on connect. With either set, a twin-push is expected after each connect for the requested sections the birth-ack shows out of sync (none when both are in sync); if none arrives within 5 to 15 minutes (longer after consecutive misses), the twin client ends the session with a DISCONNECT and the connection reconnects, or faults with `AZ_IOT_ERR_TIMEOUT` without a reconnection policy. `az_iot_connection_client_do_work()` checks it. |
 
-A device that does not use twin initializes no twin client and leaves both `twin_push` bits `false`.
-On an mqttv5 hub its birth then requests no twin session and the service sends it no twin traffic;
-`ih/{device_id}/dev/#` covers the twin topic, but nothing is published there. On an mqttv3 hub, only
-an initialized twin client subscribes to twin topics. A `twin_push` bit set without a twin client
-makes the service push sections that the device drops.
+On an mqttv5 hub the connection subscribes to `ih/{device_id}/dev/#` after each CONNACK, which
+carries every feature's device-bound messages, and reports CONNECTED after its SUBACK. When the
+broker kept the session (Session Present) and that subscription was granted on an earlier
+connection, the SUBSCRIBE is skipped and CONNECTED follows the CONNACK. If a twin request then
+times out, the connection subscribes once more on that connection, in case the broker lost the
+subscription. A device that uses no twin initializes no twin client; the service may still publish
+twin messages on `ih/{device_id}/dev/#`, which the device drops. On an mqttv3 hub, only an
+initialized twin client subscribes to twin topics.
 
 ### Resumed sessions and retries
 
@@ -391,7 +393,7 @@ including the first connect after a reboot. Why:
   session that is not clean. A clean connect discards them; it does not lose the hub's
   cloud-to-device queue, which is delivered once the device re-subscribes.
 - mqttv5: the broker keeps the subscriptions and redelivers QoS 1 messages to the device across a
-  drop. The backlog is bounded: Event Grid keeps a disconnected session at most
+  drop, so the SDK re-subscribes only when the CONNACK says the session was not kept. The backlog is bounded: Event Grid keeps a disconnected session at most
   `session_expiry_seconds` (default 1 hour, clamped to 8 hours) and at most 100 messages / 1 MB;
   past that the session is lost.
 
@@ -404,9 +406,10 @@ with `message_store_size` 0, `init()` fails with `AZ_IOT_ERR_INVALID_ARG` unless
 on it and not yet confirmed (by a PUBACK or a response) is retried on a later session by the
 layer above, as a new PUBLISH:
 
-- the application: telemetry and custom-topic publishes, and twin reported-property patches
-  (the service may have applied them), complete with `AZ_IOT_ERR_NOT_CONNECTED`;
-- the SDK: twin get requests and mqttv5 direct-method responses are resent.
+- the application: telemetry and custom-topic publishes, and mqttv3 twin reported-property
+  patches (the service may have applied them), complete with `AZ_IOT_ERR_NOT_CONNECTED`;
+- the SDK: twin get requests, the mqttv5 reported patch (with the same `if_match`, so the service
+  applies it at most once) and mqttv5 direct-method responses are resent.
 
 This deliberately deviates from MQTT section 4.4, `MQTT-4.4.0-1`
 ([3.1.1](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html),
@@ -610,8 +613,9 @@ copts.trusted_ca.path = "ca.pem";         /* server trust, any credential */
 
 ## Crypto backend
 
-`crypto` supplies SHA-256 and RS256 verification to every feature that needs them; today that
-is software updates. Set it once:
+`crypto` supplies SHA-256, RS256 verification and secure random bytes to every feature that needs
+them: software updates, SAS key signing, and on mqttv5 the CONNECT `correlationId`, request
+correlation ids and direct method ready ids. Set it once:
 
 ```c
 copts.crypto = az_iot_crypto_openssl(); /* or az_iot_crypto_mbedtls() */
@@ -624,8 +628,11 @@ copts.crypto = az_iot_crypto_openssl(); /* or az_iot_crypto_mbedtls() */
 
 To bring your own, fill an `az_iot_crypto` with your functions
 ([az_iot_crypto.h](../inc/azure/iot/az_iot_crypto.h)). `init()` rejects a backend without
-SHA-256 or with another `version`; software updates also need `verify_rs256`. A client that uses
-no crypto can leave `crypto` NULL.
+SHA-256 or with another `version`; software updates also need `verify_rs256`. `random_bytes` is
+optional: without it, or when it fails, the mqttv5 ids above come from a generator seeded by the
+monotonic clock, which is not cryptographically secure and can repeat its sequence after a reboot
+with deterministic timing. A client that uses no crypto can leave `crypto` NULL; on mqttv5, set it
+anyway so these ids come from the platform's secure generator.
 
 ## Common results
 

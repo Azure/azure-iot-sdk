@@ -26,6 +26,9 @@ parameters:
     type: number
     default: 64
 
+variables:
+  - template: templates/variables-agent-pool.yml
+
 # Scenarios: dotnet/tests/Microsoft.Azure.Iot.Device.IntegrationTests/Longhaul/LonghaulScenarioTests.cs.
 # Each stage provisions its own hub, with local authentication disabled, and deletes it; they run in parallel.
 stages:

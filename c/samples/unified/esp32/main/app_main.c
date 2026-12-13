@@ -12,7 +12,7 @@
  *     other with 404;
  *   - acknowledges each desired twin version by patching {"desiredVersion":v} into reported,
  *     including one set while it was offline (mqttv3: a twin GET on connect; mqttv5: the desired
- *     snapshot the hub pushes on connect).
+ *     snapshot the twin client fetches on connect).
  *
  * The feature clients are built for mqttv3 before open(), what DPS assigns when it names no
  * connectionProfile. If DPS assigns mqttv5, the connection stops with
@@ -153,6 +153,9 @@ typedef struct
 
 static hub_device s_device;
 static uint8_t s_mqttv5_twin_encode_buffer[256];
+/* Desired patches that arrive while the mqttv5 twin client fetches the desired state. */
+static uint8_t
+    s_mqttv5_twin_desired_patch_buffer[AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH_BUFFER_SIZE(128)];
 
 /** @brief On hub CONNECTED: a different hub or device id than before restarts the desired-version
  * tracking, since that twin counts its versions from its own start. */
@@ -538,13 +541,16 @@ static az_iot_result build_clients(hub_device* d, az_iot_connection_profile prof
   if (profile == AZ_IOT_CONNECTION_PROFILE_MQTT_V5)
   {
     r = az_iot_mqttv5_telemetry_client_init(&d->mqttv5_telemetry, &d->connection);
-    r = r == AZ_IOT_OK ? az_iot_mqttv5_twin_client_init(
-                             &d->mqttv5_twin,
-                             &d->connection,
-                             &(az_iot_mqttv5_twin_client_options){
-                                 .workspace = d->mqttv5_twin_workspace,
-                                 .workspace_size = sizeof(d->mqttv5_twin_workspace) })
-                       : r;
+    r = r == AZ_IOT_OK
+        ? az_iot_mqttv5_twin_client_init(
+              &d->mqttv5_twin,
+              &d->connection,
+              &(az_iot_mqttv5_twin_client_options){
+                  .workspace = d->mqttv5_twin_workspace,
+                  .workspace_size = sizeof(d->mqttv5_twin_workspace),
+                  .desired_updates = true,
+                  .desired_patch_buffer = AZ_SPAN_FROM_BUFFER(s_mqttv5_twin_desired_patch_buffer) })
+        : r;
     r = r == AZ_IOT_OK ? az_iot_mqttv5_twin_client_set_encode_buffer(
                              &d->mqttv5_twin, AZ_SPAN_FROM_BUFFER(s_mqttv5_twin_encode_buffer))
                        : r;
@@ -664,8 +670,6 @@ void app_main(void)
   static uint8_t connection_workspace[AZ_IOT_CONNECTION_CLIENT_DEFAULT_WORKSPACE_SIZE];
   options.workspace = connection_workspace;
   options.workspace_size = sizeof(connection_workspace);
-  // mqttv5: the hub pushes the desired snapshot on connect and each desired patch.
-  options.twin_push.push_desired = true;
   /* The az_mqtt adapter builds each session's MQTT client in this workspace, one at a time:
    * MQTT 3.1.1 for DPS and an mqttv3 hub, MQTT 5 for an mqttv5 hub. Sizes: menuconfig. */
   static uint8_t mqtt_workspace[AZ_IOT_AZ_MQTT_WORKSPACE_SIZE(

@@ -178,9 +178,22 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests
         public const int TestOperationsTimeoutMilliseconds = 60 * 1000;
 
         /// <summary>
-        /// Test timeout: one device assignment plus the test's own work, so a slow assignment does not fail the test.
+        /// Longest an MQTTv5 device waits for IoT hub's birth-ack before it reconnects: the device presence spec's first
+        /// birth-ack timeout (5 minutes) plus its maximum jitter (5 minutes).
         /// </summary>
-        public const int TestTimeoutMilliseconds = DeviceProvisioningAssignmentTimeoutMilliseconds + TestOperationsTimeoutMilliseconds;
+        public const int BirthAckRecoveryTimeoutMilliseconds = 10 * 60 * 1000;
+
+        /// <summary>
+        /// Time for one device assignment plus the test's own work on that connection. A test that provisions or
+        /// connects again adds this once more to <see cref="TestTimeoutMilliseconds"/>.
+        /// </summary>
+        public const int DeviceConnectionTimeoutMilliseconds = DeviceProvisioningAssignmentTimeoutMilliseconds + TestOperationsTimeoutMilliseconds;
+
+        /// <summary>
+        /// Test timeout: one device connection and one birth-ack recovery, so neither a slow assignment nor a missing
+        /// birth-ack fails the test.
+        /// </summary>
+        public const int TestTimeoutMilliseconds = DeviceConnectionTimeoutMilliseconds + BirthAckRecoveryTimeoutMilliseconds;
 
         public static async Task<MQTTv5DeviceTestContext> CreateProvisionableMQTTv5DeviceAsync(DeviceTwin? initialTwin, Device.MQTTv5.Models.ConnectionClientOptions? options = null, CancellationToken cancellationToken = default)
         {

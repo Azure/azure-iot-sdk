@@ -292,8 +292,8 @@ int main(void)
     return sample_pipeline_checks_end(1);
   }
 
-  /* CONNECTED is later here than on MQTTv3: an MQTTv5 session is not up at
-   * CONNACK, it subscribes and then exchanges a birth message first. */
+  /* CONNECTED can come later here than on MQTTv3: an MQTTv5 session is not up
+   * at CONNACK unless the broker kept its subscription; it waits for a SUBACK. */
   uint64_t connect_end_ms = sample_now_ms() + SAMPLE_CONNECT_TIMEOUT_MS;
   while (user_ctx.conn_state != AZ_IOT_CONN_STATE_CONNECTED && sample_now_ms() < connect_end_ms)
   {
