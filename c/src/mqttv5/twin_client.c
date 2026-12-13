@@ -1189,11 +1189,11 @@ static void on_twin_inbound(void* user_ctx, const az_iot_mqtt_message* msg)
  * the handler holds means the twin was replaced; patches cannot follow it. A
  * reported version below what the handler holds (0 included: the section was
  * reset) is no longer held. Neither is announced again. A desired section the
- * birth announced but the handler does not hold (it was set while the birth was
- * in flight) is not pushed, so it is fetched as a snapshot. Neither desired case
- * applies when pushes or patches of this connection, sent before its birth-ack,
- * delivered the version and either included a snapshot or followed a version
- * the birth-ack does not predate. The service version is the higher of the
+ * birth announced while the handler holds a lower one (it was set while the
+ * birth was in flight) is not pushed, so it is fetched as a snapshot. The
+ * replaced check does not apply when pushes or patches of this connection, sent
+ * before its birth-ack, delivered the version and either included a snapshot or
+ * followed a version the birth-ack does not predate. The service version is the higher of the
  * birth-ack's and the highest this connection's pushes and patches carried.
  * Also run when the session ends, for a birth-ack accepted before hub CONNECTED.
  */
@@ -1227,13 +1227,14 @@ static void adopt_session(az_iot_mqttv5_twin_client* t)
   {
     service_version = TI(t).desired_seen_on_birth.highest_version;
   }
+  /* A lower birth-ack is a replaced twin unless this birth delivered past it. */
   bool const followed_birth_ack = seen_on_birth
       && (TI(t).desired_seen_on_birth.snapshot_delivered
           || desired >= TI(t).desired_seen_on_birth.version_held_before);
-  if (!followed_birth_ack
-      && (desired < TI(t).desired_properties_device_version
-          || (TI(t).desired_handler && desired != 0 && desired == announced_desired
-              && held_desired_version(t) != announced_desired)))
+  /* The service pushes nothing it believes held: a handler below the announced version fetches. */
+  if ((!followed_birth_ack && desired < TI(t).desired_properties_device_version)
+      || (TI(t).desired_handler && desired != 0 && desired == announced_desired
+          && held_desired_version(t) < announced_desired))
   {
     TI(t).desired_snapshot_required = true;
   }

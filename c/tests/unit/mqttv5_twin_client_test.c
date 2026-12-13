@@ -1753,23 +1753,35 @@ static void a_patch_before_the_birth_ack_of_an_announced_version_is_kept(void** 
   assert_int_equal(count_gets(fx), 0);
 }
 
-/* Before the birth-ack after a reconnect: a reattached client, then a reported-only push. */
+/* Before the birth-ack after a reconnect: a reattached client, then a twin-push of @p body. */
 static desired_record reattached_record;
-static void reattach_then_push_reported_only(fixture* fx)
+static void reattach_then_push(fixture* fx, const uint8_t* body, size_t body_len)
 {
   az_iot_mqttv5_twin_client_deinit(&fx->twin);
   assert_int_equal(az_iot_mqttv5_twin_client_init(&fx->twin, &fx->conn, &fx->options), AZ_IOT_OK);
   memset(&reattached_record, 0, sizeof(reattached_record));
   set_desired(fx, &reattached_record);
-  const uint8_t body[] = { 0x12, 0x0B, 0x08, 0x01, 0x12, 0x07, '{', '"', 'r', '"', ':', '1', '}' };
-  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  inject_twin(fx, "twin-push:1", fx->nonce, body, body_len);
 }
 
-/* A reported-only push before the birth-ack shows no desired version: a client reattached during a
- * reconnect announcing version 5 still fetches it. */
-static void a_reported_only_push_before_the_birth_ack_still_fetches(void** state)
+static void reattach_then_push_reported_only(fixture* fx)
 {
-  fixture* fx = (fixture*)*state;
+  const uint8_t body[] = { 0x12, 0x0B, 0x08, 0x01, 0x12, 0x07, '{', '"', 'r', '"', ':', '1', '}' };
+  reattach_then_push(fx, body, sizeof(body));
+}
+
+static void reattach_then_push_empty_desired(fixture* fx)
+{
+  const uint8_t body[] = { 0x0A, 0x00 }; /* desired, version 0 */
+  reattach_then_push(fx, body, sizeof(body));
+}
+
+/* Hold desired version 5, then reconnect announcing it with @p before_birth_ack run before
+ * birth-ack 5: the reattached client fetches version 5. */
+static void assert_reattached_client_fetches_the_announced_version(
+    fixture* fx,
+    void (*before_birth_ack)(fixture* fx))
+{
   desired_record rec = { 0 };
   set_desired(fx, &rec);
   open_to_birth(fx);
@@ -1779,12 +1791,28 @@ static void a_reported_only_push_before_the_birth_ack_still_fetches(void** state
   az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
 
   drop_session(fx);
-  reopen_with_versions_hooked(fx, 5, 0, reattach_then_push_reported_only);
+  reopen_with_versions_hooked(fx, 5, 0, before_birth_ack);
   assert_int_equal(count_gets(fx), 1);
 
   answer_last_get(fx, 5, "{\"s\":5}");
   assert_int_equal(reattached_record.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
   assert_int_equal(reattached_record.version, 5);
+}
+
+/* A reported-only push before the birth-ack shows no desired version: a client reattached during a
+ * reconnect announcing version 5 still fetches it. */
+static void a_reported_only_push_before_the_birth_ack_still_fetches(void** state)
+{
+  assert_reattached_client_fetches_the_announced_version(
+      (fixture*)*state, reattach_then_push_reported_only);
+}
+
+/* An empty desired section before the birth-ack delivers nothing: a client reattached during a
+ * reconnect announcing version 5 still fetches it. */
+static void an_empty_desired_push_before_the_birth_ack_still_fetches(void** state)
+{
+  assert_reattached_client_fetches_the_announced_version(
+      (fixture*)*state, reattach_then_push_empty_desired);
 }
 
 /* Before the birth is published, even this connection's nonce is not accepted. */
@@ -4541,6 +4569,8 @@ int main(void)
         a_patch_before_the_birth_ack_of_an_announced_version_is_kept, setup_push_desired, teardown),
     cmocka_unit_test_setup_teardown(
         a_reported_only_push_before_the_birth_ack_still_fetches, setup_push_desired, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_empty_desired_push_before_the_birth_ack_still_fetches, setup_push_desired, teardown),
     cmocka_unit_test_setup_teardown(
         a_push_before_the_birth_is_dropped, setup_push_desired, teardown),
     cmocka_unit_test_setup_teardown(
