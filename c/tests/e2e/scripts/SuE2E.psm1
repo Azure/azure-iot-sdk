@@ -344,6 +344,11 @@ function Get-SuE2EGroupsUri([hashtable]$Config) {
     return "$(Get-SuE2ENamespaceUri $Config)/groups"
 }
 
+# A group's ARM resource ID: its URI without the endpoint.
+function Get-SuE2EGroupResourceId([hashtable]$Config, [string]$GroupName) {
+    return "$(Get-SuE2EGroupsUri $Config)/$GroupName" -replace '^https?://[^/]+', ''
+}
+
 function Get-SuE2ENamespaceUri([hashtable]$Config) {
     return "$($Config.ARM_ENDPOINT)/subscriptions/$($Config.SUBSCRIPTION_ID)/resourceGroups/" +
     "$($Config.RESOURCE_GROUP)/providers/Microsoft.DeviceRegistry/namespaces/$($Config.ADR_NAMESPACE)"
@@ -720,6 +725,13 @@ function Get-SuE2EDeviceResult {
     return $null
 }
 
+# The resource IDs of the members of the group at -GroupUri (no query string).
+function Get-SuE2EGroupMembers([string]$GroupUri) {
+    $page = (Invoke-SuE2ERest -Method Post -Uri "$GroupUri/listMembers?api-version=$script:ApiVersion" -Resource $script:ArmScope -Body @{}).Body
+    # An empty group's answer may leave members out.
+    return , @(if ($page -and $page.PSObject.Properties['members']) { $page.members | ForEach-Object { $_.id } })
+}
+
 # ADR limits: a resource name, and a group's query filter.
 $script:MaxAdrNameLength = 63
 $script:MaxGroupFilterLength = 255
@@ -737,7 +749,11 @@ $script:MaxGroupFilterLength = 255
     Membership is computed when the group is created (manual
     refreshes are at least an hour apart), so a group created before the
     device's ADR record exists stays empty: it is deleted and created again
-    until the device is a member, for at most -Minutes.
+    until the device is a member, for at most -Minutes. Each create counts
+    toward the namespace's hourly membership refreshes: a group that already
+    lists only the device (kept by its earlier scenario) is reused, and a
+    create refused for that limit (GroupRefreshRateLimited) is tried again
+    every minute within -Minutes.
 #>
 function New-SuE2EDeviceGroup {
     param(
@@ -760,8 +776,25 @@ function New-SuE2EDeviceGroup {
         }
     }
     $deadline = (Get-Date).AddMinutes($Minutes)
+    $group = Get-SuE2EResource "$($uri)?api-version=$script:ApiVersion" $script:ArmScope
+    if ($group -and $group.properties.queryFilter -eq $filter -and
+        $group.properties.PSObject.Properties['membershipState'] -and $group.properties.membershipState -eq 'Ready') {
+        $members = Get-SuE2EGroupMembers $uri
+        if ($members.Count -eq 1) {
+            Write-Host "Group $GroupName reused: $($members -join ', ')"
+            return , $members
+        }
+    }
     while ($true) {
-        Invoke-SuE2ERest -Method Put -Uri "$($uri)?api-version=$script:ApiVersion" -Resource $script:ArmScope -Body $body | Out-Null
+        try {
+            Invoke-SuE2ERest -Method Put -Uri "$($uri)?api-version=$script:ApiVersion" -Resource $script:ArmScope -Body $body | Out-Null
+        }
+        catch {
+            if ("$_" -notmatch 'GroupRefreshRateLimited' -or (Get-Date) -gt $deadline) { throw }
+            Write-Host "Group $GroupName`: the namespace's hourly group refreshes are used up; trying again in 60 s"
+            Start-Sleep -Seconds 60
+            continue
+        }
         while ($true) {
             $p = (Invoke-SuE2ERest -Method Get -Uri "$($uri)?api-version=$script:ApiVersion" -Resource $script:ArmScope).Body.properties
             $state = if ($p.PSObject.Properties['membershipState']) { $p.membershipState } else { '<none>' }
@@ -770,9 +803,7 @@ function New-SuE2EDeviceGroup {
             if ((Get-Date) -gt $deadline) { throw "Group $GroupName not Ready in $Minutes min (membershipState $state)" }
             Start-Sleep -Seconds 5
         }
-        $page = (Invoke-SuE2ERest -Method Post -Uri "$uri/listMembers?api-version=$script:ApiVersion" -Resource $script:ArmScope -Body @{}).Body
-        # An empty group's answer may leave members out.
-        $members = @(if ($page -and $page.PSObject.Properties['members']) { $page.members | ForEach-Object { $_.id } })
+        $members = Get-SuE2EGroupMembers $uri
         if ($members) {
             Write-Host "Group $GroupName`: $($members -join ', ')"
             # The filter matches by name or external device ID, which two devices can share between
@@ -790,27 +821,26 @@ function New-SuE2EDeviceGroup {
 
 # Prefix of the groups and jobs of regular-route offers (Get-SuE2ERegularOfferName).
 $script:RegularOfferPrefix = 'su-e2e-r-'
-# Hours after which a regular-route offer counts as left behind: longer than a workflow run.
+# Hours after which a regular-route job or group counts as left behind: longer than a workflow run.
 $script:RegularOfferStaleHours = 8
 
 <#
 .SYNOPSIS
-    Deletes the regular-route offers (each one's job, then its group) left
-    behind: a test killed before its cleanup leaves its offer, and an Active
-    run counts toward the namespace's limit.
+    Deletes the regular-route jobs, then groups, left behind: a test killed
+    before its cleanup leaves its offer, an Active run counts toward the
+    namespace's limit of 50, and a group toward its limit of 100.
 
 .DESCRIPTION
-    An offer is deleted only when each of its job and group that exists has a
-    known creation time over $script:RegularOfferStaleHours ago, so an offer of
-    unknown age, or whose job was created later, is kept. A failure is a
-    warning: staging goes on, and the next staging tries again.
+    A job or group is deleted only when its creation time is known and over
+    $script:RegularOfferStaleHours ago. A failure is a warning: staging goes
+    on, and the next staging tries again.
 #>
 function Remove-SuE2EStaleRegularOffers {
     param([Parameter(Mandatory)][hashtable]$Config)
     $before = (Get-Date).ToUniversalTime().AddHours(-$script:RegularOfferStaleHours)
     try {
-        # Offer name -> its Job and Group creation times; $null when unknown.
-        $offers = @{}
+        # Kind -> names of the stale ones.
+        $stale = [ordered]@{ Job = @(); Group = @() }
         foreach ($kind in 'Job', 'Group') {
             $uri = "$($kind -eq 'Job' ? (Get-SuE2EJobsUri $Config) : (Get-SuE2EGroupsUri $Config))?api-version=$script:ApiVersion"
             while ($uri) {
@@ -821,35 +851,28 @@ function Remove-SuE2EStaleRegularOffers {
                     if ($item.PSObject.Properties['systemData'] -and $item.systemData.PSObject.Properties['createdAt'] -and $item.systemData.createdAt) {
                         $created = ([datetime]$item.systemData.createdAt).ToUniversalTime()
                     }
-                    if (-not $offers.ContainsKey($item.name)) { $offers[$item.name] = @{} }
-                    $offers[$item.name][$kind] = $created
+                    if ($null -ne $created -and $created -lt $before) { $stale[$kind] += $item.name }
                 }
                 $uri = if ($page.PSObject.Properties['nextLink'] -and $page.nextLink) { $page.nextLink } else { $null }
             }
         }
-        $stale = @($offers.Keys | Where-Object {
-                $isStale = $true
-                foreach ($created in $offers[$_].Values) { $isStale = $isStale -and $null -ne $created -and $created -lt $before }
-                $isStale
-            } | Sort-Object)
-        if (-not $stale) { return }
-        Write-Warning "Deleting $($stale.Count) regular-route offer(s) left behind: $($stale -join ', ')"
-        # Remove-SuE2EOfferItems deletes each offer's job before its group.
-        Remove-SuE2EOfferItems -Config $Config -Offers @($stale | ForEach-Object {
-                $o = @{}
-                foreach ($kind in $offers[$_].Keys) { $o[$kind] = $_ }
-                $o
-            })
+        $items = @(foreach ($kind in $stale.Keys) { foreach ($name in $stale[$kind] | Sort-Object) { @{ $kind = $name } } })
+        if (-not $items) { return }
+        Write-Warning "Deleting regular-route items left behind: jobs $($stale.Job -join ', '); groups $($stale.Group -join ', ')"
+        # Jobs first: a group with an active run cannot be deleted.
+        Remove-SuE2EOfferItems -Config $Config -Offers $items
     }
     catch {
         Write-Warning "Regular-route offers left behind were not all deleted: $_"
     }
 }
 
-# Name of the group and job of -RegistrationId's regular-route offer: a valid ADR name of 3-63
-# characters, unique to the device. The readable part is the registration ID with the characters
-# ADR names refuse replaced, so it can be shared by two IDs; the hash of the ID tells them apart.
-function Get-SuE2ERegularOfferName([string]$RegistrationId) {
+# Name of -RegistrationId's group (and, given -Scenario, of that scenario's job on it): a valid ADR
+# name of 3-63 characters, unique to the device (and scenario). The readable part is the
+# registration ID (and the scenario's Short) with the characters ADR names refuse replaced, so it
+# can be shared by two IDs; the hash of the whole tells them apart.
+function Get-SuE2ERegularOfferName([string]$RegistrationId, [string]$Scenario) {
+    if ($Scenario) { $RegistrationId = "$RegistrationId-$($script:Scenarios[$Scenario].Short)" }
     $hash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData(
             [Text.Encoding]::UTF8.GetBytes($RegistrationId))).Substring(0, 12).ToLowerInvariant()
     $readable = $RegistrationId.ToLowerInvariant() -replace '[^a-z0-9-]', '-'
@@ -863,9 +886,10 @@ function Get-SuE2ERegularOfferName([string]$RegistrationId) {
 .SYNOPSIS
     Offers -Scenario's regular-route update, staged by New-SuE2EOffers in
     -StatePath, to the registered device -RegistrationId: a group of that
-    device only (New-SuE2EDeviceGroup), and a SoftwareUpdate job on it with
-    one run, waited for until Active. Records them in -OfferPath, before each
-    remote call, for Test-SuE2EOffer and Remove-SuE2ERegularOffer.
+    device only (New-SuE2EDeviceGroup; reused when an earlier scenario on the
+    device kept it), and the scenario's SoftwareUpdate job on it with one run,
+    waited for until Active. Records them in -OfferPath, before each remote
+    call, for Test-SuE2EOffer and Remove-SuE2ERegularOffer.
 
 .DESCRIPTION
     The device must have checked for updates on the regular route first: ADR
@@ -884,15 +908,17 @@ function New-SuE2ERegularOffer {
     $config = Get-SuE2EConfig
     $state = Get-Content -Raw -Path $StatePath | ConvertFrom-Json -AsHashtable
     $update = $state.Offers[$Scenario].Update
-    $name = Get-SuE2ERegularOfferName $RegistrationId
-    $offer = [ordered]@{ Scenario = $Scenario; RegistrationId = $RegistrationId; Group = $name; Job = $null; Run = $null; Members = @() }
+    $groupName = Get-SuE2ERegularOfferName $RegistrationId
+    $name = Get-SuE2ERegularOfferName $RegistrationId $Scenario
+    $offer = [ordered]@{ Scenario = $Scenario; RegistrationId = $RegistrationId; Group = $groupName; Job = $null; Run = $null; Members = @() }
     $save = { $offer | ConvertTo-Json -Depth 5 | Set-Content -Path $OfferPath }
     & $save
-    $offer.Members = New-SuE2EDeviceGroup -Config $config -GroupName $name -RegistrationId $RegistrationId
+    $offer.Members = New-SuE2EDeviceGroup -Config $config -GroupName $groupName -RegistrationId $RegistrationId
+    $group = Get-SuE2EGroupResourceId $config $groupName
+    # A group takes one SoftwareUpdate job: one an earlier scenario on the device left must go first.
+    Remove-SuE2EGroupJobs -Config $config -GroupResourceId $group -Except $name
     $offer.Job = $name
     & $save
-    # The group's ARM resource ID: its URI without the endpoint.
-    $group = "$(Get-SuE2EGroupsUri $config)/$name" -replace '^https?://[^/]+', ''
     try {
         $offer.Run = New-SuE2EJob -Config $config -JobName $name -UpdateResourceId $update -JobType SoftwareUpdate `
             -TargetResourceId $group
@@ -927,13 +953,74 @@ function New-SuE2ERegularOffer {
 .SYNOPSIS
     Deletes the job and group of a regular-route offer New-SuE2ERegularOffer
     recorded in -OfferPath, and the record. Nothing when there is no record.
+
+.DESCRIPTION
+    A sample's group is kept: a leg's regular-route samples share a device,
+    so the next sample reuses it, and Remove-SuE2EDeviceGroup deletes it
+    after the last.
 #>
 function Remove-SuE2ERegularOffer {
     param([Parameter(Mandatory)][string]$OfferPath)
     if (-not (Test-Path $OfferPath)) { return }
     $offer = Get-Content -Raw -Path $OfferPath | ConvertFrom-Json -AsHashtable
-    Remove-SuE2EOfferItems -Config (Get-SuE2EConfig) -Offers @(@{ Job = $offer.Job; Group = $offer.Group })
+    $items = @{ Job = $offer.Job }
+    if (-not $script:Scenarios[$offer.Scenario]['Sample']) { $items.Group = $offer.Group }
+    Remove-SuE2EOfferItems -Config (Get-SuE2EConfig) -Offers @($items)
     Remove-Item -Path $OfferPath
+}
+
+<#
+.SYNOPSIS
+    Deletes the regular-route jobs that target the group -GroupResourceId, but
+    -Except, and waits until none is listed, for at most -Minutes.
+#>
+function Remove-SuE2EGroupJobs {
+    param(
+        [Parameter(Mandatory)][hashtable]$Config,
+        [Parameter(Mandatory)][string]$GroupResourceId,
+        [string]$Except,
+        [int]$Minutes = 5
+    )
+    $deadline = (Get-Date).AddMinutes($Minutes)
+    while ($true) {
+        $jobs = @()
+        $uri = "$(Get-SuE2EJobsUri $Config)?api-version=$script:ApiVersion"
+        while ($uri) {
+            $page = (Invoke-SuE2ERest -Method Get -Uri $uri -Resource $script:ArmScope).Body
+            foreach ($job in @($page.value)) {
+                if (-not $job.name.StartsWith($script:RegularOfferPrefix) -or $job.name -eq $Except) { continue }
+                $p = $job.properties
+                $target = if ($p.PSObject.Properties['target'] -and $p.target) { $p.target.resourceId } else { $null }
+                # ARM IDs compare without case, as -eq does.
+                if ($target -eq $GroupResourceId) { $jobs += $job.name }
+            }
+            $uri = if ($page.PSObject.Properties['nextLink'] -and $page.nextLink) { $page.nextLink } else { $null }
+        }
+        if (-not $jobs) { return }
+        if ((Get-Date) -gt $deadline) { throw "Jobs $($jobs -join ', ') still target $GroupResourceId after $Minutes min" }
+        Write-Host "Deleting job(s) $($jobs -join ', ') on $GroupResourceId"
+        # A job being deleted may still be listed, or refuse another delete: listed again.
+        try { Remove-SuE2EOfferItems -Config $Config -Offers @($jobs | ForEach-Object { @{ Job = $_ } }) }
+        catch { Write-Host "Not deleted yet: $_" }
+        Start-Sleep -Seconds 10
+    }
+}
+
+<#
+.SYNOPSIS
+    Deletes the regular-route group of the device -RegistrationId, after the
+    jobs on it. Nothing when there is none.
+
+.DESCRIPTION
+    For a group New-SuE2ERegularOffer kept for a sample's device, once no
+    other sample is to use the device.
+#>
+function Remove-SuE2EDeviceGroup {
+    param([Parameter(Mandatory)][string]$RegistrationId)
+    $config = Get-SuE2EConfig
+    $name = Get-SuE2ERegularOfferName $RegistrationId
+    Remove-SuE2EGroupJobs -Config $config -GroupResourceId (Get-SuE2EGroupResourceId $config $name)
+    Remove-SuE2EOfferItems -Config $config -Offers @(@{ Group = $name })
 }
 
 <#
@@ -1409,4 +1496,5 @@ function Remove-SuE2EOfferItems {
 
 Export-ModuleMember -Function New-SuE2EOffers, Test-SuE2EOffers, Test-SuE2EOffer, Remove-SuE2EOffers, Import-SuE2EUpdate,
 New-SuE2EJob, New-SuE2EJobRun, Wait-SuE2EJobRuns, Get-SuE2EDeviceResult, Get-SuE2EOfferNames,
-Export-SuE2EOfferVariables, Get-SuE2EFixtureTag, New-SuE2EDeviceGroup, New-SuE2ERegularOffer, Remove-SuE2ERegularOffer
+Export-SuE2EOfferVariables, Get-SuE2EFixtureTag, New-SuE2EDeviceGroup, New-SuE2ERegularOffer, Remove-SuE2ERegularOffer,
+Remove-SuE2EDeviceGroup

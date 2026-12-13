@@ -345,8 +345,9 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
         authentication/dps_csr_managed authentication/custom_certificate_provider
         authentication/dps_persist_assignment authentication/hub_renew
         authentication/dps_sas_key_issued_cert)
-    # Software updates (pc/<name>, target az_iot_sample_software_update_<name>): each on its own
-    # device and offer. Labelled samples_su.
+    # Software updates (pc/<name>, target az_iot_sample_software_update_<name>): each with its own
+    # offer. simulated_onboarding has its own device; the others share one (and its ADR group), so
+    # they run one at a time (RESOURCE_LOCK, also across adapters). Labelled samples_su.
     set(_su_samples
         software_update/simulated_onboarding software_update/simulated_regular
         software_update/http_download software_update/library_mode software_update/multi_step
@@ -430,6 +431,9 @@ if(AZ_IOT_BUILD_E2E_SAMPLES)
                     ${_work_directory}
                 WORKING_DIRECTORY ${_work_directory})
             set_tests_properties(${_test} PROPERTIES LABELS ${_label} TIMEOUT ${_timeout})
+            if(_sample IN_LIST _su_samples AND NOT _sample STREQUAL "software_update/simulated_onboarding")
+                set_tests_properties(${_test} PROPERTIES RESOURCE_LOCK su_regular_device)
+            endif()
         endforeach()
         foreach(_sample IN LISTS _mqttv5_samples)
             string(REPLACE "/" ";" _parts "${_sample}")

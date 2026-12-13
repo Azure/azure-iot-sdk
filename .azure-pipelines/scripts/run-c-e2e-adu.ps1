@@ -16,14 +16,16 @@ calls Azure as the service connection's principal.
                 E2E_RESULTS_DIRECTORY. The offer suite stages, checks and deletes its regular-route
                 offer itself (c/tests/e2e/scripts/su-e2e-offer.ps1), with SU_OFFERS_STATE.
   CheckResults  checks what the service recorded for each offer suite's device (onboarding route).
-  IssueSampleDevices  issues a device per software updates sample into E2E_SU_DEVICES and sets the
-                pipeline variables RunSamples reads.
+  IssueSampleDevices  issues the software updates samples' devices into E2E_SU_DEVICES (one for
+                the onboarding sample, one the regular-route samples share) and sets the pipeline
+                variables RunSamples and RemoveSampleGroup read.
   RunSamples    runs the software updates samples of the E2E_SAMPLES_ADAPTER build (CTest label
                 samples_su), each test staging, checking and deleting its own offer, with JUnit
                 results in E2E_RESULTS_DIRECTORY.
+  RemoveSampleGroup  deletes the ADR group the regular-route samples' device kept across them.
 #>
 param(
-    [Parameter(Mandatory)][ValidateSet('StageOffers', 'IssueDevices', 'RunTests', 'CheckResults', 'IssueSampleDevices', 'RunSamples')]
+    [Parameter(Mandatory)][ValidateSet('StageOffers', 'IssueDevices', 'RunTests', 'CheckResults', 'IssueSampleDevices', 'RunSamples', 'RemoveSampleGroup')]
     [string]$Step
 )
 
@@ -60,9 +62,11 @@ function Set-SuE2EServiceConfiguration {
 
 function Get-DeviceVariable([string]$Device) { 'SU_REG_ID_' + $Device.Replace('-', '_').ToUpperInvariant() }
 
-# Registration ID suffixes of the software updates samples' devices: registration_suffix of each
-# software_update_* entry of c/tests/e2e/tests/e2e_samples_test.c.
-$sampleDevices = 'su-onb', 'su-reg', 'su-http', 'su-lib', 'su-multi', 'su-reboot'
+# Registration ID suffixes of the software updates samples' devices: registration_suffix of the
+# software_update_* entries of c/tests/e2e/tests/e2e_samples_test.c. The regular-route samples
+# share su-reg: one ADR group for them all, as each group created counts toward the namespace's
+# hourly limit.
+$sampleDevices = 'su-onb', 'su-reg'
 
 # Reads the mqttv5 environment's DPS and enrollment group CA (the devices' issuer).
 function Set-SharedDpsConfiguration {
@@ -154,7 +158,7 @@ switch ($Step) {
         Set-SharedDpsConfiguration
         $directory = $env:E2E_SU_DEVICES
         New-DevicesDirectory $directory
-        # The leg's registration ID; each sample's device is <it>-<suffix>, a new one per run and leg.
+        # The leg's registration ID; each sample's device is <it>-<suffix>, new per run and leg.
         $leg = "ci-ado-sus-$($env:E2E_RUN_ID)-$($env:E2E_OS_TAG)"
         foreach ($suffix in $sampleDevices) {
             $registrationId = "$leg-$suffix"
@@ -179,5 +183,11 @@ switch ($Step) {
             -j 3 --output-on-failure --no-tests=error `
             --output-junit (Join-Path $env:E2E_RESULTS_DIRECTORY "samples-su-$($env:E2E_OS_TAG).xml")
         if ($LASTEXITCODE -ne 0) { throw "Software updates samples failed ($LASTEXITCODE)." }
+    }
+    'RemoveSampleGroup' {
+        # Not set: the devices were not issued, so no group was made.
+        if (-not $env:AZ_IOT_DPS_REGISTRATION_ID) { return }
+        Set-SuE2EServiceConfiguration
+        Remove-SuE2EDeviceGroup -RegistrationId "$($env:AZ_IOT_DPS_REGISTRATION_ID)-su-reg"
     }
 }

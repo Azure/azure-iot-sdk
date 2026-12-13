@@ -32,7 +32,8 @@
  *     AZ_IOT_SAMPLES_E2E_PKCS11_OPENSSL_CONF, the OPENSSL_CONF given to that sample only;
  *   software updates samples (no hub service; the service side is tests/e2e/scripts/
  *     su-e2e-offer.ps1, see e2e_su_offer_script.h): AZ_IOT_SAMPLES_E2E_DEVICE_DIRECTORY, holding
- *     <registration ID>-cert.pem and -key.pem for each sample's device;
+ *     <registration ID>-cert.pem and -key.pem for each sample's device (<prefix>-su-onb, and
+ *     <prefix>-su-reg, which the regular-route samples share);
  *     AZ_IOT_E2E_SU_OFFER_MANUFACTURER and AZ_IOT_E2E_SU_SAMPLE_MODEL_<NAME>, the offer of each
  *     sample (SuE2E.psm1 scenario SAMPLE_<NAME>); AZ_IOT_E2E_SU_OFFERS_STATE and the
  *     AZ_IOT_E2E_SU_* service configuration, for su-e2e-offer.ps1. */
@@ -98,6 +99,9 @@
 #define E2E_SAMPLE_SU_POLL_INTERVAL_S "30"
 #define E2E_SAMPLE_SU_STAGE_TIMEOUT_S 900
 #define E2E_SAMPLE_SU_CHECK_TIMEOUT_S 720
+/** @brief registration_suffix of the device the regular-route software updates samples share: each
+ * ADR group created counts toward the namespace's hourly limit, so they share one group too. */
+#define E2E_SAMPLE_SU_REGULAR_DEVICE "su-reg"
 
 /** @brief How a sample authenticates, and so what it is given. */
 typedef enum
@@ -1206,12 +1210,13 @@ static const e2e_sample k_samples[] = {
     NULL,
     480,
     NULL },
-  /* Software updates (samples_su), each on its own device and offer (SuE2E.psm1 SAMPLE_<NAME>),
-   * built with the pipeline hooks: each stops once its update's final report is settled. The
-   * onboarding sample asks once, before registering, for its standing onboarding offer. The
-   * regular-route samples register, then their offer is staged for their device; they check every
-   * 30 s until offered. The service's result for the device must be Succeeded. The applied update
-   * is provider sdke2es (SuE2E.psm1). */
+  /* Software updates (samples_su), each with its own offer (SuE2E.psm1 SAMPLE_<NAME>), built with
+   * the pipeline hooks: each stops once its update's final report is settled. The onboarding sample
+   * has its own device, and asks once, before registering, for its standing onboarding offer. The
+   * regular-route samples share a device (CMake runs them one at a time), and so its ADR group:
+   * they register, then their offer is staged for the device; they check every 30 s until offered.
+   * The service's result for the device must be Succeeded. The applied update is provider sdke2es
+   * (SuE2E.psm1). */
   { "software_update_simulated_onboarding",
     E2E_SAMPLE_IDENTITY_SU_X509,
     "su-onb",
@@ -1223,7 +1228,7 @@ static const e2e_sample k_samples[] = {
     "Update applied. Installed: sdke2es/" },
   { "software_update_simulated_regular",
     E2E_SAMPLE_IDENTITY_SU_X509,
-    "su-reg",
+    E2E_SAMPLE_SU_REGULAR_DEVICE,
     NULL,
     remove_su_files,
     stage_su_regular_offer,
@@ -1233,7 +1238,7 @@ static const e2e_sample k_samples[] = {
   /* Downloads the imported files for real (libcurl). */
   { "software_update_http_download",
     E2E_SAMPLE_IDENTITY_SU_X509,
-    "su-http",
+    E2E_SAMPLE_SU_REGULAR_DEVICE,
     NULL,
     remove_su_files,
     stage_su_regular_offer,
@@ -1242,7 +1247,7 @@ static const e2e_sample k_samples[] = {
     "Installed: sdke2es/" },
   { "software_update_library_mode",
     E2E_SAMPLE_IDENTITY_SU_X509,
-    "su-lib",
+    E2E_SAMPLE_SU_REGULAR_DEVICE,
     NULL,
     remove_su_files,
     stage_su_regular_offer,
@@ -1252,7 +1257,7 @@ static const e2e_sample k_samples[] = {
   /* Three steps, each reported. */
   { "software_update_multi_step",
     E2E_SAMPLE_IDENTITY_SU_X509,
-    "su-multi",
+    E2E_SAMPLE_SU_REGULAR_DEVICE,
     NULL,
     remove_su_files,
     stage_su_regular_offer,
@@ -1262,7 +1267,7 @@ static const e2e_sample k_samples[] = {
   /* Install step 1 asks for a reboot: the first run exits with the workflow saved. */
   { "software_update_reboot_resume",
     E2E_SAMPLE_IDENTITY_SU_X509,
-    "su-reboot",
+    E2E_SAMPLE_SU_REGULAR_DEVICE,
     NULL,
     remove_su_files,
     stage_su_regular_offer,
