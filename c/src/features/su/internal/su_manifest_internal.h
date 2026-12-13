@@ -54,15 +54,16 @@ extern "C"
       uint32_t file_urls_count);
 
   /**
-   * @brief Check that a parsed manifest is one the client can install: a mini manifest, or a
-   * manifest with steps, all inline.
+   * @brief Check that a parsed manifest is one the client can install: an `updateId` that fits
+   * AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE, and a mini manifest or a manifest with steps, all inline.
    *
    * The one place these are refused; the reason is logged. A mini manifest is accepted: its full
    * manifest is checked once it is fetched.
    *
    * @param manifest           A parsed manifest.
    * @param out_manifest_error Set to the AZ_IOT_SU_MANIFEST_ERROR_* sub-code on failure; else 0.
-   * @return AZ_IOT_OK; AZ_IOT_ERR_NOT_SUPPORTED for a reference step
+   * @return AZ_IOT_OK; AZ_IOT_ERR_NOT_ENOUGH_SPACE for a larger `updateId`
+   * (AZ_IOT_SU_MANIFEST_ERROR_UPDATE_ID_TOO_LARGE); AZ_IOT_ERR_NOT_SUPPORTED for a reference step
    * (AZ_IOT_SU_MANIFEST_ERROR_REFERENCE_STEP); AZ_IOT_ERR_INVALID_ARG with no steps
    * (AZ_IOT_SU_MANIFEST_ERROR_NO_STEPS).
    */
