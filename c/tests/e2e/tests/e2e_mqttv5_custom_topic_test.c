@@ -207,7 +207,7 @@ static int group_setup(void** state)
     fprintf(stderr, "[e2e] state observer registration failed\n");
     return -1;
   }
-  if (az_iot_mqttv5_custom_topic_client_init(&g_fx.custom, &g_fx.dev.conn) != AZ_IOT_OK)
+  if (az_iot_mqttv5_custom_topic_client_init(&g_fx.custom, &g_fx.dev.conn, NULL) != AZ_IOT_OK)
   {
     fprintf(stderr, "[e2e] custom topic client init failed\n");
     return -1;

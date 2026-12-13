@@ -176,7 +176,8 @@ int main(void)
   az_iot_connection_client_add_state_observer(&state.connection_client, on_conn_state, &user_ctx);
 
   /* Before open: declares that the application needs an mqttv5 hub. */
-  if (az_iot_mqttv5_custom_topic_client_init(&state.custom, &state.connection_client) != AZ_IOT_OK)
+  if (az_iot_mqttv5_custom_topic_client_init(&state.custom, &state.connection_client, NULL)
+      != AZ_IOT_OK)
   {
     sample_state_destroy(&state);
     // Used only by automatic ci-pipeline verification of this sample.
