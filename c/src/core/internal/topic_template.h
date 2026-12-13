@@ -38,6 +38,25 @@ extern "C"
       size_t out_size,
       size_t* out_len);
 
+/** @brief Prefix of an MQTT 5 shared subscription filter, `$share/<group>/<filter>`. */
+#define AZ_IOT_TOPIC_FILTER_SHARE_PREFIX "$share/"
+
+  /**
+   * @brief The filter a shared subscription @p topic_filter applies, past `$share/<group>/`.
+   *
+   * @return @p topic_filter itself when it is not shared; NULL when it is malformed: an empty
+   *         group or filter, or a group with `+` or `#`.
+   */
+  const char* az_iot_topic_filter__skip_share(const char* topic_filter);
+
+  /**
+   * @brief Whether MQTT topic filter @p topic_filter matches topic name @p topic.
+   *
+   * A shared filter matches as the filter past `$share/<group>/`. A filter starting with a wildcard
+   * does not match a topic starting with `$` (MQTT 5 section 4.7.2).
+   */
+  bool az_iot_topic_filter__matches(const char* topic_filter, const char* topic);
+
   /**
    * @brief Whether @p first and @p second expand to the same topic with @p device_id.
    *

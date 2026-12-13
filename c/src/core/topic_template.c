@@ -86,6 +86,65 @@ az_iot_result az_iot_topic_template__expand(
   return az_iot_span_writer_end_str(&writer, out_len);
 }
 
+const char* az_iot_topic_filter__skip_share(const char* topic_filter)
+{
+  static const char prefix[] = AZ_IOT_TOPIC_FILTER_SHARE_PREFIX;
+  if (topic_filter == NULL || strncmp(topic_filter, prefix, sizeof(prefix) - 1) != 0)
+  {
+    return topic_filter;
+  }
+  const char* group = topic_filter + sizeof(prefix) - 1;
+  size_t const group_len = strcspn(group, "/+#");
+  if (group_len == 0 || group[group_len] != '/' || group[group_len + 1] == '\0')
+  {
+    return NULL;
+  }
+  return group + group_len + 1;
+}
+
+bool az_iot_topic_filter__matches(const char* topic_filter, const char* topic)
+{
+  const char* filter = az_iot_topic_filter__skip_share(topic_filter);
+  if (filter == NULL || topic == NULL || ((*filter == '+' || *filter == '#') && *topic == '$'))
+  {
+    return false;
+  }
+  for (;;)
+  {
+    if (*filter == '#')
+    {
+      return true;
+    }
+    if (*filter == '+')
+    {
+      topic += strcspn(topic, "/");
+      ++filter;
+    }
+    else
+    {
+      size_t const level_len = strcspn(filter, "/");
+      if (strncmp(filter, topic, level_len) != 0
+          || (topic[level_len] != '\0' && topic[level_len] != '/'))
+      {
+        return false;
+      }
+      filter += level_len;
+      topic += level_len;
+    }
+    if (*filter == '\0')
+    {
+      return *topic == '\0';
+    }
+    if (*topic == '\0')
+    {
+      /* `a/#` also matches `a`. */
+      return strcmp(filter, "/#") == 0;
+    }
+    ++filter;
+    ++topic;
+  }
+}
+
 /** @brief Reads a template's expansion one character at a time. */
 typedef struct topic_template_reader
 {
