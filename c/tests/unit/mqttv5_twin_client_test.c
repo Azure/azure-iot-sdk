@@ -1753,6 +1753,40 @@ static void a_patch_before_the_birth_ack_of_an_announced_version_is_kept(void** 
   assert_int_equal(count_gets(fx), 0);
 }
 
+/* Before the birth-ack after a reconnect: a reattached client, then a reported-only push. */
+static desired_record reattached_record;
+static void reattach_then_push_reported_only(fixture* fx)
+{
+  az_iot_mqttv5_twin_client_deinit(&fx->twin);
+  assert_int_equal(az_iot_mqttv5_twin_client_init(&fx->twin, &fx->conn, &fx->options), AZ_IOT_OK);
+  memset(&reattached_record, 0, sizeof(reattached_record));
+  set_desired(fx, &reattached_record);
+  const uint8_t body[] = { 0x12, 0x0B, 0x08, 0x01, 0x12, 0x07, '{', '"', 'r', '"', ':', '1', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+}
+
+/* A reported-only push before the birth-ack shows no desired version: a client reattached during a
+ * reconnect announcing version 5 still fetches it. */
+static void a_reported_only_push_before_the_birth_ack_still_fetches(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x05, 0x12, 0x07, '{', '"', 's', '"', ':', '5', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  ack_birth(fx, 5, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+
+  drop_session(fx);
+  reopen_with_versions_hooked(fx, 5, 0, reattach_then_push_reported_only);
+  assert_int_equal(count_gets(fx), 1);
+
+  answer_last_get(fx, 5, "{\"s\":5}");
+  assert_int_equal(reattached_record.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
+  assert_int_equal(reattached_record.version, 5);
+}
+
 /* Before the birth is published, even this connection's nonce is not accepted. */
 static void a_push_before_the_birth_is_dropped(void** state)
 {
@@ -4505,6 +4539,8 @@ int main(void)
         teardown),
     cmocka_unit_test_setup_teardown(
         a_patch_before_the_birth_ack_of_an_announced_version_is_kept, setup_push_desired, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_reported_only_push_before_the_birth_ack_still_fetches, setup_push_desired, teardown),
     cmocka_unit_test_setup_teardown(
         a_push_before_the_birth_is_dropped, setup_push_desired, teardown),
     cmocka_unit_test_setup_teardown(

@@ -963,7 +963,10 @@ static void on_twin_push(az_iot_mqttv5_twin_client* t, const az_iot_mqtt_message
     TI(t).reported_properties_device_version = twin.reported.version;
     TI(t).reported_handler(&twin.reported, TI(t).reported_handler_ctx);
   }
-  note_desired_version_seen_on_birth(t, msg, twin.desired.version);
+  if (desired_present)
+  {
+    note_desired_version_seen_on_birth(t, msg, twin.desired.version);
+  }
   deliver_snapshot(t, &twin.desired, msg);
   request_snapshot_if_behind(t);
 }
