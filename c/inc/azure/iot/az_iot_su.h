@@ -866,7 +866,8 @@ extern "C"
      * 1 while in progress, 700 on success, negative on failure. */
     int32_t result_code;
 
-    /* Comma-separated hex codes, e.g. "00000000" or "0x80000001". Never NULL. */
+    /* Comma-separated unsigned hex int32 codes without a "0x" prefix, 1 to 8
+     * digits each, e.g. "0" or "80000001,0". Never NULL or empty. */
     const char* extended_result_codes;
 
     /* Free-form human-readable detail. May be NULL. */
@@ -2243,8 +2244,9 @@ extern "C"
    * @param[out] out_len Bytes written; zero on error. May be NULL.
    * @return AZ_IOT_OK on success.
    * @retval AZ_IOT_ERR_INVALID_ARG Bad arguments, or a report the service would
-   *   refuse (empty `workflow_id`, incomplete `installed_update_id`, or an
-   *   outcome / failure-origin mismatch).
+   *   refuse (empty `workflow_id`, incomplete `installed_update_id`, an
+   *   outcome / failure-origin mismatch, or `extended_result_codes` that are
+   *   empty or not in the form az_iot_su_report describes).
    * @retval AZ_IOT_ERR_NOT_ENOUGH_SPACE The body does not fit @p out_json.
    */
   AZ_NODISCARD az_iot_result az_iot_su_build_report(

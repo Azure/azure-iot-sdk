@@ -11,6 +11,7 @@ on:
   # No workflow-level `paths:` filter: a workflow that never triggers reports no check, which
   # would block a required check. The `changes` job below skips analysis instead.
   pull_request:
+  merge_group:
   schedule:
     - cron: '0 12 * * 1'  # Weekly, Monday 12:00 UTC: new queries run against unchanged code.
   workflow_dispatch:
@@ -42,6 +43,9 @@ jobs:
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         id: filter
         with:
+          # Merge queue runs: the changes since the target branch (empty otherwise: the defaults).
+          base: ${{ github.event.merge_group.base_sha }}
+          ref: ${{ github.event.merge_group.head_sha }}
           predicate-quantifier: every
           filters: |
             dotnet:
@@ -56,7 +60,7 @@ jobs:
   analyze:
     name: analyze (csharp)
     needs: changes
-    if: needs.changes.outputs.dotnet == 'true' || github.event_name != 'pull_request'
+    if: needs.changes.outputs.dotnet == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:

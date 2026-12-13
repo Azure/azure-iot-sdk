@@ -336,6 +336,28 @@ static void hmac_sha256_rejects_bad_arguments(void** state)
 }
 
 /* ------------------------------------------------------------------------- */
+/* random bytes                                                              */
+/* ------------------------------------------------------------------------- */
+
+/* Shipped backends provide a CSPRNG: two 32-byte draws never match, and
+ * nothing outside the requested length is written. */
+static void random_bytes_fills_only_the_requested_length(void** state)
+{
+  (void)state;
+  assert_non_null(g_crypto->random_bytes);
+  uint8_t a[33];
+  uint8_t b[32];
+  memset(a, 0, sizeof(a));
+  assert_int_equal(g_crypto->random_bytes(g_crypto, a, 32), AZ_IOT_OK);
+  assert_int_equal(g_crypto->random_bytes(g_crypto, b, sizeof(b)), AZ_IOT_OK);
+  assert_memory_not_equal(a, b, sizeof(b));
+  assert_int_equal(a[32], 0);
+
+  assert_int_equal(g_crypto->random_bytes(g_crypto, NULL, 0), AZ_IOT_OK);
+  assert_int_equal(g_crypto->random_bytes(g_crypto, NULL, 1), AZ_IOT_ERR_INVALID_ARG);
+}
+
+/* ------------------------------------------------------------------------- */
 /* RS256                                                                     */
 /* ------------------------------------------------------------------------- */
 
@@ -788,6 +810,7 @@ int crypto_contract_run(const char* group_name, const az_iot_crypto* crypto)
     cmocka_unit_test(sha256_rejects_bad_arguments_without_leaking),
     cmocka_unit_test(hmac_sha256_matches_known_answers),
     cmocka_unit_test(hmac_sha256_rejects_bad_arguments),
+    cmocka_unit_test(random_bytes_fills_only_the_requested_length),
     cmocka_unit_test(rs256_accepts_known_good_vectors),
     cmocka_unit_test(microsoft_root_keys_verify_the_root_key_package),
     cmocka_unit_test(rs256_rejects_known_bad_vectors),
