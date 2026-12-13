@@ -64,8 +64,10 @@ the shared MQTTv5 environment has no symmetric-key enrollment group for them.
    Azure identity (IoT Hub, DPS, and ADR/certificate management for CSR).
    `ci-c-e2e` creates its hub and an Event Hubs namespace with local
    authentication disabled. It grants the service connection's principal
-   **IoT Hub Data Contributor** on the hub and **Azure Event Hubs Data Receiver**
-   on the Event Hub, and the hub's identity **Azure Event Hubs Data Sender**.
+   **IoT Hub Data Contributor** on the hub, **Device Provisioning Service Data
+   Contributor** (`dfce44e4-17b7-4bd1-a6d1-04996ec95633`) on the DPS, and **Azure
+   Event Hubs Data Receiver** on the Event Hub, and the hub's identity **Azure
+   Event Hubs Data Sender**.
    The .NET e2e and longhaul pipelines create their hubs with local
    authentication disabled too, and grant that principal **IoT Hub Data
    Contributor** on them; `ci-dotnet-e2e-mqttv5` and the MQTTv5 stage of `longhaul-dotnet` create their MQTTv5 hub with local
@@ -74,6 +76,11 @@ the shared MQTTv5 environment has no symmetric-key enrollment group for them.
    shared MQTTv5 hub and **Key Vault Secrets User** on `sharedKeyVault`. So that principal also needs `Microsoft.Authorization/roleAssignments/write` on
    the test resource groups (for example Owner, User Access Administrator, or
    Role Based Access Control Administrator limited to those roles).
+   If that permission has a role-definition allowlist condition, include the DPS
+   data role in both its request (write) and resource (delete) allowlists, retaining
+   the other roles and restrictions. An Owner or User Access Administrator must
+   update the delegating assignment; an assignment on a shared DPS does not
+   authorize granting the role on a newly provisioned DPS.
    For `ci-c-e2e`, `ci-dotnet` and `ci-dotnet-e2e-csr` pull requests and the ESP32 jobs, it also needs **Key Vault
    Secrets User** on the shared environment's vault (`sharedKeyVault`, default
    `kv-aziotclb`), **IoT Hub Data Contributor** on its hub, **Device Provisioning Service
