@@ -139,6 +139,8 @@ typedef struct queued_event
   MQTTAsync_message* paho_msg;
   /* v5 Content Type (heap copy). */
   char* content_type;
+  /* v5 Response Topic (heap copy). */
+  char* response_topic;
   /* v5 Correlation Data (heap copy). */
   uint8_t* correlation_data;
   size_t correlation_data_len;
@@ -250,6 +252,7 @@ static void q_free(queued_event* n)
     MQTTAsync_freeMessage(&n->paho_msg);
   }
   free(n->content_type);
+  free(n->response_topic);
   free(n->correlation_data);
   free(n->reason_string);
   free(n);
@@ -546,6 +549,22 @@ static void extract_v5_props(queued_event* n, MQTTAsync_message* msg)
   {
     n->content_type = dup_str_n(ct->value.data.data, ct->value.data.len);
     n->msg.content_type = n->content_type;
+  }
+
+  /* Response Topic */
+  MQTTProperty* rt = MQTTProperties_getPropertyAt(props, MQTTPROPERTY_CODE_RESPONSE_TOPIC, 0);
+  if (rt)
+  {
+    n->response_topic = dup_str_n(rt->value.data.data, rt->value.data.len);
+    n->msg.response_topic = n->response_topic;
+  }
+
+  /* Payload Format Indicator */
+  MQTTProperty* pf
+      = MQTTProperties_getPropertyAt(props, MQTTPROPERTY_CODE_PAYLOAD_FORMAT_INDICATOR, 0);
+  if (pf)
+  {
+    n->msg.payload_format_indicator = pf->value.byte;
   }
 
   /* Correlation Data */
@@ -1858,14 +1877,18 @@ static az_iot_result paho_iface_publish(
   paho_msg.qos = (int)msg->qos;
   paho_msg.retained = msg->retain ? 1 : 0;
 
-  /* MQTT v5: attach User Properties, Content Type, Correlation Data,
-   * Message Expiry from the typed message fields. */
+  /* MQTT v5: attach User Properties, Content Type, Response Topic, Payload Format
+   * Indicator, Correlation Data, Message Expiry from the typed message fields. */
   MQTTProperties props = MQTTProperties_initializer;
   if (m->version == AZ_IOT_MQTT_VERSION_5)
   {
-    /* MQTT strings and binary data carry a 2-byte length. */
+    /* MQTT strings and binary data carry a 2-byte length; a Response Topic is a Topic Name. */
     if ((msg->content_type != NULL && strlen(msg->content_type) > UINT16_MAX)
-        || (msg->correlation_data != NULL && msg->correlation_data_len > UINT16_MAX))
+        || (msg->response_topic != NULL
+            && (strlen(msg->response_topic) > UINT16_MAX
+                || strpbrk(msg->response_topic, "+#") != NULL))
+        || (msg->correlation_data != NULL && msg->correlation_data_len > UINT16_MAX)
+        || msg->payload_format_indicator > 1)
     {
       return AZ_IOT_ERR_INVALID_ARG;
     }
@@ -1877,6 +1900,21 @@ static az_iot_result paho_iface_publish(
       p.value.data.data = (char*)(uintptr_t)msg->content_type;
       p.value.data.len = (int)strlen(msg->content_type);
       added = MQTTProperties_add(&props, &p) == 0;
+    }
+    if (is_nonempty_cstr(msg->response_topic))
+    {
+      MQTTProperty p;
+      p.identifier = MQTTPROPERTY_CODE_RESPONSE_TOPIC;
+      p.value.data.data = (char*)(uintptr_t)msg->response_topic;
+      p.value.data.len = (int)strlen(msg->response_topic);
+      added = added && MQTTProperties_add(&props, &p) == 0;
+    }
+    if (msg->payload_format_indicator != 0)
+    {
+      MQTTProperty p;
+      p.identifier = MQTTPROPERTY_CODE_PAYLOAD_FORMAT_INDICATOR;
+      p.value.byte = msg->payload_format_indicator;
+      added = added && MQTTProperties_add(&props, &p) == 0;
     }
     if (msg->correlation_data && msg->correlation_data_len > 0)
     {

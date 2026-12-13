@@ -122,8 +122,8 @@ void* mock_paho_disconnected_context(void);
  * threads without the mock itself becoming the race under investigation.
  * Call with count 0 to go back to reporting no properties.
  *
- * MQTTProperties_add() stays a no-op that stores nothing (outbound), so the
- * outbound path makes no allocations for the no-op MQTTProperties_free() to leak. */
+ * MQTTProperties_add() (outbound) only records a shallow copy, so the outbound path makes no
+ * allocations for the no-op MQTTProperties_free() to leak. */
 void mock_paho_set_inbound_user_properties(const char* const* pairs, int count);
 
 /** @brief An MQTTProperties over the table set by mock_paho_set_inbound_user_properties(), for an
@@ -132,6 +132,14 @@ MQTTProperties mock_paho_inbound_properties(void);
 
 /** @brief Make the @p call-th MQTTProperties_add() from now (0 first) fail; -1: never. */
 void mock_paho_set_properties_add_fail_at(int call);
+
+/** @brief The last property with @p identifier added by MQTTProperties_add() since
+ * mock_paho_reset() or mock_paho_clear_added_properties(); NULL: none. Its data points at the
+ * caller's storage. */
+const MQTTProperty* mock_paho_added_property(enum MQTTPropertyCodes identifier);
+
+/** @brief Forgets the properties added so far. */
+void mock_paho_clear_added_properties(void);
 
 /** @brief MQTTAsync_sendMessage() calls since mock_paho_reset(). */
 int mock_paho_send_calls(void);

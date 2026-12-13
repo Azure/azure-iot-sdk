@@ -644,10 +644,12 @@ static void a_failed_property_add_fails_the_publish(void** state)
   az_iot_mqtt_message msg = { 0 };
   msg.topic = "t";
   msg.content_type = "text/plain";
+  msg.response_topic = "reply/to";
+  msg.payload_format_indicator = 1;
   msg.user_properties = az_iot_mqtt_user_properties_from_array(props, 2);
 
-  /* 0: Content Type; 1, 2: the User Properties. */
-  for (int fail_at = 0; fail_at < 3; ++fail_at)
+  /* 0: Content Type; 1: Response Topic; 2: Payload Format Indicator; 3, 4: the User Properties. */
+  for (int fail_at = 0; fail_at < 5; ++fail_at)
   {
     mock_paho_set_properties_add_fail_at(fail_at);
     int const sent = mock_paho_send_calls();
@@ -666,6 +668,134 @@ static void a_failed_property_add_fails_the_publish(void** state)
   assert_int_equal(f.client->iface->publish(f.client, &msg, NULL), AZ_IOT_ERR_INVALID_ARG);
   assert_int_equal(mock_paho_send_calls(), sent + 1);
 
+  fixture_teardown(&f);
+}
+
+/** @brief The v5 message fields an inbound message carried, copied while it is delivered. */
+typedef struct
+{
+  int messages;
+  bool retain;
+  uint8_t payload_format_indicator;
+  char response_topic[16];
+  char content_type[16];
+} message_fields_seen;
+
+static void copy_optional_text(char* dst, size_t size, const char* src)
+{
+  dst[0] = '\0';
+  if (src != NULL && strlen(src) < size)
+  {
+    memcpy(dst, src, strlen(src) + 1);
+  }
+}
+
+static void on_event_record_message_fields(const az_iot_mqtt_event* evt, void* ctx)
+{
+  message_fields_seen* s = (message_fields_seen*)ctx;
+  if (evt->kind != AZ_IOT_MQTT_EVT_MESSAGE)
+  {
+    return;
+  }
+  s->messages++;
+  s->retain = evt->message->retain;
+  s->payload_format_indicator = evt->message->payload_format_indicator;
+  copy_optional_text(s->response_topic, sizeof(s->response_topic), evt->message->response_topic);
+  copy_optional_text(s->content_type, sizeof(s->content_type), evt->message->content_type);
+}
+
+/* An inbound message's Retain flag, Response Topic and Payload Format Indicator reach the
+ * application, the strings copied: the delivered message outlives Paho's. */
+static void inbound_retain_response_topic_and_payload_format_are_delivered(void** state)
+{
+  (void)state;
+  race_fixture f;
+  fixture_setup(&f);
+  message_fields_seen seen = { 0 };
+  f.client->iface->set_inbound_cb(f.client, on_event_record_message_fields, &seen);
+
+  char response_topic[] = "reply/to";
+  char content_type[] = "text/plain";
+  MQTTProperty props[3];
+  memset(props, 0, sizeof(props));
+  props[0].identifier = MQTTPROPERTY_CODE_RESPONSE_TOPIC;
+  props[0].value.data.data = response_topic;
+  props[0].value.data.len = 5; /* Length-delimited: "reply", not NUL-terminated. */
+  props[1].identifier = MQTTPROPERTY_CODE_PAYLOAD_FORMAT_INDICATOR;
+  props[1].value.byte = 1;
+  props[2].identifier = MQTTPROPERTY_CODE_CONTENT_TYPE;
+  props[2].value.data.data = content_type;
+  props[2].value.data.len = (int)strlen(content_type);
+
+  static const MQTTAsync_message initializer = MQTTAsync_message_initializer;
+  MQTTAsync_message* msg = (MQTTAsync_message*)malloc(sizeof(*msg));
+  assert_non_null(msg);
+  *msg = initializer;
+  msg->retained = 1;
+  msg->properties.count = 3;
+  msg->properties.max_count = 3;
+  msg->properties.array = props;
+  MQTTAsync_messageArrived* arrived = mock_paho_message_arrived();
+  (void)arrived(mock_paho_callback_context(), (char*)(uintptr_t) "race/topic", 10, msg);
+  memset(response_topic, 'x', sizeof(response_topic) - 1); /* Paho's copy is gone. */
+  assert_int_equal(f.client->iface->process_loop(f.client, 0), AZ_IOT_OK);
+
+  assert_int_equal(seen.messages, 1);
+  assert_true(seen.retain);
+  assert_int_equal(seen.payload_format_indicator, 1);
+  assert_string_equal(seen.response_topic, "reply");
+  assert_string_equal(seen.content_type, "text/plain");
+
+  /* Absent: no Response Topic, indicator 0, Retain clear. */
+  memset(&seen, 0, sizeof(seen));
+  msg = (MQTTAsync_message*)malloc(sizeof(*msg));
+  assert_non_null(msg);
+  *msg = initializer;
+  (void)arrived(mock_paho_callback_context(), (char*)(uintptr_t) "race/topic", 10, msg);
+  assert_int_equal(f.client->iface->process_loop(f.client, 0), AZ_IOT_OK);
+  assert_int_equal(seen.messages, 1);
+  assert_false(seen.retain);
+  assert_int_equal(seen.payload_format_indicator, 0);
+  assert_string_equal(seen.response_topic, "");
+  fixture_teardown(&f);
+}
+
+/* A publish carries its Response Topic and Payload Format Indicator; an indicator other than 0 or
+ * 1, or a Response Topic with a wildcard, is refused before anything is sent. */
+static void publish_sends_response_topic_and_payload_format(void** state)
+{
+  (void)state;
+  race_fixture f;
+  fixture_setup(&f);
+
+  az_iot_mqtt_message msg = { 0 };
+  msg.topic = "t";
+  msg.response_topic = "reply/to";
+  msg.payload_format_indicator = 1;
+  mock_paho_clear_added_properties();
+  assert_int_equal(f.client->iface->publish(f.client, &msg, NULL), AZ_IOT_OK);
+  const MQTTProperty* rt = mock_paho_added_property(MQTTPROPERTY_CODE_RESPONSE_TOPIC);
+  assert_non_null(rt);
+  assert_int_equal(rt->value.data.len, 8);
+  assert_memory_equal(rt->value.data.data, "reply/to", 8);
+  const MQTTProperty* pf = mock_paho_added_property(MQTTPROPERTY_CODE_PAYLOAD_FORMAT_INDICATOR);
+  assert_non_null(pf);
+  assert_int_equal(pf->value.byte, 1);
+
+  /* Indicator 0 (unspecified) is not sent. */
+  msg.payload_format_indicator = 0;
+  mock_paho_clear_added_properties();
+  assert_int_equal(f.client->iface->publish(f.client, &msg, NULL), AZ_IOT_OK);
+  assert_null(mock_paho_added_property(MQTTPROPERTY_CODE_PAYLOAD_FORMAT_INDICATOR));
+
+  int const sent = mock_paho_send_calls();
+  msg.payload_format_indicator = 2;
+  assert_int_equal(f.client->iface->publish(f.client, &msg, NULL), AZ_IOT_ERR_INVALID_ARG);
+  assert_int_equal(mock_paho_send_calls(), sent);
+  msg.payload_format_indicator = 0;
+  msg.response_topic = "reply/+";
+  assert_int_equal(f.client->iface->publish(f.client, &msg, NULL), AZ_IOT_ERR_INVALID_ARG);
+  assert_int_equal(mock_paho_send_calls(), sent);
   fixture_teardown(&f);
 }
 
@@ -757,6 +887,8 @@ int main(void)
     cmocka_unit_test(inbound_user_properties_are_not_capped),
     cmocka_unit_test(malformed_inbound_properties_are_reported),
     cmocka_unit_test(a_failed_property_add_fails_the_publish),
+    cmocka_unit_test(inbound_retain_response_topic_and_payload_format_are_delivered),
+    cmocka_unit_test(publish_sends_response_topic_and_payload_format),
     cmocka_unit_test(an_event_arriving_during_the_wait_is_dispatched_before_return),
     cmocka_unit_test(an_event_wakes_the_wait_before_its_timeout),
     cmocka_unit_test(a_disconnect_reason_string_is_kept_up_to_its_bound),
