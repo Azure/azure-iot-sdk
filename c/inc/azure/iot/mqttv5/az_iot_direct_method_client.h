@@ -259,8 +259,7 @@ extern "C"
    * same error is returned when an mqttv3 client is already attached.
    *
    * Takes one feature client, one feature observer (identity changes) and one inbound handler of
-   * the connection; no PUBACK slots, since every message is QoS 0. Returns AZ_IOT_ERR_BUSY when
-   * called from a connection state callback.
+   * the connection; no PUBACK slots, since every message is QoS 0.
    *
    * @p options is read during the call only; its workspace is used until deinit(). Returns
    * AZ_IOT_ERR_INVALID_ARG when @p options is NULL, a limit is above its maximum or the workspace
