@@ -10,9 +10,10 @@
 #                              its regular-route offer is staged once its device has registered, by
 #                              the suite itself (c/tests/e2e/scripts/su-e2e-offer.ps1)
 # and the c/samples/software_update/pc samples (job samples_su; c/tests/e2e/tests/
-# e2e_samples_test.c, label samples_su), each on its own new device and its own staged offer
-# (SuE2E.psm1 SAMPLE_*), built with their pipeline hooks: each runs until its update's final report
-# is settled, then the service's result for its device is checked.
+# e2e_samples_test.c, label samples_su), each with its own staged offer (SuE2E.psm1 SAMPLE_*), on a
+# new device: the onboarding sample on its own, the regular-route samples one at a time on one they
+# share, whose ADR group they reuse; built with their pipeline hooks: each runs until its update's
+# final report is settled, then the service's result for its device is checked.
 # then checks what the service recorded for each device and offer. The offers job stages the
 # standing offers (staged once per version of the code that defines them and reused by every run;
 # c/tests/e2e/scripts/SuE2E.psm1); the e2e_su job runs on Linux and on Windows (MSVC; Paho over
@@ -237,6 +238,8 @@ jobs:
     displayName: Software updates samples
     dependsOn: offers
     timeoutInMinutes: 170
+    # Room for the always() group deletion (up to 15 min) after a timeout or cancellation.
+    cancelTimeoutInMinutes: 15
     strategy:
       matrix:
         Linux_paho:
@@ -330,6 +333,20 @@ jobs:
           E2E_PRESET: $(preset)
           E2E_SAMPLES_ADAPTER: $(adapter)
           E2E_OS_TAG: $(osTag)
+      # Also after a failure, timeout or cancellation: the group counts toward the namespace's 100.
+      - task: AzureCLI@2
+        displayName: Delete the samples' device group
+        condition: always()
+        timeoutInMinutes: 15
+        inputs:
+          azureSubscription: ${{ parameters.azureServiceConnection }}
+          scriptType: pscore
+          scriptLocation: scriptPath
+          scriptPath: .azure-pipelines/scripts/run-c-e2e-adu.ps1
+          arguments: -Step RemoveSampleGroup
+          visibleAzLogin: false
+        env:
+          E2E_SHARED_KEY_VAULT: $(sharedKeyVault)
       - task: PublishTestResults@2
         displayName: Publish test results
         condition: succeededOrFailed()
