@@ -33,7 +33,8 @@ hub: the e2e and CSR filters exclude tests with trait `Hub=MQTTv5`. MQTTv5 IoT h
 tests run in `ci-dotnet-e2e-mqttv5.yml` (pull requests and merge queue entries against the shared MQTTv5 environment of
 `ci-c-e2e-mqttv5`, whose `E2E-MQTTV5-SHARED-IOTHUB-HOSTNAME`, `-DPS-CS`, `-ID-SCOPE` and `-DPS-HOST`
 secrets `scripts/run-mqttv5-e2e.ps1` reads; daily at 11:45 UTC on `releases/public-preview` and
-manual runs against MQTTv5 resources provisioned per run; parameter `environment`), and the
+manual runs against MQTTv5 resources provisioned per run, a hub and a DPS with local authentication disabled whose
+service APIs the tests call with the service connection's Microsoft Entra sign-in; parameter `environment`), and the
 MQTTv5 longhaul scenarios in `longhaul-dotnet.yml` (`templates/jobs-e2e-mqttv5.yml`, `suite: longhaul`). The MQTTv5
 certificate-management cases run in no pipeline:
 the shared MQTTv5 environment has no symmetric-key enrollment group for them.
