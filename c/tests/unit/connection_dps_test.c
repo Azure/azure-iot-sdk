@@ -3772,6 +3772,7 @@ static void reassignment_to_another_generation_drops_the_old_filters(void** stat
           "$iothub/twin/res/#",
           AZ_IOT_MQTT_QOS_1,
           &owner,
+          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
@@ -3802,6 +3803,46 @@ static void reassignment_to_another_generation_drops_the_old_filters(void** stat
     assert_null(strstr(call->topic, "$iothub/"));
   }
 
+  profile_fixture_close(&pf);
+}
+
+/** @brief Records the result a dropped FAILS_SELF filter's owner is given. */
+static void record_subscription_result(
+    const char* topic_filter,
+    az_iot_result reason,
+    int32_t protocol_code,
+    const char* reason_string,
+    size_t reason_string_len,
+    const void* owner)
+{
+  (void)topic_filter;
+  (void)protocol_code;
+  (void)reason_string;
+  (void)reason_string_len;
+  *(az_iot_result*)(uintptr_t)owner = reason;
+}
+
+/* An application filter dropped by a reassignment is gone for good, so its owner is told. */
+static void reassignment_to_another_generation_reports_the_dropped_application_filter(void** state)
+{
+  (void)state;
+  az_iot_result reported = AZ_IOT_OK;
+  profile_fixture pf = { 0 };
+  profile_fixture_open(&pf);
+  assert_int_equal(
+      az_iot_connection_client__add_subscription_on_connect(
+          &pf.c,
+          "app/#",
+          AZ_IOT_MQTT_QOS_1,
+          &reported,
+          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
+          AZ_IOT_SUBSCRIPTION_FAILS_SELF,
+          record_subscription_result),
+      AZ_IOT_OK);
+
+  profile_assign(&pf, k_assigned_mqtt_v5);
+
+  assert_int_equal(reported, AZ_IOT_ERR_NOT_SUPPORTED);
   profile_fixture_close(&pf);
 }
 
@@ -3837,6 +3878,7 @@ static void removal_on_mqttv5_unsubscribes_only_the_owners_filter(void** state)
           "ih/assigned-device/dev/twin/desired",
           AZ_IOT_MQTT_QOS_1,
           &owner,
+          AZ_IOT_CONNECTION_PROFILE_MQTT_V5,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
@@ -7088,6 +7130,7 @@ int main(void)
     cmocka_unit_test(init_rejects_a_connection_profile_the_sdk_cannot_speak),
     cmocka_unit_test(init_rejects_an_incomplete_crypto_backend),
     cmocka_unit_test(reassignment_to_another_generation_drops_the_old_filters),
+    cmocka_unit_test(reassignment_to_another_generation_reports_the_dropped_application_filter),
     cmocka_unit_test(removal_on_mqttv5_unsubscribes_only_the_owners_filter),
     /* close() during provisioning */
     cmocka_unit_test_setup_teardown(close_during_provisioning_returns_to_idle, setup, teardown),

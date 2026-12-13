@@ -48,6 +48,7 @@
 #include "az_iot_e2e_service.h"
 #include "e2e_device.h"
 #include "e2e_log.h"
+#include "internal/connection_client_internal.h"
 
 /* ---- timing budgets ------------------------------------------------------- */
 #define E2E_TELEMETRY_TIMEOUT_S 90 /* publish + EH-side receive               */
@@ -107,13 +108,13 @@ static uint8_t g_twin_workspace[AZ_IOT_MQTTV3_TWIN_CLIENT_WORKSPACE_SIZE(1)];
 /* Advance the device MQTT stack for a single slice. */
 static void device_do_work(e2e_fixture* fx, int ms) { e2e_device_do_work(&fx->dev, ms); }
 
-/* Whether the hub session is CONNECTED with every SUBSCRIBE acknowledged. A teardown or a SUBACK
- * timeout also clears the pending count, so CONNECTED is checked too. */
+/* Whether the hub session is CONNECTED with every SUBSCRIBE acknowledged. A teardown also clears
+ * the in-flight count, so CONNECTED is checked too. */
 static bool subscriptions_live(e2e_fixture* fx)
 {
   return az_iot_connection_client_get_state(&fx->dev.conn, AZ_IOT_CONN_SCOPE_HUB)
       == AZ_IOT_CONN_STATE_CONNECTED
-      && fx->dev.conn.subscription_gate.pending_count == 0;
+      && az_iot_connection_client__subscriptions_in_flight(&fx->dev.conn) == 0;
 }
 
 /* Pump until the device's subscriptions are live, so a message the cloud sends next reaches one.
@@ -135,7 +136,7 @@ static bool wait_for_subscription_acks(e2e_fixture* fx)
       E2E_SUBACK_TIMEOUT_S,
       az_iot_connection_state_to_string(
           az_iot_connection_client_get_state(&fx->dev.conn, AZ_IOT_CONN_SCOPE_HUB)),
-      fx->dev.conn.subscription_gate.pending_count);
+      az_iot_connection_client__subscriptions_in_flight(&fx->dev.conn));
   return false;
 }
 

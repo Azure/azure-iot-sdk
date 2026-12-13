@@ -300,8 +300,10 @@ Four rules that hold everywhere:
   from a device-authored will message, and taking the slot would deny the application its own
   "device went away" signal. It is never put on a provisioning session, whatever that session's
   lifetime: nothing consumes a will published there.
-- **`Session Present` drives no decision.** It is not exposed to the application; on `HUB_MQTT_V5` it
-  is carried on the birth message as a diagnostic. No feature client tears down state because of it.
+- **`Session Present` drives only the subscription registry.** It is not exposed to the application;
+  on `HUB_MQTT_V5` it is also carried on the birth message as a diagnostic. On `HUB_MQTT_V5` a kept
+  session keeps the registry's granted filters, so they are not subscribed again (§5.3); mqttv3
+  re-subscribes them either way. No feature client tears down state because of it.
 - A Will Delay only means something while the session is alive, so on `HUB_MQTT_V5` the session expiry
   is raised to cover a delay longer than it; MQTT 5 ends the delay at whichever comes first.
 
@@ -563,7 +565,7 @@ checked before backoff is scheduled.
 
 | Item | Preserved | Behaviour |
 | --- | --- | --- |
-| Persistent subscriptions | Yes | Re-issued on reconnect. Every required filter must be SUBACKed before `CONNECTED`; a missing SUBACK expires on the configured deadline and retries as a transient failure. |
+| Persistent subscriptions | Yes | Each entry is a state machine (`az_iot_connection_subscription_state`): owed (`TO_SUBSCRIBE`, `TO_UNSUBSCRIBE`), in flight (`SUBSCRIBING`, `UNSUBSCRIBING`) or `SUBSCRIBED`. A session end makes every in-flight entry owed again. A CONNACK without Session Present forgets withdrawn entries and owes every live one; with Session Present an mqttv5 session keeps its `SUBSCRIBED` entries and an mqttv3 one re-subscribes them anyway. A session whose CONNACK was never applied (refused, ignored after `close()`) leaves what the broker holds unknown, so its granted entries are owed again. Every `FAILS_SESSION` filter must be SUBACKed before `CONNECTED`; a missing SUBACK expires on the configured deadline and retries as a transient failure. A withdrawn mqttv5 entry the broker may hold keeps its slot until its UNSUBSCRIBE is acknowledged, or until a fresh session makes it moot; an mqttv3 one is freed at once while offline. `{deviceId}` in a filter is expanded when it is written. |
 | Assigned hub host / device id | Yes | Cached after the first DPS assignment. |
 | Connection profile | Yes | Re-resolved from the new assignment. A change of generation faults with `AZ_IOT_ERR_CONNECTION_PROFILE_MISMATCH`; the application rebuilds its feature clients (§4). |
 | Operational certificate | Yes | Owned by the certificate provider, reloaded on each attempt. |
@@ -971,7 +973,7 @@ a slow path. Constants are `#ifndef`-guarded and can be raised at build time, ex
 | --- | --- | --- | --- |
 | `limits.max_pending_publishes` | 16 | QoS-1 publishes awaiting a PUBACK **with an ack callback**: per-feature-client reservations plus a shared pool | `AZ_IOT_ERR_BUSY` when the caller's pool is full — nothing is sent; a reservation that does not fit fails with `AZ_IOT_ERR_NOT_ENOUGH_SPACE`, one whose slots publishes in flight occupy with `AZ_IOT_ERR_BUSY` |
 | `limits.max_persistent_subscriptions` | 8 | Persistent subscription registry | `AZ_IOT_ERR_NOT_ENOUGH_SPACE` |
-| `AZ_IOT_PERSISTENT_SUB_TOPIC_MAX` | 128 | Persistent topic-filter string | `AZ_IOT_ERR_INVALID_ARG` |
+| `AZ_IOT_PERSISTENT_SUB_TOPIC_MAX` | 257 | Persistent topic-filter string | `AZ_IOT_ERR_INVALID_ARG` |
 | `limits.max_feature_observers` | 10 | Feature-client observers: state, session end, publish completion, tick (re-adding the same `(cb, user_ctx)` replaces its events) | `AZ_IOT_ERR_NOT_ENOUGH_SPACE` |
 | `limits.max_inbound_handlers` | 8 | Inbound dispatch table ([az_iot_dispatch.h](../../inc/azure/iot/az_iot_dispatch.h)) | `AZ_IOT_ERR_NOT_SUPPORTED` |
 | `AZ_IOT_DISPATCH_PREFIX_MAX` | 128 | Dispatch topic prefix | `AZ_IOT_ERR_NOT_SUPPORTED` |
@@ -1087,12 +1089,13 @@ connection client itself, or a feature client.
 
 The gate is **implemented**. `begin_feature_subscriptions()` issues every persistent filter, tracks
 the packet ids of the ones scoped `AZ_IOT_SUBSCRIPTION_FAILS_SESSION`, and `announce_connected()`
-runs only once none are outstanding. Each entry declares its own blast radius at registration:
+runs only once none are outstanding. Filters registered after that are written at once; the gate
+stays open until the session ends. Each entry declares its own blast radius at registration:
 
 | Scope | Meaning | On refusal |
 | --- | --- | --- |
 | `AZ_IOT_SUBSCRIPTION_FAILS_SESSION` | The session cannot function without this filter — a feature client's own control-plane topic. | The connect fails. |
-| `AZ_IOT_SUBSCRIPTION_FAILS_SELF` | Only the owner is affected — an application-supplied topic. | The entry is dropped, its owner is told through `on_failed`, the connection stays up. |
+| `AZ_IOT_SUBSCRIPTION_FAILS_SELF` | Only the owner is affected — an application-supplied topic. | A refusal drops the entry and tells its owner through `on_result`; the connection stays up. A grant is reported too. 
 
 On MQTTv5 there is usually nothing to gate: the five per-feature filters were dropped in favour of the
 single `ih/{device_id}/dev/#` presence wildcard, which the birth handshake already waits for. The
@@ -1104,12 +1107,16 @@ registry carries MQTTv3 feature filters and application custom topics.
 | SUBACK | Refused on a `FAILS_SESSION` filter, code the broker will repeat | `AZ_IOT_ERR_SUBSCRIPTION_REFUSED` | `az_iot_mqtt_suback_result()` | `fail_subscription_restore()` → **`DEFER_FAULT`, even with a policy configured** | The one failure that is terminal regardless of policy. Reconnecting would re-issue the same filter and be refused again. |
 | SUBACK | Refused on a `FAILS_SESSION` filter, transient code (`0x80`, `0x83`, `0x97`) | `AZ_IOT_ERR_MQTT` | `az_iot_mqtt_suback_result()` | `DEFER_RECONNECT`, or `DEFER_FAULT` with no policy | Correctly separated from the row above. |
 | SUBACK | v5 refusal on a `FAILS_SESSION` filter carrying a Reason String | as for its code | adapter | as for its code; the Reason String becomes `error->message` (source `MQTT`), truncated to 128 bytes | Both adapters report it, except az_mqtt for an ack it holds past the receive buffer. |
-| SUBACK | Refused on a `FAILS_SELF` filter | `AZ_IOT_ERR_SUBSCRIPTION_REFUSED` or `AZ_IOT_ERR_MQTT` | `report_and_drop_subscription()` | the entry is dropped, `on_failed(topic, reason, protocol_code, reason_string, reason_string_len, owner)` fires with the SUBACK's Reason String, the connection stays up | The entry is released *before* the callback, so a callback that re-registers immediately claims the slot and goes live in the same session. |
+| SUBACK | Granted on a `FAILS_SELF` filter | `AZ_IOT_OK` | `settle_subscribe_ack()` | `on_result(topic, AZ_IOT_OK, granted_qos, ...)` | The granted QoS is the SUBACK code. |
+| SUBACK | Refused on a `FAILS_SELF` filter | `AZ_IOT_ERR_SUBSCRIPTION_REFUSED` | `settle_failed_self_subscription()` | the entry is dropped, `on_result(topic, reason, protocol_code, reason_string, reason_string_len, owner)` fires with the SUBACK's Reason String, the connection stays up | The entry is released *before* the callback, so a callback that re-registers immediately claims the slot and goes live in the same session. If the broker held an earlier grant of the filter (a QoS change, say), an UNSUBSCRIBE withdraws it. |
+| SUBACK | Any other error on a `FAILS_SELF` filter (transient code, or the adapter's own failure) | `AZ_IOT_ERR_MQTT` | `settle_failed_self_subscription()` | `on_result` fires; the entry is kept and subscribed again on the next session | Not the broker's verdict on the filter. Paho reports a local failure this way, so dropping on it would lose filters the broker never saw. |
+| UNSUBACK | Accepted | `AZ_IOT_OK` | `settle_unsubscribe_ack()` | the entry is freed | |
+| UNSUBACK | Failed | `AZ_IOT_ERR_MQTT` | `settle_unsubscribe_ack()` | the UNSUBSCRIBE is owed again, and sent on the next session that keeps this one | |
 | SUBSCRIBE | The subscribe call fails synchronously | the adapter's result | connection client | scoped the same way its refusal would be | A SUBSCRIBE that could not be written is not treated more leniently than one the broker refused. |
 | SUBACK | No SUBACK within `subscription_ack_timeout_seconds` (default 60) | `AZ_IOT_ERR_TIMEOUT` | connection client | `DEFER_RECONNECT` — transient, so a policy retries it | The gate is cleared first, so the next attempt starts a fresh batch. |
-| Registry | Persistent-subscription registry full (9th filter) | `AZ_IOT_ERR_NOT_ENOUGH_SPACE` | connection client | the registration call fails; the connection is unaffected | Correctly Contained. |
-| Registry | Topic filter longer than 127 bytes | `AZ_IOT_ERR_INVALID_ARG` | connection client | as above | Rejected before the transport is touched; never truncated. |
-| SUBACK | Packet id the gate never tracked | ignored | `subscription_gate_settle()` | logged at debug | An ack for a SUBSCRIBE this connection never issued, or one left over from a session that has gone. There is no owner to tell and nothing to release. |
+| Registry | Persistent-subscription registry full (one past `limits.max_persistent_subscriptions`, 8 by default) | `AZ_IOT_ERR_NOT_ENOUGH_SPACE` | connection client | the registration call fails; the connection is unaffected | An entry whose UNSUBSCRIBE is already written is reused first; its UNSUBACK is then ignored. |
+| Registry | Topic filter longer than 256 bytes | `AZ_IOT_ERR_INVALID_ARG` | connection client | as above | Rejected before the transport is touched; never truncated. |
+| SUBACK, UNSUBACK | Packet id no entry is waiting on | ignored | `settle_subscribe_ack()`, `settle_unsubscribe_ack()` | logged at debug | An ack for a SUBSCRIBE this connection never issued, or one left over from a session that has gone. There is no owner to tell and nothing to release. |
 
 #### 9.5.7 Phase 7 — steady state
 
@@ -1201,6 +1208,10 @@ reports the result, and the raw string stays readable.
   operational flow over DPS; there is no hub channel.
 - **The reconnection policy is parameters only.** A caller cannot supply its own backoff
   function.
+- **A restart forgets withdrawn filters.** The registry is not persisted, so a device that
+  restarts and resumes a kept mqttv5 session (Session Present 1) does not know which filters the
+  broker still holds from before; one the application no longer registers stays subscribed until
+  the broker session expires.
 
 ---
 

@@ -1831,6 +1831,7 @@ static void with_push_desired_a_replaced_twin_is_settled_by_a_push(void** state)
           "ih/ut-device/dev/other",
           AZ_IOT_MQTT_QOS_1,
           fx,
+          AZ_IOT_CONNECTION_PROFILE_MQTT_V5,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
@@ -1870,6 +1871,7 @@ static void a_push_before_connected_is_not_overwritten_by_the_birth_ack(void** s
           "ih/ut-device/dev/other",
           AZ_IOT_MQTT_QOS_1,
           fx,
+          AZ_IOT_CONNECTION_PROFILE_MQTT_V5,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
@@ -1957,6 +1959,7 @@ static void with_push_desired_a_gap_before_connected_is_fetched(void** state)
           "ih/ut-device/dev/other",
           AZ_IOT_MQTT_QOS_1,
           fx,
+          AZ_IOT_CONNECTION_PROFILE_MQTT_V5,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
