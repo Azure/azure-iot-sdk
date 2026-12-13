@@ -14,6 +14,12 @@
   `az_iot_mqttv5_twin_client_set_reported_handler()` and `az_iot_mqttv5_twin_reported_callback`
   are removed. Message types are `twin-get:1` and `twin-reported-patch:1`. With a desired handler,
   the twin client fetches the desired snapshot after each connect.
+  `az_iot_mqttv5_twin_client_patch_reported_if_match()` is removed: the client sets `if_match`
+  itself (reading the reported version first when it has none) and holds one reported patch, which
+  it sends again, unchanged, after a timeout or a reconnect until the service answers; another
+  patch returns `AZ_IOT_ERR_BUSY` meanwhile, and one over 32 KiB `AZ_IOT_ERR_INVALID_ARG`.
+  Concurrent GETs share one GET on the wire. Unanswered requests are sent again after 5 to 15
+  minutes. `limits.max_pending_requests` counts GETs only.
 - The samples' MQTT receive buffer is 160 KiB, the smallest Maximum Packet Size an mqttv5 hub
   allows.
 

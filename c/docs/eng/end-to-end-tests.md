@@ -182,8 +182,9 @@ is no `IOTHUB_SERVICE_ACCESS_TOKEN`) and `AZ_IOT_TRUSTED_CA`):
 - [`e2e_mqttv5_twin_test.c`](../../tests/e2e/tests/e2e_mqttv5_twin_test.c) — desired properties
   patched through the service REST API. With a desired handler set, the connect GET delivers a
   snapshot and each change made while connected arrives as a patch. Reported patches are acked with the version the REST twin shows; a
-  null member deletes; a stale `if_match`, non-JSON and a 40 KiB patch are refused without losing
-  the session. GET returns both sections, or the selected ones, omitting a payload whose version
+  null member deletes; consecutive patches apply at consecutive versions (the client's `if_match`);
+  non-JSON is refused by the service and a 40 KiB patch locally (`AZ_IOT_ERR_INVALID_ARG`), without
+  losing the session. GET returns both sections, or the selected ones, omitting a payload whose version
   `if_not_match` names. A desired
   change made offline, or before a late handler is set, arrives as a snapshot. A second connection
   with the same identity evicts the session: a GET in flight completes with an error and a desired

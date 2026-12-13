@@ -14,7 +14,7 @@ a property (PATCH), and closes. For a device that must serve either generation, 
 - Builds its client before `open()`: an mqttv5 client records the generation it needs instead of reading it from a live connection.
 - GET returns the desired and reported sections separately, each with its own version.
 - PATCH reports the service's verdict as well as a transport status. A patch can complete and still be refused (another writer moved the version first), so the run succeeds only when the verdict is OK.
-- The client encodes patches into an application-supplied buffer. `az_iot_connection_client_do_work()` times its requests out.
+- The client encodes patches into an application-supplied buffer and sets their `if_match` itself. `az_iot_connection_client_do_work()` times GETs out; an unanswered patch is sent again, unchanged, until the service answers.
 - Platforms: Linux and Windows.
 
 ## Service requirements

@@ -5,20 +5,19 @@
 /* SPDX-License-Identifier: MIT */
 /**
  * @file
- * @brief MQTT v5 (MQTTv5 hub) twin client.
+ * @brief MQTT v5 (MQTTv5 hub) twin client, hub protocol 2.0.
+ *
+ * Application GETs share one GET on the wire; each completes once, with the
+ * service's answer, AZ_IOT_ERR_TIMEOUT after its request timeout, or an error.
+ * One reported patch is unacknowledged at a time; the client sends it with
+ * `if_match` set to the last known reported version, sends it again (same
+ * `if_match` and payload) after a timeout or a reconnect until the service
+ * answers, and completes it once with the outcome. Unanswered requests are sent
+ * again on the twin spec's escalating 5-15 min schedule.
  *
  * Desired properties reach the handler as a
  * @ref AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT (full document) whenever the device
- * is behind, then as each in-order @ref AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH. The
- * client fetches a snapshot on hub CONNECTED and when a GET, a patch or a probe
- * shows it behind. It holds no twin content, only versions.
- *
- * GET and reported patches are requests: each completes exactly once, with the
- * service's answer, AZ_IOT_ERR_TIMEOUT, or AZ_IOT_ERR_NOT_CONNECTED, timed from
- * the call. A GET waits for a connection, and one unanswered when its session ends
- * is sent again on the next. A reported patch is sent at once or refused, and one
- * unanswered when its session ends fails with AZ_IOT_ERR_NOT_CONNECTED: it may
- * have been applied. az_iot_connection_client_do_work() times them out.
+ * is behind, then as each in-order @ref AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH.
  */
 #ifndef AZ_IOT_MQTTV5_TWIN_CLIENT_H
 #define AZ_IOT_MQTTV5_TWIN_CLIENT_H
@@ -28,6 +27,7 @@
 #include <stdint.h>
 
 #include "azure/iot/az_iot_connection_client.h"
+#include "azure/iot/az_iot_deadline.h"
 #include "azure/iot/az_iot_delivery_tracker.h"
 #include "azure/iot/az_iot_message.h"
 #include "azure/iot/az_iot_result.h"
@@ -59,23 +59,32 @@ extern "C"
     az_iot_mqttv5_twin_section reported;
   } az_iot_mqttv5_twin_state;
 
-  /** @brief The service's verdict on a reported patch. */
+  /**
+   * @brief The service's verdict on a reported patch.
+   *
+   * The client handles the others itself and reports only OK, VERSION_MISMATCH,
+   * PAYLOAD_INVALID and PAYLOAD_TOO_LARGE.
+   */
   typedef enum az_iot_mqttv5_twin_patch_status
   {
     AZ_IOT_MQTTV5_TWIN_PATCH_UNSPECIFIED = 0,
     AZ_IOT_MQTTV5_TWIN_PATCH_OK = 1,
-    /** `if_match` was not the current version; another writer was first. */
+    /** The reported section changed in a way the patch does not explain (another writer, or
+     * the device was re-created); not applied. Merge against a fresh GET and patch again. */
     AZ_IOT_MQTTV5_TWIN_PATCH_VERSION_MISMATCH = 2,
     AZ_IOT_MQTTV5_TWIN_PATCH_PAYLOAD_INVALID = 3,
     AZ_IOT_MQTTV5_TWIN_PATCH_PAYLOAD_TOO_LARGE = 4,
-    AZ_IOT_MQTTV5_TWIN_PATCH_INTERNAL_ERROR = 5
+    /** Outcome unknown; the client sends the patch again. */
+    AZ_IOT_MQTTV5_TWIN_PATCH_INTERNAL_ERROR = 5,
+    /** Reserved; handled as INTERNAL_ERROR. */
+    AZ_IOT_MQTTV5_TWIN_PATCH_THROTTLED = 6
   } az_iot_mqttv5_twin_patch_status;
 
   /** @brief Outcome of a reported patch. */
   typedef struct az_iot_mqttv5_twin_patch_result
   {
     az_iot_mqttv5_twin_patch_status status;
-    /** New reported version on OK; the unchanged current one otherwise. */
+    /** New reported version on OK; the current one otherwise (0: unknown). */
     uint64_t version;
   } az_iot_mqttv5_twin_patch_result;
 
@@ -91,6 +100,8 @@ extern "C"
   /** @brief Selects the sections a GET returns. */
   typedef enum az_iot_mqttv5_twin_sections
   {
+    /** Both versions, no payload. */
+    AZ_IOT_MQTTV5_TWIN_SECTIONS_UNSPECIFIED = 0,
     AZ_IOT_MQTTV5_TWIN_SECTIONS_DESIRED = 1,
     AZ_IOT_MQTTV5_TWIN_SECTIONS_REPORTED = 2,
     AZ_IOT_MQTTV5_TWIN_SECTIONS_BOTH = 3
@@ -109,9 +120,12 @@ extern "C"
   /**
    * @brief Delivers a GET result.
    *
-   * @param status   AZ_IOT_OK, AZ_IOT_ERR_TIMEOUT, AZ_IOT_ERR_NOT_CONNECTED, or
-   *                 AZ_IOT_ERR_PROTOCOL for an unreadable response.
-   * @param twin     The sections; NULL unless @p status is AZ_IOT_OK.
+   * @param status   AZ_IOT_OK; AZ_IOT_ERR_TIMEOUT after the request timeout;
+   *                 AZ_IOT_ERR_PROTOCOL for an unreadable response;
+   *                 AZ_IOT_ERR_NOT_CONNECTED when the device identity changed;
+   *                 AZ_IOT_ERR_NOT_ENOUGH_SPACE when the GET cannot be sent.
+   * @param twin     The sections asked for; a payload is NULL when not asked for or
+   *                 its if-not-match matched. NULL unless @p status is AZ_IOT_OK.
    * @param user_ctx Context given to the GET call.
    */
   typedef void (*az_iot_mqttv5_twin_get_callback)(
@@ -122,9 +136,12 @@ extern "C"
   /**
    * @brief Delivers a reported-patch outcome.
    *
-   * @param status   As for az_iot_mqttv5_twin_get_callback. AZ_IOT_OK means the
-   *                 service answered; @p result says whether it applied the patch.
-   * @param result   The verdict; NULL unless @p status is AZ_IOT_OK.
+   * @param status   AZ_IOT_OK: the outcome is known, see @p result.
+   *                 AZ_IOT_ERR_NOT_CONNECTED: the device identity changed; the patch
+   *                 may have been applied.
+   *                 AZ_IOT_ERR_NOT_ENOUGH_SPACE: the patch cannot be sent.
+   * @param result   OK, VERSION_MISMATCH, PAYLOAD_INVALID or PAYLOAD_TOO_LARGE; NULL
+   *                 unless @p status is AZ_IOT_OK.
    * @param user_ctx Context given to the patch call.
    */
   typedef void (*az_iot_mqttv5_twin_patch_ack_callback)(
@@ -155,6 +172,9 @@ extern "C"
 /** @brief Size of a twin MQTT v5 Correlation Data value: a binary UUID. */
 #define AZ_IOT_MQTTV5_TWIN_CORRELATION_ID_LEN 16u
 
+/** @brief Largest reported patch payload (twin spec section 9.1: 32 KiB). */
+#define AZ_IOT_MQTTV5_TWIN_REPORTED_PATCH_MAX 32768u
+
 /** @brief Default for az_iot_mqttv5_twin_client_set_request_timeout(). */
 #define AZ_IOT_MQTTV5_TWIN_REQUEST_TIMEOUT_MS_DEFAULT 60000u
 
@@ -164,34 +184,36 @@ extern "C"
 /** @brief Largest encoded GET body: three varint fields. */
 #define AZ_IOT_MQTTV5_TWIN_GET_BODY_MAX 33u
 
-  /** @brief A twin request held for its tracker entry. Internal; treat as opaque. */
-  typedef struct az_iot_mqttv5_twin_request
+  /** @brief An application GET waiting for its answer. Internal; treat as opaque. */
+  typedef struct az_iot_mqttv5_twin_get_waiter
   {
-    int kind; /* internal enum; 0: none */
-    uint8_t correlation_id[AZ_IOT_MQTTV5_TWIN_CORRELATION_ID_LEN];
-    az_iot_mqttv5_twin_get_options get_options; /* GET */
-    size_t patch_length; /* Reported patch: bytes framed in the encode buffer. */
-    bool sent;
-    union
-    {
-      az_iot_mqttv5_twin_get_callback get_cb;
-      az_iot_mqttv5_twin_patch_ack_callback patch_cb;
-    } cb;
+    az_iot_mqttv5_twin_get_options options;
+    az_iot_mqttv5_twin_get_callback callback;
     void* user_ctx;
-  } az_iot_mqttv5_twin_request;
+    az_iot_deadline deadline; /* Ends it with AZ_IOT_ERR_TIMEOUT. */
+    az_iot_result failure; /* Set: completes with this error on the next pass. */
+    bool in_use;
+    bool attached; /* The GET on the wire answers it. */
+  } az_iot_mqttv5_twin_get_waiter;
+
+  /** @brief One twin request on the wire and its resend schedule. Internal; treat as opaque. */
+  typedef struct az_iot_mqttv5_twin_wire_request
+  {
+    uint8_t correlation_id[AZ_IOT_MQTTV5_TWIN_CORRELATION_ID_LEN];
+    az_iot_deadline resend_deadline; /* Sent again when it passes. */
+    uint32_t consecutive_timeouts; /* Since its last answer; sets the twin spec 4.6 attempt. */
+    bool live; /* Holds its tracker entry: queued or sent, unanswered. */
+  } az_iot_mqttv5_twin_wire_request;
 
 /**
  * @brief Workspace bytes for @p max_pending_requests, as a constant expression for static arrays.
  * Pass the default written out in place of 0. Equal to
- * az_iot_mqttv5_twin_client_get_workspace_size() for the same value. Holds one request more than
- * @p max_pending_requests: the client's own snapshot GET.
+ * az_iot_mqttv5_twin_client_get_workspace_size() for the same value.
  */
-#define AZ_IOT_MQTTV5_TWIN_CLIENT_WORKSPACE_SIZE(max_pending_requests)             \
-  (15u                                                                             \
-   + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                                     \
-       ((size_t)(max_pending_requests) + 1u) * sizeof(az_iot_mqttv5_twin_request)) \
-   + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                                     \
-       ((size_t)(max_pending_requests) + 1u) * sizeof(az_iot_delivery_tracker_entry)))
+#define AZ_IOT_MQTTV5_TWIN_CLIENT_WORKSPACE_SIZE(max_pending_requests) \
+  (15u                                                                 \
+   + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                         \
+       (size_t)(max_pending_requests) * sizeof(az_iot_mqttv5_twin_get_waiter)))
 
 /** @brief Workspace bytes for the default limits, as a constant expression for static arrays. */
 #define AZ_IOT_MQTTV5_TWIN_CLIENT_DEFAULT_WORKSPACE_SIZE \
@@ -200,9 +222,10 @@ extern "C"
   /** @brief Options for az_iot_mqttv5_twin_client_init(). */
   typedef struct az_iot_mqttv5_twin_client_options
   {
-    /** Request counts; 0 fields select the defaults. */
+    /** max_pending_requests counts application GETs (one reported patch is held besides); 0
+     * fields select the defaults. */
     az_iot_twin_client_limits limits;
-    /** Required. The client's requests, owned by the client until deinit(), which wipes it. At
+    /** Required. The client's pending GETs, owned by the client until deinit(), which wipes it. At
      * least az_iot_mqttv5_twin_client_get_workspace_size(&limits) bytes, any alignment. */
     uint8_t* workspace;
     size_t workspace_size; /**< Bytes in workspace. */
@@ -231,30 +254,54 @@ extern "C"
       uint64_t desired_properties_service_version;
       /* Version of the last desired delivery to the handler; 0 before the first. */
       uint64_t desired_properties_device_version;
-      /* The handler's state belongs to a previous identity; only a snapshot may follow. */
-      bool desired_snapshot_required;
-      /* A patch or probe showed the device behind before hub CONNECTED. */
-      bool desired_catch_up_pending;
-      /* Service's reported version; the default `if_match`. */
-      uint64_t reported_properties_service_version;
-      az_span encode_buffer;
-      uint32_t request_timeout_ms;
-      /* The request each tracker entry holds (index = entry), in the workspace. Kind 0: none. */
-      az_iot_mqttv5_twin_request* requests;
+      /* The handler is behind: a desired GET is needed. */
+      bool desired_get_needed;
+      /* Last known reported version (R_local); 0: unknown. */
+      uint64_t reported_version;
+      /* Counts changes of reported_version and new reported-version needs, so a GET
+       * response that predates one is told apart. */
+      uint32_t reported_generation;
+      /* conn's identity change count this client has handled. */
+      uint32_t identity_changes_seen;
+
+      /* The GET on the wire: what it asks for and which needs it answers. */
+      az_iot_mqttv5_twin_wire_request get;
+      az_iot_mqttv5_twin_get_options get_options;
+      uint32_t get_reported_generation;
+      az_iot_deadline get_attach_deadline; /* New needs join it only before this. */
+      bool get_answers_desired_need;
+      bool get_answers_reported_need;
+
+      /* The unacknowledged reported patch, framed in encode_buffer. */
+      az_iot_mqttv5_twin_wire_request patch;
+      az_iot_mqttv5_twin_patch_ack_callback patch_callback;
+      void* patch_user_ctx;
+      size_t patch_framed_length; /* Bytes of field 2 (payload) in encode_buffer. */
+      uint64_t patch_if_match; /* 0: waits for a GET to learn it. */
+      az_iot_result patch_completion_status;
+      az_iot_mqttv5_twin_patch_result patch_completion_result;
+      bool patch_active;
+      bool patch_needs_reported_version; /* A GET answers before it is sent again. */
+      bool patch_ever_sent;
+      bool patch_immediate_resend_used;
+      bool patch_completed; /* Its callback runs on the next pass. */
+      bool patch_call_in_progress; /* Inside az_iot_mqttv5_twin_client_patch_reported(). */
+
+      az_iot_mqttv5_twin_get_waiter* waiters; /* In the workspace. */
       size_t max_pending_requests;
-      /* Requests and tracker entries: max_pending_requests plus the snapshot GET. */
-      size_t tracked_message_count;
       uint8_t* workspace;
       size_t workspace_size;
-      size_t submitting_entry; /* The entry being submitted, while submit_in_progress. */
-      bool submit_in_progress;
-      az_iot_result
-          submit_failure; /* How the submitted request ended during submit; OK: it did not. */
+      az_span encode_buffer;
+      uint32_t request_timeout_ms;
+      bool processing; /* A pass is running; nested calls only change state. */
+      bool work_pending; /* Another pass is needed. */
       /* Where encode() builds the message the tracker sends next. */
       char outbound_topic[AZ_IOT_MQTTV5_TWIN_TOPIC_MAX];
       uint8_t get_body[AZ_IOT_MQTTV5_TWIN_GET_BODY_MAX];
       az_iot_mqtt_user_property outbound_type;
       az_iot_delivery_tracker tracker;
+      /* Entry 0: the GET; entry 1: the reported patch. */
+      az_iot_delivery_tracker_entry tracker_entries[2];
     } _internal;
   } az_iot_mqttv5_twin_client;
 
@@ -286,7 +333,11 @@ extern "C"
       az_iot_connection_client* conn,
       const az_iot_mqttv5_twin_client_options* options);
 
-  /** @brief Detach from the connection, wipe the workspace and zero @p client. */
+  /**
+   * @brief Detach from the connection, wipe the workspace and zero @p client.
+   *
+   * Pending GETs and the reported patch are dropped without their callbacks.
+   */
   void az_iot_mqttv5_twin_client_deinit(az_iot_mqttv5_twin_client* client);
 
   /** @brief Returns GET options for both sections with no filters. */
@@ -295,12 +346,11 @@ extern "C"
   /**
    * @brief Request both twin sections.
    *
-   * Sent now, or once connected; sent again on the next session if its session ends
-   * unanswered.
+   * Sent now, or once connected. Concurrent GETs share one GET on the wire.
    *
-   * @return AZ_IOT_ERR_NOT_SUPPORTED when limits.max_pending_requests requests are in flight;
-   *         AZ_IOT_ERR_NOT_CONNECTED before the device id is known.
-   *         AZ_IOT_ERR_BUSY from a twin callback run by another request call.
+   * @return AZ_IOT_ERR_NOT_SUPPORTED when limits.max_pending_requests GETs are waiting;
+   *         AZ_IOT_ERR_NOT_CONNECTED before the device id is known;
+   *         AZ_IOT_ERR_NOT_INITIALIZED when a callback run by the call deinitialized @p twin.
    */
   AZ_NODISCARD az_iot_result az_iot_mqttv5_twin_client_get(
       az_iot_mqttv5_twin_client* twin,
@@ -321,28 +371,23 @@ extern "C"
   /**
    * @brief Merge @p patch into the reported section.
    *
-   * Sends the service's last known reported version as `if_match`, so a write
-   * that raced another writer is refused with VERSION_MISMATCH. That version
-   * is learned from GET and patch responses.
+   * One patch at a time. The client sends it with `if_match` set to the last known reported
+   * version, first fetching that version when it has none. It sends the same patch again
+   * after a timeout, a reconnect or a service error until the service answers; @p cb then
+   * runs exactly once. Made while disconnected, it is sent once connected.
+   * az_iot_mqttv5_twin_client_deinit() drops it without calling @p cb.
    *
-   * @return AZ_IOT_ERR_NOT_ENOUGH_SPACE when no encode buffer is set or the
-   *         framed patch does not fit, or the adapter cannot send it;
-   *         AZ_IOT_ERR_NOT_CONNECTED when not connected; AZ_IOT_ERR_BUSY when the
-   *         connection could not send it now. Nothing is sent on an error.
+   * @return AZ_IOT_ERR_INVALID_ARG for a NULL @p twin, a NULL @p patch with a length, or
+   *         @p patch_len above AZ_IOT_MQTTV5_TWIN_REPORTED_PATCH_MAX;
+   *         AZ_IOT_ERR_BUSY while an earlier patch is unacknowledged (possibly for long);
+   *         AZ_IOT_ERR_NOT_ENOUGH_SPACE when no encode buffer is set, the framed patch does
+   *         not fit it, or the patch cannot be sent;
+   *         AZ_IOT_ERR_NOT_CONNECTED before the device id is known;
+   *         AZ_IOT_ERR_NOT_INITIALIZED when a callback run by the call deinitialized @p twin.
+   *         @p cb does not run on an error.
    */
   AZ_NODISCARD az_iot_result az_iot_mqttv5_twin_client_patch_reported(
       az_iot_mqttv5_twin_client* twin,
-      const uint8_t* patch,
-      size_t patch_len,
-      az_iot_mqttv5_twin_patch_ack_callback cb,
-      void* user_ctx);
-
-  /**
-   * @brief As az_iot_mqttv5_twin_client_patch_reported(), with an explicit @p if_match.
-   */
-  AZ_NODISCARD az_iot_result az_iot_mqttv5_twin_client_patch_reported_if_match(
-      az_iot_mqttv5_twin_client* twin,
-      uint64_t if_match,
       const uint8_t* patch,
       size_t patch_len,
       az_iot_mqttv5_twin_patch_ack_callback cb,
@@ -365,29 +410,29 @@ extern "C"
    * @brief Provide the buffer reported patches are framed in.
    *
    * Borrowed; must outlive the client. Size it to the largest patch plus
-   * AZ_IOT_MQTTV5_TWIN_ENCODE_OVERHEAD. Free for reuse once the patch call returns.
+   * AZ_IOT_MQTTV5_TWIN_ENCODE_OVERHEAD. Held while a patch is unacknowledged.
    * AZ_SPAN_EMPTY removes it.
    *
    * @return AZ_IOT_ERR_INVALID_ARG for a negative size, or a non-empty span with a NULL pointer.
    * @return AZ_IOT_ERR_NOT_ENOUGH_SPACE when smaller than the framing alone.
-   * @return AZ_IOT_ERR_BUSY from a twin callback run by another request call.
+   * @return AZ_IOT_ERR_BUSY while a patch is unacknowledged.
    */
   az_iot_result az_iot_mqttv5_twin_client_set_encode_buffer(
       az_iot_mqttv5_twin_client* twin,
       az_span buffer);
 
   /**
-   * @brief How long a request made after this call waits for its response, from the call,
-   *        before completing with AZ_IOT_ERR_TIMEOUT. 0 selects
-   *        AZ_IOT_MQTTV5_TWIN_REQUEST_TIMEOUT_MS_DEFAULT.
+   * @brief How long a GET made after this call waits for its answer, from the call, before
+   *        completing with AZ_IOT_ERR_TIMEOUT. 0 selects
+   *        AZ_IOT_MQTTV5_TWIN_REQUEST_TIMEOUT_MS_DEFAULT. Reported patches have no timeout.
    */
   az_iot_result az_iot_mqttv5_twin_client_set_request_timeout(
       az_iot_mqttv5_twin_client* twin,
       uint32_t timeout_ms);
 
   /**
-   * @brief Expire requests past their timeout now. Optional:
-   *        az_iot_connection_client_do_work() expires them on time.
+   * @brief Complete GETs past their timeout and send what is due now. Optional:
+   *        az_iot_connection_client_do_work() does it on time.
    */
   az_iot_result az_iot_mqttv5_twin_client_do_work(az_iot_mqttv5_twin_client* twin);
 

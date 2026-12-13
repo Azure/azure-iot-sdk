@@ -337,12 +337,12 @@ What survives a reconnect:
 | Kept | Lost |
 | --- | --- |
 | The hub assignment and connection profile | In-flight QoS 1 publishes that were not yet acknowledged |
-| Subscriptions registered by feature clients | Pending twin reported-property patches, and mqttv3 direct-method invocations not yet answered |
+| Subscriptions registered by feature clients | mqttv3 pending twin reported-property patches, and mqttv3 direct-method invocations not yet answered |
 | The operational certificate | Desired-property updates sent while disconnected (mqttv3). Call the twin client's `get()` to resynchronize. |
 | Software update progress and unsent reports | |
 
-Re-send the publishes and patches once the connection is back. The SDK resends pending twin get
-requests and mqttv5 direct-method responses itself: see
+Re-send the publishes and mqttv3 patches once the connection is back. The SDK resends pending
+twin get requests, the mqttv5 reported patch and mqttv5 direct-method responses itself: see
 [Resumed sessions and retries](#resumed-sessions-and-retries).
 
 ## Network: WebSockets and proxies
@@ -406,9 +406,10 @@ with `message_store_size` 0, `init()` fails with `AZ_IOT_ERR_INVALID_ARG` unless
 on it and not yet confirmed (by a PUBACK or a response) is retried on a later session by the
 layer above, as a new PUBLISH:
 
-- the application: telemetry and custom-topic publishes, and twin reported-property patches
-  (the service may have applied them), complete with `AZ_IOT_ERR_NOT_CONNECTED`;
-- the SDK: twin get requests and mqttv5 direct-method responses are resent.
+- the application: telemetry and custom-topic publishes, and mqttv3 twin reported-property
+  patches (the service may have applied them), complete with `AZ_IOT_ERR_NOT_CONNECTED`;
+- the SDK: twin get requests, the mqttv5 reported patch (with the same `if_match`, so the service
+  applies it at most once) and mqttv5 direct-method responses are resent.
 
 This deliberately deviates from MQTT section 4.4, `MQTT-4.4.0-1`
 ([3.1.1](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html),
