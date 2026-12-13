@@ -1004,9 +1004,15 @@ function Remove-SuE2EGroupJobs {
         if (-not $jobs) { return }
         if ((Get-Date) -gt $deadline) { throw "Jobs $($jobs -join ', ') still target $GroupResourceId after $Minutes min" }
         Write-Host "Deleting job(s) $($jobs -join ', ') on $GroupResourceId"
-        # A job being deleted may still be listed, or refuse another delete: listed again.
-        try { Remove-SuE2EOfferItems -Config $Config -Offers @($jobs | ForEach-Object { @{ Job = $_ } }) }
-        catch { Write-Host "Not deleted yet: $_" }
+        # Not awaited: the listing above waits, within -Minutes. A job being deleted may still be
+        # listed, or refuse another delete.
+        foreach ($job in $jobs) {
+            try {
+                Invoke-SuE2ERest -Method Delete -Resource $script:ArmScope `
+                    -Uri "$(Get-SuE2EJobsUri $Config)/$($job)?api-version=$script:ApiVersion" | Out-Null
+            }
+            catch { Write-Host "Job $job not deleted yet: $_" }
+        }
         Start-Sleep -Seconds 10
     }
 }
