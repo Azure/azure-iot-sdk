@@ -17,7 +17,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         /// The MQTT 5 protocol version that this SDK implements, sent as the "api-version" key of the CONNECT user name.
         /// </summary>
         // TODO: The service has not decided the protocol 2.0 api-version value yet. Replace this placeholder once it has.
-        internal const string ProtocolApiVersion = "2026-12-01";
+        internal const string ProtocolApiVersion = "2027-01-01";
 
         /// <summary>
         /// The smallest Maximum Packet Size that the device may announce in its CONNECT. It holds a full direct method request
@@ -348,7 +348,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
             string correlationId = Convert.ToHexStringLower(connectionNonce.ToByteArray(bigEndian: true));
             Trace.TraceInformation("Connecting to IoT hub with correlation ID {0}", correlationId);
 
-            // Should look something like "correlationId=4f3c2a1b9d8e47f0a1b2c3d4e5f60718&api-version=2026-12-01&clientVersion=csharp%2F1.42.0"
+            // Should look something like "correlationId=4f3c2a1b9d8e47f0a1b2c3d4e5f60718&api-version=2027-01-01&clientVersion=csharp%2F1.42.0"
             string username = $"correlationId={Uri.EscapeDataString(correlationId)}"
                 + $"&api-version={Uri.EscapeDataString(ProtocolApiVersion)}"
                 + $"&clientVersion={Uri.EscapeDataString($"csharp/{GetPackageVersion()}")}";
