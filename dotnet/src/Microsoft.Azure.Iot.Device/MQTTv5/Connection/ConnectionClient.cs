@@ -28,19 +28,19 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         private readonly bool _receiveDesiredPropertyUpdates;
         private readonly uint _sessionExpiryInterval;
 
-        // Guards CurrentConnectionNonce, _presenceEstablishedNonce and _subscribeRecheck.
+        // Guards CurrentConnectionCorrelationId, _presenceEstablishedCorrelationId and _subscribeRecheck.
         private readonly object _presenceLock = new();
 
         /// <summary>
         /// The correlation ID sent in the CONNECT user name of the current (or most recent) connection attempt. A new one is
         /// made for each attempt. IoT hub only uses it to correlate logs, but this SDK also uses it to identify the connection.
         /// </summary>
-        internal Guid? CurrentConnectionNonce { get; private set; }
+        internal Guid? CurrentConnectionCorrelationId { get; private set; }
 
-        Guid? IConnectionClient.ConnectionNonce => CurrentConnectionNonce;
+        Guid? IConnectionClient.ConnectionCorrelationId => CurrentConnectionCorrelationId;
 
         // The connection attempt whose device presence flow completed, if it is still the current one.
-        private Guid? _presenceEstablishedNonce;
+        private Guid? _presenceEstablishedCorrelationId;
 
         // Set when a connection skipped its SUBSCRIBE, so that a twin request timeout on it can check the subscription
         // once (see RecheckDeviceSubscriptionAsync). Cleared once that check starts, or when the connection is replaced.
@@ -93,7 +93,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
             {
                 lock (_presenceLock)
                 {
-                    return _presenceEstablishedNonce != null && _presenceEstablishedNonce == CurrentConnectionNonce;
+                    return _presenceEstablishedCorrelationId != null && _presenceEstablishedCorrelationId == CurrentConnectionCorrelationId;
                 }
             }
         }
@@ -127,7 +127,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         {
             lock (_presenceLock)
             {
-                _presenceEstablishedNonce = null;
+                _presenceEstablishedCorrelationId = null;
                 _subscribeRecheck = null;
             }
         }
@@ -194,9 +194,9 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
 
             // Read this connection's per-attempt state before the first await. The connection layer raises ConnectedAsync
             // (and the handlers run synchronously up to here) before it can start another CONNECT attempt, whose
-            // ConnectingAsync would replace the nonce and the subscribed snapshot.
-            Debug.Assert(CurrentConnectionNonce != null);
-            Guid connectNonce = CurrentConnectionNonce!.Value;
+            // ConnectingAsync would replace the correlation ID and the subscribed snapshot.
+            Debug.Assert(CurrentConnectionCorrelationId != null);
+            Guid connectCorrelationId = CurrentConnectionCorrelationId!.Value;
             bool elideSubscribe = presenceOwner.TryElideDevicePresenceSubscribe(connack);
 
             // Subscribe-elide: skip the SUBSCRIBE only when the resumed session is known to still hold the subscriptions.
@@ -209,19 +209,19 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
             cancellationToken.ThrowIfCancellationRequested();
             lock (_presenceLock)
             {
-                if (CurrentConnectionNonce != connectNonce)
+                if (CurrentConnectionCorrelationId != connectCorrelationId)
                 {
                     // A newer connection attempt already replaced this one.
                     return;
                 }
 
-                _presenceEstablishedNonce = connectNonce;
+                _presenceEstablishedCorrelationId = connectCorrelationId;
                 _subscribeRecheck = elideSubscribe
-                    ? new SubscribeRecheck(connectNonce, connection, deviceId, presenceOwner)
+                    ? new SubscribeRecheck(connectCorrelationId, connection, deviceId, presenceOwner)
                     : null;
             }
 
-            Trace.TraceInformation("Device presence established for connection {0}.", connectNonce);
+            Trace.TraceInformation("Device presence established for connection {0}.", connectCorrelationId);
             RaiseDevicePresenceEstablished();
             await RaiseDevicePresenceFlowCompletedAsync(new());
         }
@@ -303,7 +303,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
             lock (_presenceLock)
             {
                 recheck = _subscribeRecheck;
-                if (recheck == null || recheck.ConnectionNonce != CurrentConnectionNonce)
+                if (recheck == null || recheck.ConnectionCorrelationId != CurrentConnectionCorrelationId)
                 {
                     return;
                 }
@@ -328,24 +328,24 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
 
         // What a connection that skipped its SUBSCRIBE needs to subscribe again.
         private sealed record SubscribeRecheck(
-            Guid ConnectionNonce,
+            Guid ConnectionCorrelationId,
             MqttConnectionManager Connection,
             string DeviceId,
             AbstractConnectionClient PresenceOwner);
 
         internal override MqttConnect IotHubMqttConnectOverride(MqttConnect connect)
         {
-            Guid connectionNonce = Guid.NewGuid();
+            Guid connectionCorrelationId = Guid.NewGuid();
             lock (_presenceLock)
             {
                 // Unique per connection attempt, not per successful connection.
-                CurrentConnectionNonce = connectionNonce;
-                _presenceEstablishedNonce = null;
+                CurrentConnectionCorrelationId = connectionCorrelationId;
+                _presenceEstablishedCorrelationId = null;
                 _subscribeRecheck = null;
             }
 
             // The service's auth webhook expects exactly 32 lowercase hex characters.
-            string correlationId = Convert.ToHexStringLower(connectionNonce.ToByteArray(bigEndian: true));
+            string correlationId = Convert.ToHexStringLower(connectionCorrelationId.ToByteArray(bigEndian: true));
             Trace.TraceInformation("Connecting to IoT hub with correlation ID {0}", correlationId);
 
             // Should look something like "correlationId=4f3c2a1b9d8e47f0a1b2c3d4e5f60718&api-version=2027-01-01&clientVersion=csharp%2F1.42.0"

@@ -30,12 +30,12 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         /// <summary>Whether the connection client is connected or reconnecting. False simulates an explicit disconnect.</summary>
         public bool IsConnectionTargetSet { get; set; } = true;
 
-        /// <summary>The connection nonce returned to feature clients. Null simulates a connection client that does not expose it.</summary>
-        public Guid? ConnectionNonce { get; set; }
+        /// <summary>The connection correlation ID returned to feature clients. Null simulates a connection client that does not expose it.</summary>
+        public Guid? ConnectionCorrelationId { get; set; }
 
-        Guid? global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.ConnectionNonce => ConnectionNonce;
+        Guid? global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.ConnectionCorrelationId => ConnectionCorrelationId;
 
-        Guid? global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.ConnectionNonce => ConnectionNonce;
+        Guid? global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.ConnectionCorrelationId => ConnectionCorrelationId;
 
         /// <summary>Whether twin clients process desired patches and get the desired properties upon connecting. False simulates pull mode.</summary>
         public bool IsDesiredUpdatesEnabled { get; set; } = true;
@@ -156,15 +156,15 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         /// Simulate the device presence flow completing on a new connection: like the connection client, publishes held
         /// since the connection was lost are sent on the new connection, and feature clients start their per-connection work.
         /// </summary>
-        public Guid SimulateDevicePresenceEstablished(Guid? connectionNonce = null)
+        public Guid SimulateDevicePresenceEstablished(Guid? correlationId = null)
         {
-            Guid nonce = connectionNonce ?? Guid.NewGuid();
-            ConnectionNonce = nonce;
+            Guid connectionCorrelationId = correlationId ?? Guid.NewGuid();
+            ConnectionCorrelationId = connectionCorrelationId;
             IsConnectionTargetSet = true;
             IsDevicePresenceEstablished = true;
             DevicePresenceEstablished?.Invoke();
             ReleaseHeldPublishes();
-            return nonce;
+            return connectionCorrelationId;
         }
 
         private void ReleaseHeldPublishes()

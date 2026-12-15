@@ -39,7 +39,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
         /// A local ID of the current (or most recent) connection attempt to IoT hub (for an MQTTv5 IoT hub, the correlationId
         /// sent in the CONNECT username). Null if it is not known.
         /// </summary>
-        internal Guid? ConnectionNonce => null;
+        internal Guid? ConnectionCorrelationId => null;
 
         /// <summary>
         /// The HTTP proxy that feature clients send their HTTPS requests through, or null to use the system's default proxy

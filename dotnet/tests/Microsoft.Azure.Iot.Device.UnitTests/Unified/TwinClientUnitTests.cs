@@ -73,7 +73,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             connection.SimulateConnectionLost();
             Assert.False(getTask.IsCompleted);
 
-            connection.ConnectionNonce = Guid.NewGuid();
+            connection.ConnectionCorrelationId = Guid.NewGuid();
             sent.SetResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success });
             await RespondClassicAsync(connection, getPublish, 200, payload: ClassicTwin(5, "{}", 7, "{}"));
             Assert.Equal(5ul, (await getTask).DesiredVersion);
@@ -568,7 +568,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             Task<DeviceTwin> getTask = twinClient.GetTwinAsync(TestContext.Current.CancellationToken);
             await heldPublishStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
             connection.SimulateConnectionLost();
-            connection.ConnectionNonce = Guid.NewGuid();
+            connection.ConnectionCorrelationId = Guid.NewGuid();
             connection.SimulateDevicePresenceEstablished();
 
             // The connect sync sends a new attempt, so the held one must never be sent as well.
@@ -639,7 +639,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             await ReceiveClassicDesiredPatchAsync(connection, 3, "{\"fanSpeed\":3}");
             MqttPublish resyncGet = await connection.WaitForPublishedMessagesAsync(publishCount + 1);
             Task<DeviceTwin> getTask = twinClient.GetTwinAsync(TestContext.Current.CancellationToken);
-            connection.ConnectionNonce = Guid.NewGuid();
+            connection.ConnectionCorrelationId = Guid.NewGuid();
 
             await RespondClassicAsync(connection, resyncGet, 200, payload: ClassicTwin(3, "{\"fanSpeed\":3}", 1, "{}"));
             Assert.False(getTask.IsCompleted);
@@ -676,7 +676,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             Task<DeviceTwin> getTask = twinClient.GetTwinAsync(TestContext.Current.CancellationToken);
 
             // A patch on the next connection replaces the resync before the previous connection's response is handled.
-            connection.ConnectionNonce = Guid.NewGuid();
+            connection.ConnectionCorrelationId = Guid.NewGuid();
             await ReceiveClassicDesiredPatchAsync(connection, 5, "{\"fanSpeed\":5}");
             await RespondClassicAsync(connection, resyncGet, 200, payload: ClassicTwin(3, "{\"fanSpeed\":3}", 1, "{}"));
 
@@ -706,7 +706,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             MqttPublish getPublish = await connection.WaitForPublishedMessagesAsync(publishCount + 1);
 
             // The device reconnects after the response arrived, but before it is checked against the connection.
-            twinClient.GetTwinResponseReceived = () => connection.ConnectionNonce = Guid.NewGuid();
+            twinClient.GetTwinResponseReceived = () => connection.ConnectionCorrelationId = Guid.NewGuid();
             await RespondClassicAsync(connection, getPublish, 200, payload: ClassicTwin(1, "{}", 7, "{\"temperature\":20}"));
 
             Assert.False(getTask.IsCompleted);
@@ -1070,11 +1070,11 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         [Fact]
         public async Task UpdateReportedPropertiesAsync_MqttV5_SendsConditionalPatchOnceDevicePresenceIsEstablished()
         {
-            Guid nonce = Guid.NewGuid();
+            Guid connectionCorrelationId = Guid.NewGuid();
             MockFeatureConnectionClient connection = new()
             {
                 CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-                ConnectionNonce = nonce,
+                ConnectionCorrelationId = connectionCorrelationId,
             };
             AnswerMqttv5TwinGets(connection, desiredVersion: 1, desiredPayload: "{}", reportedVersion: 2);
             using TwinClient twinClient = new(connection);
@@ -1082,7 +1082,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             Task<ReportedPatchResponse> patchTask = twinClient.UpdateReportedPropertiesAsync(new JsonObject() { ["temperature"] = 25 }, TestContext.Current.CancellationToken);
             Assert.Empty(connection.PublishedMessages);
 
-            connection.SimulateDevicePresenceEstablished(nonce);
+            connection.SimulateDevicePresenceEstablished(connectionCorrelationId);
 
             MqttPublish patchPublish = await connection.WaitForPublishedMessagesAsync(2);
             Assert.Equal("twin-reported-patch:1", GetMqttv5Type(patchPublish));
@@ -1098,18 +1098,18 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         [Fact]
         public async Task TwinPushReceived_MqttV5_IsRaisedWithTheDesiredPropertiesFetchedOnConnect()
         {
-            Guid nonce = Guid.NewGuid();
+            Guid connectionCorrelationId = Guid.NewGuid();
             MockFeatureConnectionClient connection = new()
             {
                 CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-                ConnectionNonce = nonce,
+                ConnectionCorrelationId = connectionCorrelationId,
             };
             AnswerMqttv5TwinGets(connection, desiredVersion: 4, desiredPayload: "{\"fanSpeed\":40}", reportedVersion: 1);
             using TwinClient twinClient = new(connection);
             TaskCompletionSource<TwinPushReceivedEventArgs> received = new(TaskCreationOptions.RunContinuationsAsynchronously);
             twinClient.TwinPushReceived += args => received.TrySetResult(args);
 
-            connection.SimulateDevicePresenceEstablished(nonce);
+            connection.SimulateDevicePresenceEstablished(connectionCorrelationId);
 
             TwinPushReceivedEventArgs args = await received.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
             Assert.Equal(4ul, args.Desired!.PropertiesVersion);
@@ -1178,14 +1178,14 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             Assert.True(connection.IsDisposed);
         }
 
-        // Like the unified connection client, the mock exposes a connection nonce even before the first connection to IoT hub,
+        // Like the unified connection client, the mock exposes a connection correlation ID even before the first connection to IoT hub,
         // so that reported patches are held until the connect sync completes.
         private static MockFeatureConnectionClient CreateClassicConnection()
         {
             return new MockFeatureConnectionClient()
             {
                 CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv3, DeviceId),
-                ConnectionNonce = Guid.NewGuid(),
+                ConnectionCorrelationId = Guid.NewGuid(),
             };
         }
 

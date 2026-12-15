@@ -384,7 +384,7 @@ namespace Microsoft.Azure.Iot.Device
         private async Task<MqttConnect> DelegateConnectingAsync(MqttConnect connect, CancellationToken cancellationToken)
         {
             // Handlers of the previous connection's loss must finish before this attempt's handlers start, since these
-            // replace the state (such as the connection nonce) that loss handlers read to tell which connection was lost.
+            // replace the state (such as the connection correlation ID) that loss handlers read to tell which connection was lost.
             TaskCompletionSource? lateLossNotified = null;
             Task previousLossNotification;
             lock (_connectionStateLock)

@@ -42,10 +42,10 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
         // patches until the device presence flow completes on the first connection.
         private volatile ClassicConnection _classicConnection = new(Guid.NewGuid());
 
-        Guid? IConnectionClient.ConnectionNonce => CurrentConnectionContext?.ConnectionProfile switch
+        Guid? IConnectionClient.ConnectionCorrelationId => CurrentConnectionContext?.ConnectionProfile switch
         {
-            IotHubConnectionType.Mqttv5 => _mqttv5ConnectionClient.CurrentConnectionNonce,
-            IotHubConnectionType.Mqttv3 => _classicConnection.Nonce,
+            IotHubConnectionType.Mqttv5 => _mqttv5ConnectionClient.CurrentConnectionCorrelationId,
+            IotHubConnectionType.Mqttv3 => _classicConnection.CorrelationId,
             _ => null,
         };
 
@@ -379,8 +379,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             await RaiseDevicePresenceFlowCompletedAsync(new DevicePresenceFlowCompletedArgs() { IsSuccess = true });
         }
 
-        // A connection to an MQTTv3 IoT hub, which this client identifies with a locally generated nonce.
-        private sealed class ClassicConnection(Guid nonce)
+        // A connection to an MQTTv3 IoT hub, which this client identifies with a locally generated correlation ID.
+        private sealed class ClassicConnection(Guid connectionCorrelationId)
         {
             private const int Pending = 0;
             private const int Established = 1;
@@ -388,7 +388,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
 
             private int _state = Pending;
 
-            public Guid Nonce { get; } = nonce;
+            public Guid CorrelationId { get; } = connectionCorrelationId;
 
             public bool IsPresenceEstablished => Volatile.Read(ref _state) == Established;
 
@@ -520,7 +520,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
 
             CertificateSigningOperation operation = new();
             PendingCertificateSigning pending = new(operation, request, connectionContext, cancellationToken);
-            Guid claimedNonce;
+            Guid claimedCorrelationId;
 
             lock (_certificateSigningLock)
             {
@@ -531,8 +531,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
 
                 // Claim the current connection so that a reconnection racing this call resends the request only if it is
                 // a different connection from the one this call sends it on.
-                claimedNonce = _classicConnection.Nonce;
-                pending.SentConnectionNonce = claimedNonce;
+                claimedCorrelationId = _classicConnection.CorrelationId;
+                pending.SentConnectionCorrelationId = claimedCorrelationId;
             }
 
             CancellationTokenRegistration cancellationRegistration = default;
@@ -557,7 +557,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
                 await ManagedMqttConnection.SubscribeAsync(ConnectionEndpoint.IotHub, new(CertificateSigningResponseTopicFilter, MqttQualityOfServiceLevel.AtLeastOnce), cancellationToken); // TODO QoS correct?
 
                 // Puback is checked for non-success cases under this layer, so no need to check it here as well
-                await PublishPendingCertificateSigningAsync(pending, request.RequestId, claimedNonce);
+                await PublishPendingCertificateSigningAsync(pending, request.RequestId, claimedCorrelationId);
             }
             catch (StaleCertificateSigningSendException)
             {
@@ -567,9 +567,9 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             {
                 // The connection was lost before IoT hub acknowledged the request. It stays pending and is resent once this
                 // client reconnects.
-                ReleaseCertificateSigningConnectionClaim(pending, request.RequestId, claimedNonce);
+                ReleaseCertificateSigningConnectionClaim(pending, request.RequestId, claimedCorrelationId);
             }
-            catch when (ShouldSendFailureFailRequest(pending, request.RequestId, claimedNonce))
+            catch when (ShouldSendFailureFailRequest(pending, request.RequestId, claimedCorrelationId))
             {
                 cancellationRegistration.Dispose();
                 throw;
@@ -595,7 +595,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
         /// <see cref="MqttClientNotConnectedException"/>, so that the caller releases its claim and the request is resent
         /// (or failed) by the current connection.
         /// </remarks>
-        private Task<MqttPublishAck> PublishPendingCertificateSigningAsync(PendingCertificateSigning pending, string requestId, Guid claimedNonce)
+        private Task<MqttPublishAck> PublishPendingCertificateSigningAsync(PendingCertificateSigning pending, string requestId, Guid claimedCorrelationId)
         {
             return ManagedMqttConnection.BuildAndPublishAsync(
                 ConnectionEndpoint.IotHub,
@@ -606,13 +606,13 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
                     {
                         if (!_pendingCertificateSignings.TryGetValue(requestId, out PendingCertificateSigning? current)
                             || current != pending
-                            || pending.SentConnectionNonce != claimedNonce)
+                            || pending.SentConnectionCorrelationId != claimedCorrelationId)
                         {
                             throw new StaleCertificateSigningSendException();
                         }
 
                         ConnectionContext? connectionContext = CurrentConnectionContext;
-                        if (_classicConnection.Nonce != claimedNonce || connectionContext == null || !pending.IsForIdentity(connectionContext))
+                        if (_classicConnection.CorrelationId != claimedCorrelationId || connectionContext == null || !pending.IsForIdentity(connectionContext))
                         {
                             throw new MqttClientNotConnectedException("The connection this certificate signing request was to be sent on was replaced.");
                         }
@@ -635,19 +635,19 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
 
         /// <summary>
         /// Remove a pending request only if the send that sent it as <paramref name="requestId"/> on the connection
-        /// <paramref name="claimedNonce"/> is still the one that decides its outcome.
+        /// <paramref name="claimedCorrelationId"/> is still the one that decides its outcome.
         /// </summary>
-        private bool TryRemovePendingCertificateSigning(PendingCertificateSigning pending, string requestId, Guid claimedNonce)
+        private bool TryRemovePendingCertificateSigning(PendingCertificateSigning pending, string requestId, Guid claimedCorrelationId)
         {
             lock (_certificateSigningLock)
             {
-                return IsSendOwner(pending, requestId, claimedNonce) && _pendingCertificateSignings.Remove(requestId);
+                return IsSendOwner(pending, requestId, claimedCorrelationId) && _pendingCertificateSignings.Remove(requestId);
             }
         }
 
         /// <summary>
         /// Decide whether the failure of the send that sent a request as <paramref name="requestId"/> on the connection
-        /// <paramref name="claimedNonce"/> fails the request, removing the request if so.
+        /// <paramref name="claimedCorrelationId"/> fails the request, removing the request if so.
         /// </summary>
         /// <remarks>
         /// The failure fails the request only if that send still owns it. If another send took it over (a resend on a later
@@ -655,29 +655,29 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
         /// the failure is ignored, whether or not the request is still pending. Otherwise the request already ended (for
         /// example, it was canceled), and the failure is reported.
         /// </remarks>
-        private bool ShouldSendFailureFailRequest(PendingCertificateSigning pending, string requestId, Guid claimedNonce)
+        private bool ShouldSendFailureFailRequest(PendingCertificateSigning pending, string requestId, Guid claimedCorrelationId)
         {
             lock (_certificateSigningLock)
             {
-                if (IsSendOwner(pending, requestId, claimedNonce))
+                if (IsSendOwner(pending, requestId, claimedCorrelationId))
                 {
                     _pendingCertificateSignings.Remove(requestId);
                     return true;
                 }
 
                 // Ending a request does not reset these, so they still say whether this send was superseded.
-                bool isSuperseded = pending.RequestId != requestId || pending.SentConnectionNonce != claimedNonce;
+                bool isSuperseded = pending.RequestId != requestId || pending.SentConnectionCorrelationId != claimedCorrelationId;
                 return !isSuperseded && !pending.IsAnsweredByIotHub;
             }
         }
 
         // Must be called under _certificateSigningLock.
-        private bool IsSendOwner(PendingCertificateSigning pending, string requestId, Guid claimedNonce)
+        private bool IsSendOwner(PendingCertificateSigning pending, string requestId, Guid claimedCorrelationId)
         {
             return _pendingCertificateSignings.TryGetValue(requestId, out PendingCertificateSigning? current)
                 && current == pending
                 && pending.RequestId == requestId
-                && pending.SentConnectionNonce == claimedNonce;
+                && pending.SentConnectionCorrelationId == claimedCorrelationId;
         }
 
         private bool TryRemovePendingCertificateSigning(PendingCertificateSigning pending, bool isAnsweredByIotHub = false)
@@ -700,13 +700,13 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
         /// Forget that a pending request was sent on the given connection, because sending it there failed, so that it is
         /// resent on the next connection (or on the current one, if its device presence flow already completed).
         /// </summary>
-        private void ReleaseCertificateSigningConnectionClaim(PendingCertificateSigning pending, string requestId, Guid claimedNonce)
+        private void ReleaseCertificateSigningConnectionClaim(PendingCertificateSigning pending, string requestId, Guid claimedCorrelationId)
         {
             lock (_certificateSigningLock)
             {
-                if (IsSendOwner(pending, requestId, claimedNonce))
+                if (IsSendOwner(pending, requestId, claimedCorrelationId))
                 {
-                    pending.SentConnectionNonce = null;
+                    pending.SentConnectionCorrelationId = null;
                 }
             }
 
@@ -714,20 +714,20 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             ClassicConnection classicConnection = _classicConnection;
             if (CurrentConnectionContext != null && classicConnection.IsPresenceEstablished)
             {
-                _ = Task.Run(() => ResendPendingCertificateSigningsAsync(classicConnection.Nonce));
+                _ = Task.Run(() => ResendPendingCertificateSigningsAsync(classicConnection.CorrelationId));
             }
         }
 
         private void HandleCertificateSigningPresenceEstablished()
         {
-            Guid nonce = _classicConnection.Nonce;
-            _ = Task.Run(() => ResendPendingCertificateSigningsAsync(nonce));
+            Guid connectionCorrelationId = _classicConnection.CorrelationId;
+            _ = Task.Run(() => ResendPendingCertificateSigningsAsync(connectionCorrelationId));
         }
 
         /// <summary>
         /// Resend each pending certificate signing request that was not already sent on the given connection.
         /// </summary>
-        private async Task ResendPendingCertificateSigningsAsync(Guid nonce)
+        private async Task ResendPendingCertificateSigningsAsync(Guid connectionCorrelationId)
         {
             List<(PendingCertificateSigning Pending, string RequestId)> toSend = new();
             List<PendingCertificateSigning> toFail = new();
@@ -736,14 +736,14 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             lock (_certificateSigningLock)
             {
                 // A newer connection resends the requests itself.
-                if (_classicConnection.Nonce != nonce || _pendingCertificateSignings.Count == 0)
+                if (_classicConnection.CorrelationId != connectionCorrelationId || _pendingCertificateSignings.Count == 0)
                 {
                     return;
                 }
 
                 foreach (PendingCertificateSigning pending in _pendingCertificateSignings.Values.ToList())
                 {
-                    if (pending.SentConnectionNonce == nonce)
+                    if (pending.SentConnectionCorrelationId == connectionCorrelationId)
                     {
                         continue;
                     }
@@ -755,7 +755,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
                         continue;
                     }
 
-                    pending.SentConnectionNonce = nonce;
+                    pending.SentConnectionCorrelationId = connectionCorrelationId;
                     pending.IsCurrentRequestResent = true;
                     toSend.Add((pending, pending.RequestId));
                 }
@@ -784,7 +784,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             {
                 foreach ((PendingCertificateSigning pending, string requestId) in toSend)
                 {
-                    if (TryRemovePendingCertificateSigning(pending, requestId, nonce))
+                    if (TryRemovePendingCertificateSigning(pending, requestId, connectionCorrelationId))
                     {
                         pending.Operation.SetFailed(e);
                     }
@@ -793,7 +793,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
                 return;
             }
 
-            await Task.WhenAll(toSend.Select(item => SendPendingCertificateSigningAsync(item.Pending, item.RequestId, nonce)));
+            await Task.WhenAll(toSend.Select(item => SendPendingCertificateSigningAsync(item.Pending, item.RequestId, connectionCorrelationId)));
         }
 
         private static DeviceException CreateIdentityChangedException()
@@ -809,15 +809,15 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
         /// <summary>
         /// Send a request that is already pending. If the connection is lost first, the request is resent on the next one.
         /// </summary>
-        private async Task SendPendingCertificateSigningAsync(PendingCertificateSigning pending, string requestId, Guid claimedNonce)
+        private async Task SendPendingCertificateSigningAsync(PendingCertificateSigning pending, string requestId, Guid claimedCorrelationId)
         {
             try
             {
-                await PublishPendingCertificateSigningAsync(pending, requestId, claimedNonce);
+                await PublishPendingCertificateSigningAsync(pending, requestId, claimedCorrelationId);
             }
             catch (MqttClientNotConnectedException)
             {
-                ReleaseCertificateSigningConnectionClaim(pending, requestId, claimedNonce);
+                ReleaseCertificateSigningConnectionClaim(pending, requestId, claimedCorrelationId);
             }
             catch (OperationCanceledException)
             {
@@ -827,7 +827,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             catch (Exception e)
             {
                 // A send that was superseded (for example, by a recovery after IoT hub answered this one) does not fail the request.
-                if (TryRemovePendingCertificateSigning(pending, requestId, claimedNonce))
+                if (TryRemovePendingCertificateSigning(pending, requestId, claimedCorrelationId))
                 {
                     pending.Operation.SetFailed(e);
                 }
@@ -950,7 +950,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
         private void HandleCertificateSigningErrorResponse(PendingCertificateSigning pending, string requestId, CertificateSigningRequestErrorResponse error)
         {
             string? recoveryRequestId = null;
-            Guid claimedNonce = default;
+            Guid claimedCorrelationId = default;
 
             lock (_certificateSigningLock)
             {
@@ -983,8 +983,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
                     pending.RequestId = Guid.NewGuid().ToString();
                     pending.IsCurrentRequestResent = false;
                     _pendingCertificateSignings.Add(pending.RequestId, pending);
-                    claimedNonce = _classicConnection.Nonce;
-                    pending.SentConnectionNonce = claimedNonce;
+                    claimedCorrelationId = _classicConnection.CorrelationId;
+                    pending.SentConnectionCorrelationId = claimedCorrelationId;
                     recoveryRequestId = pending.RequestId;
                 }
                 else
@@ -1005,7 +1005,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             }
 
             // Not awaited, because waiting for the PUBACK here would block the delivery of received publishes.
-            _ = Task.Run(() => SendPendingCertificateSigningAsync(pending, recoveryRequestId, claimedNonce));
+            _ = Task.Run(() => SendPendingCertificateSigningAsync(pending, recoveryRequestId, claimedCorrelationId));
         }
 
         // Discards a queued send of a certificate signing request that is no longer wanted. An OperationCanceledException, so
@@ -1058,7 +1058,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             public string? Replace { get; set; }
 
             // The connection the request was most recently sent on, or null if it still has to be sent.
-            public Guid? SentConnectionNonce { get; set; }
+            public Guid? SentConnectionCorrelationId { get; set; }
 
             // Whether this client resent the current request ID after a connection loss.
             public bool IsCurrentRequestResent { get; set; }

@@ -36,7 +36,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         private const string Mqttv5HubOutgoingTwinPublishTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/srv";
         private const string Mqttv5HubIncomingTwinPublishTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/dev/twin";
 
-        // Guards _activeGetTwinFetch, _nextGetTwinFetch, _getTwinLostConnectionNonce, _getTwinAbandonment, _createGetTwinAbandonedException
+        // Guards _activeGetTwinFetch, _nextGetTwinFetch, _getTwinLostConnectionCorrelationId, _getTwinAbandonment, _createGetTwinAbandonedException
         // and the state of each GetTwinFetch. It may be
         // taken while holding _desiredStateLock, but never the other way around.
         private readonly object _getTwinLock = new();
@@ -48,8 +48,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         // The calls (and resync) that the active GET doesn't cover, combined into the one GET that is sent once the active one ends.
         private GetTwinFetch? _nextGetTwinFetch;
 
-        // The connection nonce of the latest connection that was lost, as far as GET requests know.
-        private Guid? _getTwinLostConnectionNonce;
+        // The connection correlation ID of the latest connection that was lost, as far as GET requests know.
+        private Guid? _getTwinLostConnectionCorrelationId;
 
         // Counts the times that every pending GET was abandoned (see AbandonAllGetTwinFetches). Calls that a response detached
         // from their GET are no longer tracked by it, so this tells whether they were meant to be abandoned meanwhile, and
@@ -98,11 +98,11 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
 
         // The connection on which this client started its features (for MQTTv5 IoT hubs, once the device presence flow
         // completed; for MQTTv3 IoT hubs, once the connect sync completed). Reported patches are only sent on it.
-        private Guid? _featuresStartedConnectionNonce;
+        private Guid? _featuresStartedConnectionCorrelationId;
 
-        // The connection nonce of the latest connection that was lost. Reported patches must not be sent on it again, since they
+        // The connection correlation ID of the latest connection that was lost. Reported patches must not be sent on it again, since they
         // would carry if-match versions from before the connection was lost.
-        private Guid? _lostConnectionNonce;
+        private Guid? _lostConnectionCorrelationId;
 
         // The maximum number of desired patches buffered while resyncing the desired properties.
         internal const int DesiredResyncBufferCapacity = 8;
@@ -514,9 +514,9 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             }
 
             // Patches are sent once this client started its features on the current connection (for MQTTv3 IoT hubs, once
-            // the connect sync completed). Connection clients that don't expose a connection nonce have no such start.
-            Guid? connectionNonce = _connection.ConnectionNonce;
-            if (connectionNonce != null && (connectionNonce == _lostConnectionNonce || _featuresStartedConnectionNonce != connectionNonce))
+            // the connect sync completed). Connection clients that don't expose a connection correlation ID have no such start.
+            Guid? connectionCorrelationId = _connection.ConnectionCorrelationId;
+            if (connectionCorrelationId != null && (connectionCorrelationId == _lostConnectionCorrelationId || _featuresStartedConnectionCorrelationId != connectionCorrelationId))
             {
                 return null;
             }
@@ -671,8 +671,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                     return;
                 }
 
-                Guid? connectionNonce = _connection.ConnectionNonce;
-                if (connectionNonce != null && (connectionNonce == _lostConnectionNonce || _featuresStartedConnectionNonce != connectionNonce))
+                Guid? connectionCorrelationId = _connection.ConnectionCorrelationId;
+                if (connectionCorrelationId != null && (connectionCorrelationId == _lostConnectionCorrelationId || _featuresStartedConnectionCorrelationId != connectionCorrelationId))
                 {
                     return;
                 }
@@ -856,7 +856,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 }
 
                 // Whatever the result, the response carries IoT hub's current version of the reported properties (or 0 if unknown).
-                RecordAuthoritativeVersions(_connection.ConnectionNonce, 0, response.Version);
+                RecordAuthoritativeVersions(_connection.ConnectionCorrelationId, 0, response.Version);
                 _reportedPatchTimeoutAttempt = 1;
                 UnacknowledgedReportedPatch patch = attempt.Patch;
                 bool isClassic = IsClassicConnection();
@@ -1294,11 +1294,11 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
 
                     // The request went out on the current connection or an earlier one. If the current one was already lost,
                     // HandleConnectionLost may have run before this attempt counted as sent, so its response can never arrive.
-                    Guid? connectionNonce = _connection.ConnectionNonce;
-                    if (connectionNonce == null || connectionNonce != _getTwinLostConnectionNonce)
+                    Guid? connectionCorrelationId = _connection.ConnectionCorrelationId;
+                    if (connectionCorrelationId == null || connectionCorrelationId != _getTwinLostConnectionCorrelationId)
                     {
                         fetch.SentGetId = getId;
-                        fetch.SentConnectionNonce = connectionNonce;
+                        fetch.SentConnectionCorrelationId = connectionCorrelationId;
 
                         // Only once sent, so that a request that is waiting for the device to reconnect isn't sent again.
                         ArmGetTwinTimer(fetch, getId);
@@ -1381,7 +1381,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 // A resync doesn't outlive its connection. _desiredStateLock must be taken before _getTwinLock.
                 lock (_desiredStateLock)
                 {
-                    DiscardDesiredResyncFromPreviousConnection(_connection.ConnectionNonce);
+                    DiscardDesiredResyncFromPreviousConnection(_connection.ConnectionCorrelationId);
                 }
             }
 
@@ -1493,7 +1493,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<GetTwinWaiter>? waiters,
             out DesiredResync? resync,
             out bool isSent,
-            out Guid? sentConnectionNonce,
+            out Guid? sentConnectionCorrelationId,
             out long abandonment)
         {
             lock (_getTwinLock)
@@ -1505,21 +1505,21 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                     waiters = null;
                     resync = null;
                     isSent = false;
-                    sentConnectionNonce = null;
+                    sentConnectionCorrelationId = null;
                     return false;
                 }
 
                 waiters = TakeGetTwinWaiters(fetch);
                 resync = fetch.Resync;
                 isSent = fetch.SentGetId == getId;
-                sentConnectionNonce = fetch.SentConnectionNonce;
+                sentConnectionCorrelationId = fetch.SentConnectionCorrelationId;
                 EndGetTwinFetch(fetch);
                 return true;
             }
         }
 
         // Delivers the response to the active GET whose latest attempt has this ID (if any) to the resync and the calls waiting for it.
-        private async Task HandleGetTwinResponseAsync(Guid getId, TwinGetResponse response, bool isClassic, Guid? receivedConnectionNonce)
+        private async Task HandleGetTwinResponseAsync(Guid getId, TwinGetResponse response, bool isClassic, Guid? receivedConnectionCorrelationId)
         {
             JsonObject? desired;
             JsonObject? reported;
@@ -1535,7 +1535,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 return;
             }
 
-            if (!TryTakeGetTwinFetch(getId, out List<GetTwinWaiter>? waiters, out DesiredResync? resync, out bool isSent, out Guid? sentConnectionNonce, out long abandonment))
+            if (!TryTakeGetTwinFetch(getId, out List<GetTwinWaiter>? waiters, out DesiredResync? resync, out bool isSent, out Guid? sentConnectionCorrelationId, out long abandonment))
             {
                 Trace.TraceInformation("Dropping a get twin response that does not match the outstanding get twin request.");
                 return;
@@ -1555,13 +1555,13 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             {
                 lock (_desiredStateLock)
                 {
-                    Guid? connectionNonce = _connection.ConnectionNonce;
-                    isFromReplacedConnection = receivedConnectionNonce != connectionNonce
-                        || (isSent && sentConnectionNonce != connectionNonce)
-                        || (resync != null && resync.ConnectionNonce != connectionNonce);
+                    Guid? connectionCorrelationId = _connection.ConnectionCorrelationId;
+                    isFromReplacedConnection = receivedConnectionCorrelationId != connectionCorrelationId
+                        || (isSent && sentConnectionCorrelationId != connectionCorrelationId)
+                        || (resync != null && resync.ConnectionCorrelationId != connectionCorrelationId);
                     if (isFromReplacedConnection)
                     {
-                        DiscardDesiredResyncFromPreviousConnection(connectionNonce);
+                        DiscardDesiredResyncFromPreviousConnection(connectionCorrelationId);
                         if (resync != null && resync == _desiredResync)
                         {
                             // A resync of the current connection (for example, one that a desired patch on it started) had joined
@@ -1572,7 +1572,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                     else
                     {
                         GetTwinResponseConnectionChecked?.Invoke();
-                        RecordAuthoritativeVersions(connectionNonce, response.DesiredVersion, response.ReportedVersion);
+                        RecordAuthoritativeVersions(connectionCorrelationId, response.DesiredVersion, response.ReportedVersion);
 
                         // The resync goes first, since it may find this device's copy of the twin invalid (see ResetLocalDesiredVersionIfInvalid).
                         if (resync != null)
@@ -1701,7 +1701,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             // (if any) ends along with the connection.
             lock (_getTwinLock)
             {
-                _getTwinLostConnectionNonce = _connection.ConnectionNonce;
+                _getTwinLostConnectionCorrelationId = _connection.ConnectionCorrelationId;
                 GetTwinFetch? active = _activeGetTwinFetch;
                 if (active != null && active.GetId != null && active.SentGetId == active.GetId)
                 {
@@ -1715,7 +1715,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             ReportedPatchAttempt? nextAttempt;
             lock (_reportedPatchLock)
             {
-                _lostConnectionNonce = _connection.ConnectionNonce;
+                _lostConnectionCorrelationId = _connection.ConnectionCorrelationId;
                 if (_reportedPatchAttempt != null)
                 {
                     EndReportedPatchAttempt(_reportedPatchAttempt);
@@ -1810,7 +1810,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
 
             Trace.TraceInformation("The connection to IoT hub was lost before the response to a get twin request arrived. Sending it again once reconnected.");
             fetch.SentGetId = null;
-            fetch.SentConnectionNonce = null;
+            fetch.SentConnectionCorrelationId = null;
             fetch.Attempt = 1;
             StartGetTwinAttempt(fetch);
         }
@@ -1876,10 +1876,10 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         private async Task HandleReceivedMqttPublishCoreAsync(MqttPublishReceivedEventArgs args)
         {
             // The connection that the publish arrived on, read before a reconnect can get to replace it.
-            Guid? receivedConnectionNonce = _connection.ConnectionNonce;
+            Guid? receivedConnectionCorrelationId = _connection.ConnectionCorrelationId;
             if (args.Publish.Topic.StartsWith(ClassicTwinTopicPrefix, StringComparison.Ordinal))
             {
-                await HandleReceivedClassicPublishAsync(args.Publish, receivedConnectionNonce);
+                await HandleReceivedClassicPublishAsync(args.Publish, receivedConnectionCorrelationId);
                 return;
             }
 
@@ -1939,7 +1939,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                     return;
                 }
 
-                await HandleGetTwinResponseAsync(getResponseCorrelationData.Value, twinGetResponse, isClassic: false, receivedConnectionNonce);
+                await HandleGetTwinResponseAsync(getResponseCorrelationData.Value, twinGetResponse, isClassic: false, receivedConnectionCorrelationId);
             }
             else if (type.Equals("twin-reported-patch-response", StringComparison.Ordinal))
             {
@@ -1985,33 +1985,33 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
 
                 // Desired patches carry no correlation data. IoT hub only sends them for the current session, so they belong to
                 // the connection that they arrived on.
-                Guid? connectionNonce = receivedConnectionNonce;
-                RecordAuthoritativeVersions(connectionNonce, receivedDesiredPatch.Version, 0);
+                Guid? connectionCorrelationId = receivedConnectionCorrelationId;
+                RecordAuthoritativeVersions(connectionCorrelationId, receivedDesiredPatch.Version, 0);
 
                 DesiredStateOutcome outcome = new();
                 lock (_desiredStateLock)
                 {
-                    if (connectionNonce != _connection.ConnectionNonce)
+                    if (connectionCorrelationId != _connection.ConnectionCorrelationId)
                     {
                         // The connection that this patch arrived on was replaced meanwhile.
                         return;
                     }
 
-                    DiscardDesiredResyncFromPreviousConnection(connectionNonce);
-                    ProcessDesiredPatch(receivedDesiredPatch, connectionNonce, outcome);
+                    DiscardDesiredResyncFromPreviousConnection(connectionCorrelationId);
+                    ProcessDesiredPatch(receivedDesiredPatch, connectionCorrelationId, outcome);
                 }
 
                 await CompleteAsync(outcome);
             }
         }
 
-        private void RecordAuthoritativeVersions(Guid? connectionNonce, ulong desiredVersion, ulong reportedVersion)
+        private void RecordAuthoritativeVersions(Guid? connectionCorrelationId, ulong desiredVersion, ulong reportedVersion)
         {
             lock (_authoritativeVersionsLock)
             {
-                if (_authoritativeVersions == null || _authoritativeVersions.ConnectionNonce != connectionNonce)
+                if (_authoritativeVersions == null || _authoritativeVersions.ConnectionCorrelationId != connectionCorrelationId)
                 {
-                    _authoritativeVersions = new AuthoritativeVersions(connectionNonce);
+                    _authoritativeVersions = new AuthoritativeVersions(connectionCorrelationId);
                 }
 
                 // IoT hub's versions never decrease, so an older one is from a message that IoT hub sent earlier.
@@ -2024,7 +2024,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         {
             lock (_authoritativeVersionsLock)
             {
-                if (_authoritativeVersions == null || _authoritativeVersions.ConnectionNonce != _connection.ConnectionNonce)
+                if (_authoritativeVersions == null || _authoritativeVersions.ConnectionCorrelationId != _connection.ConnectionCorrelationId)
                 {
                     return null;
                 }
@@ -2036,7 +2036,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             }
         }
         // Must be called while holding _desiredStateLock.
-        private void ProcessDesiredPatch(DesiredPatch patch, Guid? connectionNonce, DesiredStateOutcome outcome)
+        private void ProcessDesiredPatch(DesiredPatch patch, Guid? connectionCorrelationId, DesiredStateOutcome outcome)
         {
             if (_desiredResync != null)
             {
@@ -2076,7 +2076,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 if (patch.Version > _localDesiredVersion)
                 {
                     Trace.TraceInformation("Received a desired properties version probe with version {0}, but this device has only observed version {1}. Resyncing the desired properties.", patch.Version, _localDesiredVersion);
-                    StartDesiredResync(connectionNonce, null, patch.Version);
+                    StartDesiredResync(connectionCorrelationId, null, patch.Version);
                 }
 
                 // Otherwise, this device is already up to date (or the probe is stale), so drop it.
@@ -2092,7 +2092,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             if (patch.Version > _localDesiredVersion + 1)
             {
                 Trace.TraceInformation("Received desired property patch with version {0}, but this device has only observed version {1}. Resyncing the desired properties.", patch.Version, _localDesiredVersion);
-                StartDesiredResync(connectionNonce, patch, 0);
+                StartDesiredResync(connectionCorrelationId, patch, 0);
                 return;
             }
 
@@ -2272,9 +2272,9 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         }
 
         // Must be called while holding _desiredStateLock.
-        private void StartDesiredResync(Guid? connectionNonce, DesiredPatch? firstBufferedPatch, ulong minimumDesiredVersion)
+        private void StartDesiredResync(Guid? connectionCorrelationId, DesiredPatch? firstBufferedPatch, ulong minimumDesiredVersion)
         {
-            _desiredResync = new DesiredResync(connectionNonce) { MinimumDesiredVersion = minimumDesiredVersion };
+            _desiredResync = new DesiredResync(connectionCorrelationId) { MinimumDesiredVersion = minimumDesiredVersion };
             if (firstBufferedPatch != null)
             {
                 _desiredResync.Buffer.Add(firstBufferedPatch);
@@ -2284,7 +2284,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         }
 
         // Must be called while holding _desiredStateLock. Ends the resync (if any) and applies its buffered patches that are newer than this device's view.
-        private void ResolveDesiredResync(Guid? connectionNonce, DesiredStateOutcome outcome)
+        private void ResolveDesiredResync(Guid? connectionCorrelationId, DesiredStateOutcome outcome)
         {
             DesiredResync? resync = _desiredResync;
             if (resync == null)
@@ -2297,7 +2297,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             // If there is a gap in the buffered patches, this starts a new resync that buffers the rest of them.
             foreach (DesiredPatch bufferedPatch in resync.Buffer.OrderBy(patch => patch.Version))
             {
-                ProcessDesiredPatch(bufferedPatch, connectionNonce, outcome);
+                ProcessDesiredPatch(bufferedPatch, connectionCorrelationId, outcome);
             }
         }
 
@@ -2339,9 +2339,9 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         }
 
         // Must be called while holding _desiredStateLock. A resync does not survive a disconnect, since its GET response cannot arrive on a later connection.
-        private void DiscardDesiredResyncFromPreviousConnection(Guid? connectionNonce)
+        private void DiscardDesiredResyncFromPreviousConnection(Guid? connectionCorrelationId)
         {
-            if (_desiredResync != null && _desiredResync.ConnectionNonce != connectionNonce)
+            if (_desiredResync != null && _desiredResync.ConnectionCorrelationId != connectionCorrelationId)
             {
                 CancelDesiredResync();
             }
@@ -2355,8 +2355,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             TwinPushReceivedEventArgs connectSyncPush = new();
             lock (_desiredStateLock)
             {
-                Guid? connectionNonce = _connection.ConnectionNonce;
-                DiscardDesiredResyncFromPreviousConnection(connectionNonce);
+                Guid? connectionCorrelationId = _connection.ConnectionCorrelationId;
+                DiscardDesiredResyncFromPreviousConnection(connectionCorrelationId);
 
                 if (_desiredResync != resync)
                 {
@@ -2388,7 +2388,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                     outcome.Deliveries.Add(connectSyncPush);
                 }
 
-                ResolveDesiredResync(connectionNonce, outcome);
+                ResolveDesiredResync(connectionCorrelationId, outcome);
             }
 
             if (connectSync != null)
@@ -2455,9 +2455,9 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             return publish;
         }
 
-        private sealed class DesiredResync(Guid? connectionNonce)
+        private sealed class DesiredResync(Guid? connectionCorrelationId)
         {
-            public Guid? ConnectionNonce { get; } = connectionNonce;
+            public Guid? ConnectionCorrelationId { get; } = connectionCorrelationId;
 
             public List<DesiredPatch> Buffer { get; } = new();
 
@@ -2474,9 +2474,9 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             public ulong ReportedVersionAtStart { get; set; }
         }
 
-        private sealed class AuthoritativeVersions(Guid? connectionNonce)
+        private sealed class AuthoritativeVersions(Guid? connectionCorrelationId)
         {
-            public Guid? ConnectionNonce { get; } = connectionNonce;
+            public Guid? ConnectionCorrelationId { get; } = connectionCorrelationId;
 
             public ulong Desired { get; set; }
 
@@ -2535,7 +2535,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             public Guid? SentGetId { get; set; }
 
             // The connection that the attempt with SentGetId was sent on.
-            public Guid? SentConnectionNonce { get; set; }
+            public Guid? SentConnectionCorrelationId { get; set; }
 
             public int Attempt { get; set; } = 1;
 

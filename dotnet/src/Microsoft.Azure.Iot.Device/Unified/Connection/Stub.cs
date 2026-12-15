@@ -50,7 +50,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
 
         public bool IsConnectionTargetSet => _unifiedConnectionClient.IsConnectionTargetSet;
 
-        Guid? MQTTv5.Connection.IConnectionClient.ConnectionNonce => _unifiedConnectionClient.ConnectionNonce;
+        Guid? MQTTv5.Connection.IConnectionClient.ConnectionCorrelationId => _unifiedConnectionClient.ConnectionCorrelationId;
 
         event Action? MQTTv5.Connection.IConnectionClient.ConnectionLost
         {

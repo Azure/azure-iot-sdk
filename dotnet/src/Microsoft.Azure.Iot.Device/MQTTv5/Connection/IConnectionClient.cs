@@ -40,7 +40,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         /// For MQTTv5 IoT hubs this is the correlationId sent in the CONNECT username. Feature clients use it to tell
         /// whether a request and its response belong to the same connection.
         /// </remarks>
-        internal Guid? ConnectionNonce => null;
+        internal Guid? ConnectionCorrelationId => null;
 
         /// <summary>
         /// Raised whenever the device presence flow completes on a connection, which means that the device-bound topics

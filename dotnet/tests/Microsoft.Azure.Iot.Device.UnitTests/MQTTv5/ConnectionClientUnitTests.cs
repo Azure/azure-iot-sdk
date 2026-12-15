@@ -534,9 +534,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             Assert.Equal(expectedTopicString, lastTraffic.Unsubscribe.TopicFilters.FirstOrDefault());
         }
 
-        // The auth webhook only accepts a correlationId of 32 lowercase hex characters, and it must be the connection's nonce.
+        // The auth webhook only accepts a correlationId of 32 lowercase hex characters, and it must be the connection's correlation ID.
         [Fact]
-        public async Task ConnectUsernameCarriesConnectionNonceApiVersionAndClientVersion()
+        public async Task ConnectUsernameCarriesCorrelationIdApiVersionAndClientVersion()
         {
             using MockConnectionMqttClient mockMqttClient = new();
             using ConnectionClient connectionClient = new(new() { MqttClient = mockMqttClient });
@@ -552,9 +552,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
                 .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 
             Assert.NotNull(sentUsername);
-            Assert.NotNull(connectionClient.CurrentConnectionNonce);
-            string nonce = Convert.ToHexStringLower(connectionClient.CurrentConnectionNonce.Value.ToByteArray(bigEndian: true));
-            Assert.StartsWith($"correlationId={nonce}&api-version={ConnectionClient.ProtocolApiVersion}&clientVersion=", sentUsername);
+            Assert.NotNull(connectionClient.CurrentConnectionCorrelationId);
+            string connectionCorrelationId = Convert.ToHexStringLower(connectionClient.CurrentConnectionCorrelationId.Value.ToByteArray(bigEndian: true));
+            Assert.StartsWith($"correlationId={connectionCorrelationId}&api-version={ConnectionClient.ProtocolApiVersion}&clientVersion=", sentUsername);
         }
 
         // There is no birth: the presence flow only subscribes to the device topic, and IoT hub sends nothing until asked.
