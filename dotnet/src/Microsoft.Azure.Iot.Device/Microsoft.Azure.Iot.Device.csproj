@@ -59,7 +59,6 @@
 
   <ItemGroup>
     <!--This default config puts the generated files only in the obj/debug/net10.0/Protos/Directmethods.cs file-->
-    <Protobuf Include="..\..\..\common\Protos\presence.proto" />
     <Protobuf Include="..\..\..\common\Protos\directmethods.proto" />
     <Protobuf Include="..\..\..\common\Protos\twin.proto" />
   </ItemGroup>

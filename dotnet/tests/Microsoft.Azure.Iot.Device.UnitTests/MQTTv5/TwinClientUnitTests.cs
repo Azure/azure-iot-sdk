@@ -18,8 +18,6 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
     public class TwinClientUnitTests
     {
         private static readonly int[] s_expectedTwoAttempts = { 1, 2 };
-        private static readonly ulong[] s_expectedReplacedVersionsWithReset = { 10ul, 0ul };
-        private static readonly ulong[] s_expectedReplacedVersionsWithRegression = { 10ul, 5ul };
 
         private const string DeviceId = "someDeviceId";
         // The device ID is left for the connection client to fill in when it actually sends the publish.
@@ -44,12 +42,10 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [Fact]
         public async Task UpdateReportedPropertiesAsync_ThrowsWhenPubackRejectsRequest()
         {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-                OnPublish = _ => Task.FromResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.NotAuthorized }),
-            };
+            (MockFeatureConnectionClient connection, _) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
+            await ConnectAsync(connection, 1, reportedVersion: 1);
+            connection.OnPublish = _ => Task.FromResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.NotAuthorized });
 
             ReportedPatchRequest patch = new() { ReportedProperties = new JsonObject() { ["temperature"] = 25 } };
 
@@ -77,7 +73,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
                     ReportedPayload = ByteString.CopyFromUtf8("{\"temperature\":21}"),
                 };
 
-                await connection.SimulateReceiveAsync(CreateInboundTwinPublish("get-response:1", publish.CorrelationData!, response.ToByteArray()));
+                await connection.SimulateReceiveAsync(CreateInboundTwinPublish("twin-get-response:1", publish.CorrelationData!, response.ToByteArray()));
                 return new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success };
             };
 
@@ -85,7 +81,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             MqttPublish getPublish = Assert.Single(connection.PublishedMessages);
             Assert.Equal(OutgoingTwinTopic, getPublish.Topic);
-            Assert.Equal("get:1", GetType(getPublish));
+            Assert.Equal("twin-get:1", GetType(getPublish));
 
             Assert.Equal(5ul, twin.DesiredVersion);
             Assert.Equal(7ul, twin.ReportedVersion);
@@ -124,7 +120,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
                     response.ReportedPayload = ByteString.CopyFromUtf8("{\"temperature\":21}");
                 }
 
-                await connection.SimulateReceiveAsync(CreateInboundTwinPublish("get-response:1", publish.CorrelationData!, response.ToByteArray()));
+                await connection.SimulateReceiveAsync(CreateInboundTwinPublish("twin-get-response:1", publish.CorrelationData!, response.ToByteArray()));
                 return new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success };
             };
 
@@ -163,7 +159,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
                 };
 
                 await connection.SimulateReceiveAsync(
-                    CreateInboundTwinPublish("get-response:1", publish.CorrelationData!, response.ToByteArray()));
+                    CreateInboundTwinPublish("twin-get-response:1", publish.CorrelationData!, response.ToByteArray()));
                 return new MqttPublishAck { ReasonCode = MqttPublishAckReasonCode.Success };
             };
 
@@ -193,7 +189,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
                     ReportedVersion = 7,
                 };
 
-                await connection.SimulateReceiveAsync(CreateInboundTwinPublish("get-response:1", publish.CorrelationData!, response.ToByteArray()));
+                await connection.SimulateReceiveAsync(CreateInboundTwinPublish("twin-get-response:1", publish.CorrelationData!, response.ToByteArray()));
                 return new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success };
             };
 
@@ -233,15 +229,24 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             };
             using TwinClient twinClient = new(connection);
 
-            connection.OnPublish += async (publish) =>
+            connection.OnPublish = async (publish) =>
             {
-                var response = new ReportedPatchResponse()
+                if (GetType(publish) == "twin-get:1")
                 {
-                    Result = Result.Ok,
-                    Version = 12,
-                };
+                    var getResponse = new TwinGetResponse() { DesiredVersion = 3, ReportedVersion = 11 };
+                    await connection.SimulateReceiveAsync(CreateInboundTwinPublish("twin-get-response:1", publish.CorrelationData!, getResponse.ToByteArray()));
+                }
+                else
+                {
+                    var response = new ReportedPatchResponse()
+                    {
+                        Result = Result.Ok,
+                        Version = 12,
+                    };
 
-                await connection.SimulateReceiveAsync(CreateInboundTwinPublish("reported-patch-response:1", publish.CorrelationData!, response.ToByteArray()));
+                    await connection.SimulateReceiveAsync(CreateInboundTwinPublish("twin-reported-patch-response:1", publish.CorrelationData!, response.ToByteArray()));
+                }
+
                 return new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success };
             };
 
@@ -252,11 +257,18 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             ReportedPatchResponse response = await twinClient.UpdateReportedPropertiesAsync(patch, TestContext.Current.CancellationToken);
 
-            MqttPublish patchPublish = Assert.Single(connection.PublishedMessages);
+            // This device doesn't know IoT hub's version of the reported properties yet, and a patch must never carry an
+            // if-match of 0, so it gets the version first (twin protocol §4.5 rule 3). Only the version is needed.
+            Assert.Equal(2, connection.PublishedMessages.Count);
+            MqttPublish getPublish = connection.PublishedMessages[0];
+            Assert.Equal("twin-get:1", GetType(getPublish));
+            Assert.Equal(Sections.Unspecified, TwinGet.Parser.ParseFrom(getPublish.Payload).Sections);
+
+            MqttPublish patchPublish = connection.PublishedMessages[1];
             Assert.Equal(OutgoingTwinTopic, patchPublish.Topic);
-            Assert.Equal("reported-patch:1", GetType(patchPublish));
+            Assert.Equal("twin-reported-patch:1", GetType(patchPublish));
             (ulong ifMatch, JsonObject sentPatch) = ParseReportedPatch(patchPublish);
-            Assert.Equal(0ul, ifMatch);
+            Assert.Equal(11ul, ifMatch);
             Assert.Equal(25, (int)sentPatch["temperature"]!);
 
             Assert.Equal(Result.Ok, response.Result);
@@ -286,42 +298,6 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             Assert.NotNull(received);
             Assert.Equal(1ul, received!.DesiredPropertiesVersion);
             Assert.Equal(40, (int)received.DesiredProperties["fanSpeed"]!);
-        }
-
-        [Fact]
-        public async Task TwinPushReceived_MapsDesiredAndReportedSections()
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            using TwinClient twinClient = new(connection);
-
-            TwinPushReceivedEventArgs? received = null;
-            twinClient.TwinPushReceived += args => received = args;
-
-            var push = new TwinPush()
-            {
-                Desired = new Section
-                {
-                    Version = 3,
-                    Payload = ByteString.CopyFromUtf8("{\"fanSpeed\":40}"),
-                },
-                Reported = new Section
-                {
-                    Version = 4,
-                    Payload = ByteString.CopyFromUtf8("{\"temperature\":21}"),
-                },
-            };
-
-            await connection.SimulateReceiveAsync(
-                CreateInboundTwinPublish("twin-push:1", Guid.NewGuid().ToByteArray(), push.ToByteArray()));
-
-            Assert.NotNull(received);
-            Assert.Equal(3ul, received!.Desired!.PropertiesVersion);
-            Assert.Equal(40, (int)received.Desired.Properties["fanSpeed"]!);
-            Assert.Equal(4ul, received.Reported!.PropertiesVersion);
-            Assert.Equal(21, (int)received.Reported.Properties["temperature"]!);
         }
 
         [Fact]
@@ -497,7 +473,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         {
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
-            await ReceiveTwinPushAsync(connection, nonce, 5, "{\"fanSpeed\":50}");
+            await ConnectAsync(connection, 5, "{\"fanSpeed\":50}");
 
             List<ulong> snapshotVersions = new();
             twinClient.TwinPushReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
@@ -519,7 +495,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         {
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
-            await ReceiveTwinPushAsync(connection, nonce, 5, "{\"fanSpeed\":50}");
+            await ConnectAsync(connection, 5, "{\"fanSpeed\":50}");
 
             List<ulong> snapshotVersions = new();
             twinClient.TwinPushReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
@@ -675,9 +651,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             await resendHeld.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
             Assert.False(getTask.IsCompleted);
 
-            connection.SimulateReconnected();
+            connection.SimulateDevicePresenceEstablished();
             MqttPublish resent = await connection.WaitForPublishedMessagesAsync(2);
-            Assert.Equal("get:1", GetType(resent));
+            Assert.Equal("twin-get:1", GetType(resent));
             Assert.NotEqual(firstAttempt.CorrelationData, resent.CorrelationData);
 
             await ReceiveGetResponseAsync(connection, resent, 5, "{}");
@@ -698,9 +674,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             Assert.Single(connection.PublishedMessages);
 
             // The request is sent again once the device has reconnected, and a late response to the lost one is dropped.
-            connection.SimulateReconnected();
+            connection.SimulateDevicePresenceEstablished();
             MqttPublish resent = await connection.WaitForPublishedMessagesAsync(2);
-            Assert.Equal("get:1", GetType(resent));
+            Assert.Equal("twin-get:1", GetType(resent));
             Assert.NotEqual(firstAttempt.CorrelationData, resent.CorrelationData);
             await ReceiveGetResponseAsync(connection, firstAttempt, 1, "{}");
             Assert.False(getTask.IsCompleted);
@@ -754,42 +730,11 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => getTask.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
 
             // The application connects again before the queued resend gets going, which must not send it.
-            connection.SimulateReconnected();
+            connection.SimulateDevicePresenceEstablished();
             releaseResend.SetResult();
             await Task.Delay(100, TestContext.Current.CancellationToken);
-            Assert.Single(connection.PublishedMessages);
-        }
-
-        [Fact]
-        public async Task UpdateReportedPropertiesAsync_WaitsForBirthAckThenTracksReportedVersion()
-        {
-            (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
-            using TwinClient twinClient = new(connection);
-
-            Task<ReportedPatchResponse> first = UpdateReportedAsync(twinClient, "{\"temperature\":1}");
-            Assert.Empty(connection.PublishedMessages);
-
-            await ReceiveBirthAckAsync(connection, nonce, desiredVersion: 1, reportedVersion: 7);
-            Assert.Equal(7ul, ParseReportedPatch(Assert.Single(connection.PublishedMessages)).IfMatch);
-
-            await RespondToReportedPatchAsync(connection, connection.PublishedMessages[0], Result.Ok, 8);
-            Assert.Equal(8ul, (await first).Version);
-
-            _ = UpdateReportedAsync(twinClient, "{\"temperature\":2}");
-            Assert.Equal(8ul, ParseReportedPatch(connection.PublishedMessages[1]).IfMatch);
-        }
-
-        [Fact]
-        public async Task UpdateReportedPropertiesAsync_CreatedAfterBirthAck_UsesConnectionsBirthAckVersion()
-        {
-            (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
-            connection.LatestBirthAck = new BirthAckVersions(nonce, 3, 7);
-            using TwinClient twinClient = new(connection);
-
-            _ = UpdateReportedAsync(twinClient, "{\"temperature\":1}");
-
-            Assert.Equal(7ul, ParseReportedPatch(Assert.Single(connection.PublishedMessages)).IfMatch);
-            Assert.Equal(7ul, twinClient.AuthoritativeReportedPropertiesVersion);
+            // Only the connect sync's desired GET follows the original request.
+            Assert.Single(connection.PublishedMessages, p => TwinGet.Parser.ParseFrom(p.Payload).Sections == Sections.Both);
         }
 
         [Fact]
@@ -797,7 +742,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         {
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
-            await ReceiveBirthAckAsync(connection, nonce, desiredVersion: 1, reportedVersion: 1);
+            await ConnectAsync(connection, 1, reportedVersion: 1);
 
             Task<ReportedPatchResponse> first = UpdateReportedAsync(twinClient, "{\"temperature\":1}");
             Task<ReportedPatchResponse> second = UpdateReportedAsync(twinClient, "{\"temperature\":2,\"fan\":{\"speed\":1}}");
@@ -826,39 +771,56 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             Assert.Equal("{\"fan\":{\"speed\":3}}", last.ToJsonString());
         }
 
+        // Twin protocol §4.5 rules 6 and 7.
         [Fact]
-        public async Task UpdateReportedPropertiesAsync_VersionMismatch_IsSentAgainAgainstHubVersion()
+        public async Task UpdateReportedPropertiesAsync_VersionMismatch_ActsOnIoTHubsVersion()
         {
-            (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
+            (MockFeatureConnectionClient connection, _) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
-            await ReceiveBirthAckAsync(connection, nonce, desiredVersion: 1, reportedVersion: 2);
+            await ConnectAsync(connection, 1, reportedVersion: 2);
 
             Task<ReportedPatchResponse> patch = UpdateReportedAsync(twinClient, "{\"temperature\":1}");
-            await RespondToReportedPatchAsync(connection, connection.PublishedMessages[0], Result.VersionMismatch, 4);
+            MqttPublish firstAttempt = await connection.WaitForPublishedMessagesAsync(1);
 
-            MqttPublish retry = connection.PublishedMessages[1];
-            Assert.NotEqual(connection.PublishedMessages[0].CorrelationData, retry.CorrelationData);
-            Assert.Equal(4ul, ParseReportedPatch(retry).IfMatch);
+            // IoT hub's version is the patch's if-match, so IoT hub didn't apply it: the same patch is sent again.
+            await RespondToReportedPatchAsync(connection, firstAttempt, Result.VersionMismatch, 2);
+            MqttPublish secondAttempt = await connection.WaitForPublishedMessagesAsync(2);
+            Assert.NotEqual(firstAttempt.CorrelationData, secondAttempt.CorrelationData);
+            Assert.Equal(ReportedPatch.Parser.ParseFrom(firstAttempt.Payload), ReportedPatch.Parser.ParseFrom(secondAttempt.Payload));
+
+            // IoT hub couldn't read its version, so the device gets the reported properties, which show the patch wasn't applied.
+            await RespondToReportedPatchAsync(connection, secondAttempt, Result.VersionMismatch, 0);
+            MqttPublish getPublish = await connection.WaitForPublishedMessagesAsync(3);
+            Assert.Equal("twin-get:1", GetType(getPublish));
+            Assert.Equal(Sections.Reported, TwinGet.Parser.ParseFrom(getPublish.Payload).Sections);
+            await ReceiveGetResponseAsync(connection, getPublish, 1, "{}", 2, "{}");
+            MqttPublish thirdAttempt = await connection.WaitForPublishedMessagesAsync(4);
+            Assert.Equal(ReportedPatch.Parser.ParseFrom(firstAttempt.Payload), ReportedPatch.Parser.ParseFrom(thirdAttempt.Payload));
+
+            // IoT hub's version moved on without this patch, so the device gets the reported properties and makes the patch again.
+            await RespondToReportedPatchAsync(connection, thirdAttempt, Result.VersionMismatch, 7);
+            getPublish = await connection.WaitForPublishedMessagesAsync(5);
+            Assert.Equal(Sections.Reported, TwinGet.Parser.ParseFrom(getPublish.Payload).Sections);
+            await ReceiveGetResponseAsync(connection, getPublish, 1, "{}", 7, "{}");
+            MqttPublish remade = await connection.WaitForPublishedMessagesAsync(6);
+            (ulong ifMatch, JsonObject remadePatch) = ParseReportedPatch(remade);
+            Assert.Equal(7ul, ifMatch);
+            Assert.Equal("{\"temperature\":1}", remadePatch.ToJsonString());
             Assert.False(patch.IsCompleted);
 
-            await RespondToReportedPatchAsync(connection, retry, Result.Ok, 5);
-            Assert.Equal(Result.Ok, (await patch).Result);
-
-            // A mismatch against IoT hub's own version would be rejected again, so it is returned.
-            Task<ReportedPatchResponse> rejected = UpdateReportedAsync(twinClient, "{\"temperature\":2}");
-            await RespondToReportedPatchAsync(connection, connection.PublishedMessages[2], Result.VersionMismatch, 5);
-            Assert.Equal(Result.VersionMismatch, (await rejected).Result);
-            Assert.Equal(3, connection.PublishedMessages.Count);
+            // IoT hub's version follows the if-match, so it applied the patch and the OK was lost.
+            await RespondToReportedPatchAsync(connection, remade, Result.VersionMismatch, 8);
+            ReportedPatchResponse response = await patch;
+            Assert.Equal(Result.Ok, response.Result);
+            Assert.Equal(8ul, response.Version);
+            Assert.Equal(6, connection.PublishedMessages.Count);
         }
-
         [Fact]
         public async Task UpdateReportedPropertiesAsync_RejectedPatch_IsReturnedAndNextPatchIsSent()
         {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
+            (MockFeatureConnectionClient connection, _) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
+            await ConnectAsync(connection, 1, reportedVersion: 1);
 
             Task<ReportedPatchResponse> tooLarge = UpdateReportedAsync(twinClient, "{\"temperature\":1}");
             Task<ReportedPatchResponse> next = UpdateReportedAsync(twinClient, "{\"temperature\":2}");
@@ -874,11 +836,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [Fact]
         public async Task UpdateReportedPropertiesAsync_TimesOut_IsSentAgainWithNewIdAndDropsStaleResponse()
         {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
+            (MockFeatureConnectionClient connection, _) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
+            await ConnectAsync(connection, 1, reportedVersion: 1);
             List<int> attempts = new();
             twinClient.ReportedPatchTimeoutSchedule = attempt =>
             {
@@ -904,42 +864,63 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             Assert.Equal(2ul, (await patch).Version);
             Assert.Equal(s_expectedTwoAttempts, attempts);
+
+            // The device may have skipped subscribing on this connection, so it checks its subscription before sending again.
+            Assert.Equal(1, connection.DeviceSubscriptionRecheckCount);
         }
 
+        // Twin protocol §4.7: the unacknowledged patch is sent again unchanged on the next connection, so IoT hub applies it at
+        // most once. A late response from the previous connection is dropped.
         [Fact]
-        public async Task UpdateReportedPropertiesAsync_ConnectionLost_IsSentAgainAfterNextBirthAck()
+        public async Task UpdateReportedPropertiesAsync_ConnectionLost_IsSentAgainUnchangedOnceReconnected()
         {
-            (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
+            (MockFeatureConnectionClient connection, _) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
-            await ReceiveBirthAckAsync(connection, nonce, desiredVersion: 1, reportedVersion: 2);
+            await ConnectAsync(connection, 1, reportedVersion: 2);
 
             Task<ReportedPatchResponse> patch = UpdateReportedAsync(twinClient, "{\"temperature\":1}");
             MqttPublish firstAttempt = Assert.Single(connection.PublishedMessages);
 
             connection.SimulateConnectionLost();
-            Guid newNonce = connection.SimulateReconnected();
-            Assert.Single(connection.PublishedMessages);
-
-            // IoT hub applied the first attempt before the connection was lost, so its version moved on.
-            await ReceiveBirthAckAsync(connection, newNonce, desiredVersion: 1, reportedVersion: 3);
+            connection.ConnectionNonce = Guid.NewGuid();
+            await ConnectAsync(connection, 1, reportedVersion: 2);
             MqttPublish secondAttempt = await connection.WaitForPublishedMessagesAsync(2);
-            Assert.Equal(3ul, ParseReportedPatch(secondAttempt).IfMatch);
+            Assert.NotEqual(firstAttempt.CorrelationData, secondAttempt.CorrelationData);
+            Assert.Equal(ReportedPatch.Parser.ParseFrom(firstAttempt.Payload), ReportedPatch.Parser.ParseFrom(secondAttempt.Payload));
 
             await RespondToReportedPatchAsync(connection, firstAttempt, Result.Ok, 3);
             Assert.False(patch.IsCompleted);
 
-            await RespondToReportedPatchAsync(connection, secondAttempt, Result.Ok, 4);
-            Assert.Equal(4ul, (await patch).Version);
+            await RespondToReportedPatchAsync(connection, secondAttempt, Result.Ok, 3);
+            Assert.Equal(3ul, (await patch).Version);
+            Assert.Equal(2, connection.PublishedMessages.Count);
         }
 
+        // Twin protocol §4.5 rule 6: the connect sync's GET shows that IoT hub applied the patch before the connection was lost.
+        [Fact]
+        public async Task UpdateReportedPropertiesAsync_ConnectionLost_IsResolvedByTheConnectSyncsReportedVersion()
+        {
+            (MockFeatureConnectionClient connection, _) = CreateConnectionWithNonce();
+            using TwinClient twinClient = new(connection);
+            await ConnectAsync(connection, 1, reportedVersion: 2);
+
+            Task<ReportedPatchResponse> patch = UpdateReportedAsync(twinClient, "{\"temperature\":1}");
+            Assert.Single(connection.PublishedMessages);
+
+            connection.SimulateConnectionLost();
+            connection.ConnectionNonce = Guid.NewGuid();
+            await ConnectAsync(connection, 1, reportedVersion: 3);
+
+            ReportedPatchResponse response = await patch.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            Assert.Equal(Result.Ok, response.Result);
+            Assert.Equal(3ul, response.Version);
+        }
         [Fact]
         public async Task UpdateReportedPropertiesAsync_CancelledBeforeBeingSent_IsDiscarded()
         {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
+            (MockFeatureConnectionClient connection, _) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
+            await ConnectAsync(connection, 1, reportedVersion: 1);
             using CancellationTokenSource caller = new();
 
             Task<ReportedPatchResponse> first = UpdateReportedAsync(twinClient, "{\"temperature\":1}");
@@ -974,7 +955,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [Fact]
         public async Task GetTwinAsync_ConnectionClientConnectionLossResendsOutstandingRequestOnceReconnected()
         {
-            using MockConnectionMqttClient mqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mqttClient = new();
             List<MqttPublish> getPublishes = new();
             mqttClient.OnPublish = publish =>
             {
@@ -984,7 +965,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
                     throw new MqttClientNotConnectedException("Not connected.");
                 }
 
-                if (publish.UserProperties.Any(p => p.Name == "type" && p.ReadValueAsString() == "get:1"))
+                if (publish.UserProperties.Any(p => p.Name == "type" && p.ReadValueAsString() == "twin-get:1"))
                 {
                     lock (getPublishes)
                     {
@@ -1011,68 +992,14 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             Assert.NotEqual(getPublishes[0].CorrelationData, getPublishes[1].CorrelationData);
 
             var response = new TwinGetResponse() { DesiredVersion = 5, DesiredPayload = ByteString.CopyFromUtf8("{}") };
-            await mqttClient.SimulatePublishReceivedAsync(CreateInboundTwinPublish("get-response:1", getPublishes[1].CorrelationData, response.ToByteArray()));
+            await mqttClient.SimulatePublishReceivedAsync(CreateInboundTwinPublish("twin-get-response:1", getPublishes[1].CorrelationData, response.ToByteArray()));
             Assert.Equal(5ul, (await getTask.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken)).DesiredVersion);
-        }
-
-        // MQTTnet may report the loss of the previous connection only once the device reconnects. The twin client must not take
-        // that loss for the loss of the new connection, which would drop the resync GET that the new connection's birth ack starts.
-        [Fact]
-        public async Task BirthAck_PullModeAfterLateConnectionLossCallback_FetchesDesiredProperties()
-        {
-            using MockConnectionMqttClient mqttClient = new()
-            {
-                AutoRespondToBirth = true,
-                AutoBirthAck = new BirthAck() { DesiredVersion = 3 },
-                RaiseDisconnectCallbackOnClientDisconnect = false,
-            };
-            List<MqttPublish> getPublishes = new();
-            mqttClient.OnPublish = publish =>
-            {
-                if (publish.UserProperties.Any(p => p.Name == "type" && p.ReadValueAsString() == "get:1"))
-                {
-                    lock (getPublishes)
-                    {
-                        getPublishes.Add(publish);
-                    }
-                }
-
-                return Task.FromResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success });
-            };
-            using ConnectionClient connection = new(new() { MqttClient = mqttClient });
-            using TwinClient twinClient = new(connection, new TwinState() { DesiredVersion = 3 });
-            TaskCompletionSource resyncGetSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            twinClient.DesiredResyncTimeoutSchedule = _ =>
-            {
-                resyncGetSent.TrySetResult();
-                return Timeout.InfiniteTimeSpan;
-            };
-            TaskCompletionSource<TwinPushReceivedEventArgs> fetched = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            twinClient.TwinPushReceived += args => fetched.TrySetResult(args);
-            var context = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId);
-            await connection.ConnectToHubAsync(context, TestContext.Current.CancellationToken);
-            await connection.DisconnectAsync(null, TestContext.Current.CancellationToken);
-
-            mqttClient.AutoBirthAck = new BirthAck() { DesiredVersion = 4 };
-            await connection.ConnectToHubAsync(context, TestContext.Current.CancellationToken);
-            await resyncGetSent.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
-
-            MqttPublish get;
-            lock (getPublishes)
-            {
-                get = Assert.Single(getPublishes);
-            }
-
-            var response = new TwinGetResponse() { DesiredVersion = 4, DesiredPayload = ByteString.CopyFromUtf8("{\"fanSpeed\":40}") };
-            await mqttClient.SimulatePublishReceivedAsync(CreateInboundTwinPublish("get-response:1", get.CorrelationData, response.ToByteArray()));
-            TwinPushReceivedEventArgs snapshot = await fetched.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
-            Assert.Equal(4ul, snapshot.Desired!.PropertiesVersion);
         }
 
         [Fact]
         public async Task GetTwinAsync_ConnectionClientDisconnectAfterConnectionLossFailsOutstandingRequest()
         {
-            using MockConnectionMqttClient mqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mqttClient = new();
             mqttClient.OnPublish = _ => mqttClient.IsConnected()
                 ? Task.FromResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success })
                 : throw new MqttClientNotConnectedException("Not connected.");
@@ -1105,7 +1032,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [Fact]
         public async Task GetTwinAsync_ThrowsAfterDisconnect()
         {
-            using MockConnectionMqttClient mqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mqttClient = new();
             using ConnectionClient connection = new(new() { MqttClient = mqttClient });
             await connection.ConnectToHubAsync(
                 MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
@@ -1123,7 +1050,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         {
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
             TwinClient twinClient = new(connection);
-            await ReceiveTwinPushAsync(connection, nonce, 5, "{}");
+            await ConnectAsync(connection, 5, "{}");
             await ReceiveDesiredPatchAsync(connection, nonce, 7, payload: null);
             await connection.WaitForPublishedMessagesAsync(1);
 
@@ -1154,7 +1081,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         {
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
-            await ReceiveTwinPushAsync(connection, nonce, 5, "{\"fanSpeed\":40}");
+            await ConnectAsync(connection, 5, "{\"fanSpeed\":40}");
 
             int eventCount = 0;
             twinClient.DesiredPatchReceived += _ => eventCount++;
@@ -1168,12 +1095,12 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
         [Theory]
         [InlineData("desired-patch:1")]
-        [InlineData("twin-push:1")]
+
         public async Task MalformedConnectionScopedMessage_IsDropped(string type)
         {
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
-            await ReceiveTwinPushAsync(connection, nonce, 5, "{\"fanSpeed\":40}");
+            await ConnectAsync(connection, 5, "{\"fanSpeed\":40}");
 
             int eventCount = 0;
             twinClient.DesiredPatchReceived += _ => eventCount++;
@@ -1190,92 +1117,12 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             Assert.Equal(1, eventCount);
         }
 
-        // Twin pushes and desired patches are scoped to the connection whose birth they answer, so one that is not tagged
-        // with the current connection attempt's nonce is dropped.
-        [Theory]
-        [InlineData("desired-patch:1", "previous")]
-        [InlineData("twin-push:1", "previous")]
-        [InlineData("desired-patch:1", "unrelated")]
-        [InlineData("twin-push:1", "unrelated")]
-        [InlineData("desired-patch:1", "littleEndian")]
-        [InlineData("twin-push:1", "littleEndian")]
-        [InlineData("desired-patch:1", "truncated")]
-        [InlineData("twin-push:1", "truncated")]
-        [InlineData("desired-patch:1", "missing")]
-        [InlineData("twin-push:1", "missing")]
-        public async Task ConnectionScopedMessage_NotTaggedWithCurrentNonce_IsDropped(string type, string correlation)
-        {
-            (MockFeatureConnectionClient connection, Guid previousNonce) = CreateConnectionWithNonce();
-            using TwinClient twinClient = new(connection);
-            await ReceiveTwinPushAsync(connection, previousNonce, 5, "{\"fanSpeed\":40}");
-
-            connection.SimulateConnectionLost();
-
-            // A nonce whose big-endian and little-endian encodings differ, so that the byte order is checked.
-            Guid currentNonce = Guid.Parse("00112233-4455-6677-8899-aabbccddeeff");
-            connection.ConnectionNonce = currentNonce;
-
-            int eventCount = 0;
-            twinClient.DesiredPatchReceived += _ => eventCount++;
-            twinClient.TwinPushReceived += _ => eventCount++;
-
-            byte[]? correlationData = correlation switch
-            {
-                "previous" => previousNonce.ToByteArray(bigEndian: true),
-                "unrelated" => Guid.NewGuid().ToByteArray(bigEndian: true),
-                "littleEndian" => currentNonce.ToByteArray(),
-                "truncated" => currentNonce.ToByteArray(bigEndian: true)[..8],
-                _ => null,
-            };
-            ByteString desiredPayload = ByteString.CopyFromUtf8("{\"fanSpeed\":60}");
-            byte[] payload = type == "twin-push:1"
-                ? new TwinPush() { Desired = new Section { Version = 6, Payload = desiredPayload } }.ToByteArray()
-                : new DesiredPatch() { Version = 6, Payload = desiredPayload }.ToByteArray();
-
-            await connection.SimulateReceiveAsync(CreateInboundTwinPublish(type, correlationData, payload));
-
-            Assert.Equal(0, eventCount);
-            Assert.Empty(connection.PublishedMessages);
-            Assert.Equal(5ul, twinClient.GetTwinState().DesiredVersion);
-
-            // The same message tagged with the current connection's nonce is applied.
-            await connection.SimulateReceiveAsync(CreateInboundTwinPublish(type, currentNonce.ToByteArray(bigEndian: true), payload));
-
-            Assert.Equal(1, eventCount);
-            Assert.Equal(6ul, twinClient.GetTwinState().DesiredVersion);
-        }
-
-        [Theory]
-        [InlineData("not json")]
-        [InlineData("[1]")]
-        [InlineData("null")]
-        public async Task TwinPushWithMalformedSection_IsDroppedWithoutApplyingAnySection(string desiredPayload)
-        {
-            (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
-            using TwinClient twinClient = new(connection);
-            await ReceiveTwinPushAsync(connection, nonce, 5, "{\"fanSpeed\":40}");
-
-            int eventCount = 0;
-            twinClient.TwinPushReceived += _ => eventCount++;
-
-            var push = new TwinPush()
-            {
-                Reported = new Section { Version = 9, Payload = ByteString.CopyFromUtf8("{\"temperature\":20}") },
-                Desired = new Section { Version = 6, Payload = ByteString.CopyFromUtf8(desiredPayload) },
-            };
-            await connection.SimulateReceiveAsync(CreateInboundTwinPublish("twin-push:1", nonce.ToByteArray(bigEndian: true), push.ToByteArray()));
-
-            Assert.Equal(0, eventCount);
-            Assert.Equal(5ul, twinClient.GetTwinState().DesiredVersion);
-            Assert.Equal(0ul, twinClient.GetTwinState().ReportedVersion);
-        }
-
         [Fact]
         public async Task DesiredProbe_AheadOfLocalVersion_ResyncsAndDeliversSnapshotThenBufferedPatches()
         {
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
-            await ReceiveTwinPushAsync(connection, nonce, 5, "{\"fanSpeed\":40}");
+            await ConnectAsync(connection, 5, "{\"fanSpeed\":40}");
 
             List<object> received = new();
             twinClient.DesiredPatchReceived += args => received.Add(args);
@@ -1285,7 +1132,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             MqttPublish getPublish = await connection.WaitForPublishedMessagesAsync(1);
             Assert.Equal(OutgoingTwinTopic, getPublish.Topic);
-            Assert.Equal("get:1", GetType(getPublish));
+            Assert.Equal("twin-get:1", GetType(getPublish));
             Assert.Equal(Sections.Desired, TwinGet.Parser.ParseFrom(getPublish.Payload).Sections);
 
             // While resyncing, patches are buffered and probes are dropped.
@@ -1322,7 +1169,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         {
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
-            await ReceiveTwinPushAsync(connection, nonce, 1, "{}");
+            await ConnectAsync(connection, 1, "{}");
 
             List<ulong> patchVersions = new();
             List<ulong> snapshotVersions = new();
@@ -1345,7 +1192,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
             twinClient.GetTwinTimeoutSchedule = _ => Timeout.InfiniteTimeSpan;
-            await ReceiveTwinPushAsync(connection, nonce, 1, "{}");
+            await ConnectAsync(connection, 1, "{}");
             List<ulong> snapshotVersions = new();
             twinClient.TwinPushReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
 
@@ -1375,7 +1222,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
             twinClient.GetTwinTimeoutSchedule = _ => Timeout.InfiniteTimeSpan;
-            await ReceiveTwinPushAsync(connection, nonce, 1, "{}");
+            await ConnectAsync(connection, 1, "{}");
             List<ulong> snapshotVersions = new();
             twinClient.TwinPushReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
 
@@ -1444,7 +1291,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         {
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
-            await ReceiveTwinPushAsync(connection, nonce, 5, "{}");
+            await ConnectAsync(connection, 5, "{}");
 
             await ReceiveDesiredPatchAsync(connection, nonce, 7, "{\"a\":7}");
             MqttPublish getPublish = await connection.WaitForPublishedMessagesAsync(1);
@@ -1455,32 +1302,6 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             Assert.Single(connection.PublishedMessages);
             await Assert.ThrowsAnyAsync<JsonException>(() => getTask.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
-        }
-
-        [Fact]
-        public async Task TwinPush_DuringResync_ResolvesResyncAndLaterGetResponseIsDropped()
-        {
-            (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
-            using TwinClient twinClient = new(connection);
-
-            await ReceiveDesiredPatchAsync(connection, nonce, 4, payload: null);
-            MqttPublish getPublish = await connection.WaitForPublishedMessagesAsync(1);
-            await ReceiveDesiredPatchAsync(connection, nonce, 5, "{\"a\":5}");
-            await ReceiveDesiredPatchAsync(connection, nonce, 6, "{\"a\":6}");
-
-            List<object> received = new();
-            twinClient.DesiredPatchReceived += args => received.Add(args);
-            twinClient.TwinPushReceived += args => received.Add(args);
-
-            await ReceiveTwinPushAsync(connection, nonce, 5, "{\"a\":5}");
-
-            Assert.Collection(
-                received,
-                push => Assert.Equal(5ul, Assert.IsType<TwinPushReceivedEventArgs>(push).Desired!.PropertiesVersion),
-                patch => Assert.Equal(6ul, Assert.IsType<DesiredPatchReceivedEventArgs>(patch).DesiredPropertiesVersion));
-
-            await ReceiveGetResponseAsync(connection, getPublish, 4, "{\"a\":4}");
-            Assert.Equal(2, received.Count);
         }
 
         [Fact]
@@ -1502,7 +1323,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             await connection.WaitForPublishedMessagesAsync(2);
             MqttPublish secondGet = connection.PublishedMessages[1];
-            Assert.Equal("get:1", GetType(secondGet));
+            Assert.Equal("twin-get:1", GetType(secondGet));
             Assert.NotEqual(firstGet.CorrelationData, secondGet.CorrelationData);
 
             await ReceiveGetResponseAsync(connection, firstGet, 2, "{}");
@@ -1600,47 +1421,6 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         }
 
         [Fact]
-        public async Task DesiredPatchAndTwinPush_ForAnotherConnection_AreDropped()
-        {
-            (MockFeatureConnectionClient connection, _) = CreateConnectionWithNonce();
-            using TwinClient twinClient = new(connection);
-
-            bool eventRaised = false;
-            twinClient.DesiredPatchReceived += _ => eventRaised = true;
-            twinClient.TwinPushReceived += _ => eventRaised = true;
-
-            Guid otherNonce = Guid.NewGuid();
-            await ReceiveTwinPushAsync(connection, otherNonce, 1, "{}");
-            await ReceiveDesiredPatchAsync(connection, otherNonce, 1, "{}");
-            await ReceiveDesiredPatchAsync(connection, otherNonce, 5, payload: null);
-
-            Assert.False(eventRaised);
-            Assert.Empty(connection.PublishedMessages);
-        }
-
-        [Fact]
-        public async Task TwinPush_WithStaleDesiredSection_DeliversOnlyReportedSection()
-        {
-            (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
-            using TwinClient twinClient = new(connection);
-            await ReceiveTwinPushAsync(connection, nonce, 5, "{}");
-
-            TwinPushReceivedEventArgs? received = null;
-            twinClient.TwinPushReceived += args => received = args;
-
-            var push = new TwinPush()
-            {
-                Desired = new Section { Version = 5, Payload = ByteString.CopyFromUtf8("{}") },
-                Reported = new Section { Version = 2, Payload = ByteString.CopyFromUtf8("{\"temperature\":21}") },
-            };
-            await connection.SimulateReceiveAsync(CreateInboundTwinPublish("twin-push:1", nonce.ToByteArray(bigEndian: true), push.ToByteArray()));
-
-            Assert.NotNull(received);
-            Assert.Null(received!.Desired);
-            Assert.Equal(2ul, received.Reported!.PropertiesVersion);
-        }
-
-        [Fact]
         public async Task GetTwinAsync_WithDesiredPayload_AdvancesLocalDesiredVersion()
         {
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
@@ -1652,7 +1432,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
                     DesiredVersion = 5,
                     DesiredPayload = ByteString.CopyFromUtf8("{}"),
                 };
-                await connection.SimulateReceiveAsync(CreateInboundTwinPublish("get-response:1", publish.CorrelationData!, response.ToByteArray()));
+                await connection.SimulateReceiveAsync(CreateInboundTwinPublish("twin-get-response:1", publish.CorrelationData!, response.ToByteArray()));
                 return new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success };
             };
 
@@ -1677,7 +1457,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             Assert.Empty(connection.PublishedMessages);
             Assert.Equal(6ul, received!.DesiredPropertiesVersion);
-            Assert.Equal(6ul, Assert.Single(connection.ObservedDesiredPropertiesVersions));
+            Assert.Equal(6ul, twinClient.GetTwinState().DesiredVersion);
         }
 
         [Fact]
@@ -1685,150 +1465,24 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         {
             (MockFeatureConnectionClient connection, _) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection, new TwinState() { ReportedVersion = 3 });
-            await ReceiveBirthAckAsync(connection, connection.ConnectionNonce!.Value, desiredVersion: 1, reportedVersion: 3);
+            await ConnectAsync(connection, 1, reportedVersion: 3);
 
             ulong nextResponseVersion = 0;
             connection.OnPublish = async publish =>
             {
                 var response = new ReportedPatchResponse() { Result = Result.Ok, Version = nextResponseVersion };
-                await connection.SimulateReceiveAsync(CreateInboundTwinPublish("reported-patch-response:1", publish.CorrelationData!, response.ToByteArray()));
+                await connection.SimulateReceiveAsync(CreateInboundTwinPublish("twin-reported-patch-response:1", publish.CorrelationData!, response.ToByteArray()));
                 return new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success };
             };
 
             nextResponseVersion = 4;
             await twinClient.UpdateReportedPropertiesAsync(new() { ReportedProperties = new JsonObject() }, TestContext.Current.CancellationToken);
+            Assert.Equal(4ul, twinClient.GetTwinState().ReportedVersion);
 
             // Version 5 was written by someone else, so this device doesn't hold the reported properties at version 6 in full.
             nextResponseVersion = 6;
             await twinClient.UpdateReportedPropertiesAsync(new() { ReportedProperties = new JsonObject() }, TestContext.Current.CancellationToken);
-
-            Assert.Equal(4ul, Assert.Single(connection.ObservedReportedPropertiesVersions));
-        }
-
-        [Fact]
-        public async Task BirthAck_RevealsAuthoritativeVersionsForCurrentConnectionOnly()
-        {
-            (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
-            using TwinClient twinClient = new(connection);
-
-            Assert.Null(twinClient.AuthoritativeDesiredPropertiesVersion);
-            Assert.Null(twinClient.AuthoritativeReportedPropertiesVersion);
-
-            await ReceiveBirthAckAsync(connection, Guid.NewGuid(), desiredVersion: 9, reportedVersion: 9);
-            Assert.Null(twinClient.AuthoritativeDesiredPropertiesVersion);
-
-            await ReceiveBirthAckAsync(connection, nonce, desiredVersion: 4, reportedVersion: 2);
-            Assert.Equal(4ul, twinClient.AuthoritativeDesiredPropertiesVersion);
-            Assert.Equal(2ul, twinClient.AuthoritativeReportedPropertiesVersion);
-
-            connection.OnPublish = async publish =>
-            {
-                var response = new ReportedPatchResponse() { Result = Result.Ok, Version = 5 };
-                await connection.SimulateReceiveAsync(CreateInboundTwinPublish("reported-patch-response:1", publish.CorrelationData!, response.ToByteArray()));
-                return new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success };
-            };
-            await twinClient.UpdateReportedPropertiesAsync(new() { ReportedProperties = new JsonObject() }, TestContext.Current.CancellationToken);
-            await ReceiveDesiredPatchAsync(connection, nonce, 5, payload: null);
-
-            Assert.Equal(5ul, twinClient.AuthoritativeDesiredPropertiesVersion);
-            Assert.Equal(5ul, twinClient.AuthoritativeReportedPropertiesVersion);
-
-            connection.ConnectionNonce = Guid.NewGuid();
-            Assert.Null(twinClient.AuthoritativeDesiredPropertiesVersion);
-            Assert.Null(twinClient.AuthoritativeReportedPropertiesVersion);
-        }
-
-        [Fact]
-        public async Task BirthAck_OlderDesiredVersionThanHeld_DiscardsHeldVersionAndResyncs()
-        {
-            (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
-            using TwinClient twinClient = new(connection, new TwinState() { DesiredVersion = 10 });
-
-            TwinPushReceivedEventArgs? snapshot = null;
-            twinClient.TwinPushReceived += args => snapshot = args;
-            List<ulong> patches = new();
-            twinClient.DesiredPatchReceived += args => patches.Add(args.DesiredPropertiesVersion);
-
-            // IoT hub pushes its desired properties before the birth ack, but they look stale until the birth ack arrives.
-            await ReceiveTwinPushAsync(connection, nonce, 5, "{\"fanSpeed\":50}");
-            Assert.Null(snapshot);
-
-            await ReceiveBirthAckAsync(connection, nonce, desiredVersion: 5, reportedVersion: 1);
-
-            Assert.Equal(s_expectedReplacedVersionsWithReset, connection.ReplacedDesiredPropertiesVersions);
-            MqttPublish get = await connection.WaitForPublishedMessagesAsync(1);
-            Assert.Equal("get:1", GetType(get));
-
-            await ReceiveGetResponseAsync(connection, get, 5, "{\"fanSpeed\":50}");
-            await ReceiveDesiredPatchAsync(connection, nonce, 6, "{\"fanSpeed\":60}");
-
-            Assert.Equal(5ul, snapshot!.Desired!.PropertiesVersion);
-            Assert.Equal(6ul, Assert.Single(patches));
-        }
-
-        [Fact]
-        public async Task BirthAck_PullModeAndNewerDesiredVersion_FetchesDesiredProperties()
-        {
-            (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
-            connection.IsDesiredPushRequested = false;
-            using TwinClient twinClient = new(connection, new TwinState() { DesiredVersion = 3 });
-
-            TwinPushReceivedEventArgs? snapshot = null;
-            twinClient.TwinPushReceived += args => snapshot = args;
-
-            await ReceiveBirthAckAsync(connection, nonce, desiredVersion: 5, reportedVersion: 1);
-
-            MqttPublish get = await connection.WaitForPublishedMessagesAsync(1);
-            Assert.Single(connection.PublishedMessages);
-            Assert.Equal("get:1", GetType(get));
-            Assert.Equal(Sections.Desired, TwinGet.Parser.ParseFrom(get.Payload).Sections);
-
-            await ReceiveGetResponseAsync(connection, get, 5, "{\"fanSpeed\":50}");
-
-            Assert.NotNull(snapshot);
-            Assert.Null(snapshot.Reported);
-            Assert.Equal(5ul, snapshot.Desired!.PropertiesVersion);
-            Assert.Equal(50, snapshot.Desired.Properties["fanSpeed"]!.GetValue<int>());
-            Assert.Equal(5ul, twinClient.GetTwinState().DesiredVersion);
-        }
-
-        [Theory]
-        [InlineData(false, 5ul)] // Pull mode, but this device already holds IoT hub's version.
-        [InlineData(true, 7ul)] // IoT hub pushes the newer desired properties itself.
-        public async Task BirthAck_NoFetchWhenPushRequestedOrDesiredVersionIsCurrent(bool isDesiredPushRequested, ulong birthAckDesiredVersion)
-        {
-            (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
-            connection.IsDesiredPushRequested = isDesiredPushRequested;
-            using TwinClient twinClient = new(connection, new TwinState() { DesiredVersion = 5 });
-
-            await ReceiveBirthAckAsync(connection, nonce, desiredVersion: birthAckDesiredVersion, reportedVersion: 1);
-
-            Assert.Empty(connection.PublishedMessages);
-        }
-
-        [Fact]
-        public async Task BirthAck_OlderReportedVersionThanHeld_DiscardsHeldVersion()
-        {
-            (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
-            using TwinClient twinClient = new(connection, new TwinState() { ReportedVersion = 10 });
-
-            await ReceiveBirthAckAsync(connection, nonce, desiredVersion: 1, reportedVersion: 5);
-
-            Assert.Equal(s_expectedReplacedVersionsWithReset, connection.ReplacedReportedPropertiesVersions);
-            Assert.Empty(connection.PublishedMessages);
-        }
-
-        [Fact]
-        public async Task TwinPush_OlderReportedVersionThanHeld_AdoptsPushedVersion()
-        {
-            (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
-            using TwinClient twinClient = new(connection, new TwinState() { ReportedVersion = 10 });
-
-            var push = new TwinPush() { Reported = new Section { Version = 5, Payload = ByteString.CopyFromUtf8("{}") } };
-            await connection.SimulateReceiveAsync(CreateInboundTwinPublish("twin-push:1", nonce.ToByteArray(bigEndian: true), push.ToByteArray()));
-            await ReceiveBirthAckAsync(connection, nonce, desiredVersion: 1, reportedVersion: 5);
-
-            Assert.Equal(s_expectedReplacedVersionsWithRegression, connection.ReplacedReportedPropertiesVersions);
+            Assert.Equal(0ul, twinClient.GetTwinState().ReportedVersion);
         }
 
         [Fact]
@@ -1857,13 +1511,13 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             Assert.Equal(21, (int)Assert.Single(state.PendingReportedPatches)["temperature"]!);
             Assert.Equal(0ul, raised!.DesiredVersion);
 
-            // The new identity's twin is delivered in full, without a resync.
-            await ReceiveTwinPushAsync(connection, connection.ConnectionNonce!.Value, 5, "{\"mode\":\"cool\"}");
+            // The connect sync fetches the new identity's desired properties in full.
+            await ConnectAsync(connection, 5, "{\"mode\":\"cool\"}");
             Assert.Equal("cool", (string)twinClient.GetTwinState().Desired["mode"]!);
         }
 
         [Fact]
-        public async Task UpdateReportedPropertiesAsync_BeforeConnecting_IsSentAfterBirthAck()
+        public async Task UpdateReportedPropertiesAsync_BeforeConnecting_IsSentOnceConnected()
         {
             MockFeatureConnectionClient connection = new() { IsConnectionTargetSet = false };
             using TwinClient twinClient = new(connection);
@@ -1877,7 +1531,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             connection.CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId);
             connection.IsConnectionTargetSet = true;
             connection.ConnectionNonce = nonce;
-            await ReceiveBirthAckAsync(connection, nonce, desiredVersion: 1, reportedVersion: 4);
+            await ConnectAsync(connection, 1, reportedVersion: 4);
 
             await WaitUntilAsync(() => connection.PublishedMessages.Count == 1);
             MqttPublish patchPublish = connection.PublishedMessages[0];
@@ -1894,19 +1548,22 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         public async Task UpdateReportedPropertiesAsync_AfterDisconnect_IsSentOnceReconnected()
         {
             List<MqttPublish> patchPublishes = new();
-            using MockConnectionMqttClient mqttClient = new()
-            {
-                AutoRespondToBirth = true,
-                AutoBirthAck = new BirthAck() { DesiredVersion = 1, ReportedVersion = 4 },
-            };
+            using MockConnectionMqttClient mqttClient = new();
             mqttClient.OnPublish = publish =>
             {
-                if (publish.UserProperties.Any(p => p.Name == "type" && p.ReadValueAsString() == "reported-patch:1"))
+                string? type = publish.UserProperties.FirstOrDefault(p => p.Name == "type")?.ReadValueAsString();
+                if (type == "twin-reported-patch:1")
                 {
                     lock (patchPublishes)
                     {
                         patchPublishes.Add(publish);
                     }
+                }
+                else if (type == "twin-get:1")
+                {
+                    // Answers each connect sync's GET, which reveals IoT hub's version of the reported properties.
+                    var response = new TwinGetResponse() { DesiredVersion = 1, DesiredPayload = ByteString.CopyFromUtf8("{}"), ReportedVersion = 4 };
+                    _ = Task.Run(() => mqttClient.SimulatePublishReceivedAsync(CreateInboundTwinPublish("twin-get-response:1", publish.CorrelationData!, response.ToByteArray())));
                 }
 
                 return Task.FromResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success });
@@ -1931,12 +1588,12 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             Assert.Equal(4ul, ParseReportedPatch(patchPublish).IfMatch);
 
             var response = new ReportedPatchResponse() { Result = Result.Ok, Version = 5 };
-            await mqttClient.SimulatePublishReceivedAsync(CreateInboundTwinPublish("reported-patch-response:1", patchPublish.CorrelationData!, response.ToByteArray()));
+            await mqttClient.SimulatePublishReceivedAsync(CreateInboundTwinPublish("twin-reported-patch-response:1", patchPublish.CorrelationData!, response.ToByteArray()));
             Assert.Equal(5ul, (await update).Version);
         }
 
         [Fact]
-        public async Task Constructor_WithTwinState_RestoresVersionsAndSendsPendingPatchesAfterBirthAck()
+        public async Task Constructor_WithTwinState_RestoresVersionsAndSendsPendingPatchesOnceConnected()
         {
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
             TwinState initialState = JsonSerializer.Deserialize<TwinState>(
@@ -1951,12 +1608,13 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
                 latestState = state;
             };
 
-            Assert.Equal([3ul], connection.ReplacedDesiredPropertiesVersions);
-            Assert.Equal([4ul], connection.ReplacedReportedPropertiesVersions);
+            Assert.Equal(3ul, twinClient.GetTwinState().DesiredVersion);
+            Assert.Equal(4ul, twinClient.GetTwinState().ReportedVersion);
             Assert.Equal(2, twinClient.GetTwinState().PendingReportedPatches.Count);
             Assert.Empty(connection.PublishedMessages);
 
-            await ReceiveBirthAckAsync(connection, nonce, desiredVersion: 3, reportedVersion: 4);
+            // IoT hub's desired properties match the restored ones, so they are kept.
+            await ConnectAsync(connection, 3, "{\"d\":1}", reportedVersion: 4);
             await WaitUntilAsync(() => connection.PublishedMessages.Count == 1);
             MqttPublish patchPublish = connection.PublishedMessages[0];
             (ulong ifMatch, JsonObject patch) = ParseReportedPatch(patchPublish);
@@ -1979,23 +1637,20 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         {
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
             using TwinClient twinClient = new(connection);
-            await ReceiveBirthAckAsync(connection, nonce, desiredVersion: 1, reportedVersion: 2);
-            var push = new TwinPush()
-            {
-                Desired = new Section { Version = 1, Payload = ByteString.CopyFromUtf8("{\"x\":{\"y\":1,\"z\":2}}") },
-                Reported = new Section { Version = 2, Payload = ByteString.CopyFromUtf8("{\"r\":1}") },
-            };
-            await connection.SimulateReceiveAsync(CreateInboundTwinPublish("twin-push:1", nonce.ToByteArray(bigEndian: true), push.ToByteArray()));
+            await ConnectAsync(connection, 1, "{\"x\":{\"y\":1,\"z\":2}}", reportedVersion: 2);
+            Task<DeviceTwin> reportedGet = twinClient.GetTwinAsync(getDesired: false, cancellationToken: TestContext.Current.CancellationToken);
+            await ReceiveGetResponseAsync(connection, await connection.WaitForPublishedMessagesAsync(1), 1, "{}", 2, "{\"r\":1}");
+            await reportedGet;
             await ReceiveDesiredPatchAsync(connection, nonce, 2, "{\"x\":{\"y\":null,\"w\":3}}");
 
             Task<ReportedPatchResponse> rejected = UpdateReportedAsync(twinClient, "{\"bad\":1}");
-            await WaitUntilAsync(() => connection.PublishedMessages.Count(p => GetType(p) == "reported-patch:1") == 1);
-            await RespondToReportedPatchAsync(connection, connection.PublishedMessages.Last(p => GetType(p) == "reported-patch:1"), Result.PayloadTooLarge, 2);
+            await WaitUntilAsync(() => connection.PublishedMessages.Count(p => GetType(p) == "twin-reported-patch:1") == 1);
+            await RespondToReportedPatchAsync(connection, connection.PublishedMessages.Last(p => GetType(p) == "twin-reported-patch:1"), Result.PayloadTooLarge, 2);
             await rejected;
 
             Task<ReportedPatchResponse> applied = UpdateReportedAsync(twinClient, "{\"r\":null,\"s\":2}");
-            await WaitUntilAsync(() => connection.PublishedMessages.Count(p => GetType(p) == "reported-patch:1") == 2);
-            await RespondToReportedPatchAsync(connection, connection.PublishedMessages.Last(p => GetType(p) == "reported-patch:1"), Result.Ok, 3);
+            await WaitUntilAsync(() => connection.PublishedMessages.Count(p => GetType(p) == "twin-reported-patch:1") == 2);
+            await RespondToReportedPatchAsync(connection, connection.PublishedMessages.Last(p => GetType(p) == "twin-reported-patch:1"), Result.Ok, 3);
             await applied;
 
             TwinState state = twinClient.GetTwinState();
@@ -2010,7 +1665,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         public async Task EnqueueReportedPropertiesUpdate_PersistsPatchBeforeReturningAndRaisesSendFailure()
         {
             (MockFeatureConnectionClient connection, Guid nonce) = CreateConnectionWithNonce();
-            connection.OnPublish = _ => throw new InvalidOperationException("send failed");
+            connection.OnPublish = publish => GetType(publish) == "twin-reported-patch:1"
+                ? throw new InvalidOperationException("send failed")
+                : Task.FromResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success });
             using TwinClient twinClient = new(connection);
             List<TwinState> states = new();
             ReportedPatchCompletedEventArgs? completion = null;
@@ -2021,13 +1678,12 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             Assert.Equal("{\"a\":1}", Assert.Single(Assert.Single(states).PendingReportedPatches).ToJsonString());
 
-            await ReceiveBirthAckAsync(connection, nonce, desiredVersion: 1, reportedVersion: 4);
+            await ConnectAsync(connection, 1, reportedVersion: 4);
             await WaitUntilAsync(() => completion != null);
             Assert.Equal("{\"a\":1}", completion!.Patch.ToJsonString());
             Assert.Null(completion.Response);
             Assert.IsType<InvalidOperationException>(completion.Error);
-            await WaitUntilAsync(() => states.Count == 2);
-            Assert.Empty(states[1].PendingReportedPatches);
+            await WaitUntilAsync(() => states.Last().PendingReportedPatches.Count == 0);
         }
 
         private static (MockFeatureConnectionClient, Guid) CreateConnectionWithNonce()
@@ -2052,16 +1708,38 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             return connection.SimulateReceiveAsync(CreateInboundTwinPublish("desired-patch:1", nonce.ToByteArray(bigEndian: true), patch.ToByteArray()));
         }
 
-        private static Task ReceiveTwinPushAsync(MockFeatureConnectionClient connection, Guid nonce, ulong desiredVersion, string desiredPayload)
+        // Simulates the device presence flow completing on the connection's current nonce, and answers the connect sync's GET
+        // of the desired properties. The GET is then removed from the published messages, so tests only see what follows.
+        private static async Task ConnectAsync(MockFeatureConnectionClient connection, ulong desiredVersion, string desiredPayload = "{}", ulong reportedVersion = 1)
         {
-            var push = new TwinPush()
+            int before;
+            lock (connection.PublishedMessages)
             {
-                Desired = new Section { Version = desiredVersion, Payload = ByteString.CopyFromUtf8(desiredPayload) },
-            };
+                before = connection.PublishedMessages.Count;
+            }
 
-            return connection.SimulateReceiveAsync(CreateInboundTwinPublish("twin-push:1", nonce.ToByteArray(bigEndian: true), push.ToByteArray()));
+            connection.SimulateDevicePresenceEstablished(connection.ConnectionNonce);
+
+            MqttPublish? getPublish = null;
+            await WaitUntilAsync(() =>
+            {
+                lock (connection.PublishedMessages)
+                {
+                    getPublish = connection.PublishedMessages.Skip(before).FirstOrDefault(publish => GetType(publish) == "twin-get:1");
+                    return getPublish != null;
+                }
+            });
+
+            Assert.Equal(Sections.Desired, TwinGet.Parser.ParseFrom(getPublish!.Payload).Sections);
+            await ReceiveGetResponseAsync(connection, getPublish, desiredVersion, desiredPayload, reportedVersion);
+
+            lock (connection.PublishedMessages)
+            {
+                int index = connection.PublishedMessages.IndexOf(getPublish);
+                connection.PublishedMessages.RemoveAt(index);
+                connection.PublishCancellationTokens.RemoveAt(index);
+            }
         }
-
         private static async Task WaitUntilAsync(Func<bool> condition)
         {
             using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -2092,20 +1770,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
                 response.ReportedPayload = ByteString.CopyFromUtf8(reportedPayload);
             }
 
-            return connection.SimulateReceiveAsync(CreateInboundTwinPublish("get-response:1", getPublish.CorrelationData!, response.ToByteArray()));
-        }
-
-        private static Task ReceiveBirthAckAsync(MockFeatureConnectionClient connection, Guid nonce, ulong desiredVersion, ulong reportedVersion)
-        {
-            var publish = new MqttPublish()
-            {
-                Topic = "ih/someDeviceId/dev/presence",
-                Payload = new BirthAck() { DesiredVersion = desiredVersion, ReportedVersion = reportedVersion }.ToByteArray(),
-                CorrelationData = nonce.ToByteArray(bigEndian: true),
-                QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce,
-            };
-            publish.UserProperties.Add(new("type", Encoding.UTF8.GetBytes("birth-ack:1")));
-            return connection.SimulateReceiveAsync(publish);
+            return connection.SimulateReceiveAsync(CreateInboundTwinPublish("twin-get-response:1", getPublish.CorrelationData!, response.ToByteArray()));
         }
 
         private static Task<ReportedPatchResponse> UpdateReportedAsync(TwinClient twinClient, string patch)
@@ -2124,7 +1789,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         private static Task RespondToReportedPatchAsync(MockFeatureConnectionClient connection, MqttPublish patchPublish, Result result, ulong version)
         {
             var response = new ReportedPatchResponse() { Result = result, Version = version };
-            return connection.SimulateReceiveAsync(CreateInboundTwinPublish("reported-patch-response:1", patchPublish.CorrelationData!, response.ToByteArray()));
+            return connection.SimulateReceiveAsync(CreateInboundTwinPublish("twin-reported-patch-response:1", patchPublish.CorrelationData!, response.ToByteArray()));
         }
 
         private static MqttPublish CreateInboundTwinPublish(string type, byte[]? correlationData, byte[] payload)

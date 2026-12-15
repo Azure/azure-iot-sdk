@@ -28,10 +28,11 @@ To see persistence at work:
 
 1. Run the sample, update the device's desired properties from the service side, and watch the device apply them.
 2. Stop the sample and update the desired properties again.
-3. Run the sample again. The device tells IoT Hub which versions it already holds, so IoT Hub only pushes the desired
-   properties because they changed while the device was offline.
+3. Run the sample again. The SDK gets the desired properties upon connecting, and raises `TwinPushReceived` with them
+   because they changed while the device was offline.
 
-Delete `twin-{deviceId}.json` to start over. The device then holds no versions, so IoT Hub pushes the whole twin.
+Delete `twin-{deviceId}.json` to start over. The device then holds no versions, so the SDK raises the whole desired
+section, and gets IoT Hub's version of the reported properties before sending its first patch.
 
 ## Persisted twin
 
@@ -46,23 +47,22 @@ raised by `TwinClient.TwinStateChanged`, and passes the saved one to the `TwinCl
 
 A version of `0` means the device doesn't hold that section in full, since IoT Hub's versions are never `0`. Each
 snapshot is written to a temporary file that then replaces the twin file, so a crash mid-write never leaves a corrupt
-twin. An unreadable file is ignored, which is always safe because IoT Hub then pushes the whole twin.
+twin. An unreadable file is ignored, which is always safe because the SDK then gets the twin from IoT Hub.
 
 ## Best practices demonstrated
 
 ### Connecting
 
-- **Choose the push options once.** `ReceiveDesiredPropertyUpdates` and `ReceiveReportedPropertiesUponConnect` are
-  set on `ConnectionClientOptions` and can't change while the connection client exists. Both default to false (pull
-  mode), so this sample sets them to true. In pull mode, IoT Hub sends no desired properties updates while the device
-  is connected, so `DesiredPatchReceived` is never raised. Instead, the SDK fetches the desired properties each time
-  the device connects (if they changed) and raises `TwinPushReceived` with them, and later changes are only seen upon
-  reconnecting or by calling `GetTwinAsync`.
-- **Start from the persisted twin.** Passing it to the `TwinClient` constructor tells IoT Hub which versions the
-  device already holds, so IoT Hub only pushes the sections whose versions differ, rather than the device fetching the
-  whole twin each time it starts. If a persisted version is newer than IoT Hub's (for example, because the device's
-  twin was recreated), the SDK discards it.
-- **Set handlers before connecting.** IoT Hub may push the twin as soon as the device connects, so every handler is
+- **Choose the desired properties option once.** `ReceiveDesiredPropertyUpdates` is set on `ConnectionClientOptions`
+  and can't change while the connection client exists. It defaults to false (pull mode), so this sample sets it to
+  true. When true, the SDK gets the desired properties each time the device connects, raises `TwinPushReceived` with
+  them if they changed, and then raises `DesiredPatchReceived` for each update. In pull mode, the SDK ignores desired
+  properties updates and doesn't get the desired properties upon connecting, so changes are only seen by calling
+  `GetTwinAsync`.
+- **Start from the persisted twin.** Passing it to the `TwinClient` constructor means the SDK only raises the
+  sections that changed while the device was offline. If a persisted version is newer than IoT Hub's (for example,
+  because the device's twin was recreated), the SDK discards it.
+- **Set handlers before connecting.** The SDK may raise the twin as soon as the device connects, so every handler is
   subscribed before `ProvisionAndConnectAsync`.
 
 ### Desired properties
@@ -70,7 +70,7 @@ twin. An unreadable file is ignored, which is always safe because IoT Hub then p
 - **Rely on the SDK for ordering.** `DesiredPatchReceived` is only raised for the next desired version after the
   one the device holds. If the SDK detects a missed update, it fetches the desired properties and raises
   `TwinPushReceived` with them instead, so the application never applies patches out of order. The SDK applies
-  each patch and push to its `TwinState`.
+  each patch and snapshot to its `TwinState`.
 - **Acknowledge what was applied** by reporting `appliedDesiredVersion`, so the service side can tell which
   desired version the device is acting on.
 
@@ -83,8 +83,7 @@ twin. An unreadable file is ignored, which is always safe because IoT Hub then p
   Re-sending a patch that IoT Hub may already have applied is safe, because applying the same merge patch again
   leaves the same reported properties.
 - **Update reported properties whether or not the device is connected.** The SDK holds patches until the device
-  connects and IoT Hub acknowledges its presence, and sends patches restored from the persisted twin before newer
-  ones.
+  connects and subscribes, and sends patches restored from the persisted twin before newer ones.
 - **Let the SDK make patches conditional.** The SDK sends one patch at a time, conditional on IoT Hub's version of
   the reported properties, and combines patches made while another is in flight. It also re-sends patches after
   timeouts, version mismatches and reconnects. A rejected patch needs no cleanup, since the SDK only adds patches to

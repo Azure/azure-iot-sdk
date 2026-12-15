@@ -37,19 +37,27 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
 
         Guid? global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.ConnectionNonce => ConnectionNonce;
 
-        /// <summary>The versions from the latest birth ack that the connection client received, if any.</summary>
-        public global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.BirthAckVersions? LatestBirthAck { get; set; }
+        /// <summary>Whether twin clients process desired patches and get the desired properties upon connecting. False simulates pull mode.</summary>
+        public bool IsDesiredUpdatesEnabled { get; set; } = true;
 
-        global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.BirthAckVersions? global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.LatestBirthAck => LatestBirthAck;
+        bool global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.IsDesiredUpdatesEnabled => IsDesiredUpdatesEnabled;
 
-        global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.BirthAckVersions? global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.LatestBirthAck => LatestBirthAck;
+        bool global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.IsDesiredUpdatesEnabled => IsDesiredUpdatesEnabled;
 
-        /// <summary>Whether the connection client's births ask IoT hub to push desired properties. False simulates pull mode.</summary>
-        public bool IsDesiredPushRequested { get; set; } = true;
+        /// <summary>How many times feature clients asked to recheck the device-bound subscription after a response timed out.</summary>
+        public int DeviceSubscriptionRecheckCount => Volatile.Read(ref _deviceSubscriptionRecheckCount);
 
-        bool global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.IsDesiredPushRequested => IsDesiredPushRequested;
+        private int _deviceSubscriptionRecheckCount;
 
-        bool global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.IsDesiredPushRequested => IsDesiredPushRequested;
+        Task global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.RecheckDeviceSubscriptionAsync(CancellationToken cancellationToken) => RecheckDeviceSubscription();
+
+        Task global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.RecheckDeviceSubscriptionAsync(CancellationToken cancellationToken) => RecheckDeviceSubscription();
+
+        private Task RecheckDeviceSubscription()
+        {
+            Interlocked.Increment(ref _deviceSubscriptionRecheckCount);
+            return Task.CompletedTask;
+        }
 
         public event Action? ConnectionLost;
 
@@ -68,7 +76,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         /// <summary>Notify feature clients that the connection to IoT hub was lost.</summary>
         public void SimulateConnectionLost()
         {
-            IsClassicDevicePresenceEstablished = false;
+            IsDevicePresenceEstablished = false;
             lock (PublishedMessages)
             {
                 if (_reconnected.Task.IsCompleted)
@@ -86,7 +94,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         /// </summary>
         public void SimulateDeliberateDisconnect()
         {
-            IsClassicDevicePresenceEstablished = false;
+            IsDevicePresenceEstablished = false;
             TaskCompletionSource reconnected;
             lock (PublishedMessages)
             {
@@ -123,46 +131,38 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
             return source;
         }
 
-        public event Action? ClassicDevicePresenceEstablished;
+        public event Action? DevicePresenceEstablished;
 
-        /// <summary>Whether the device presence flow completed on the current connection to an MQTTv3 IoT hub.</summary>
-        public bool IsClassicDevicePresenceEstablished { get; set; }
+        /// <summary>Whether the device presence flow completed on the current connection.</summary>
+        public bool IsDevicePresenceEstablished { get; set; }
 
-        event Action? global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.ClassicDevicePresenceEstablished
+        event Action? global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.DevicePresenceEstablished
         {
-            add => ClassicDevicePresenceEstablished += value;
-            remove => ClassicDevicePresenceEstablished -= value;
+            add => DevicePresenceEstablished += value;
+            remove => DevicePresenceEstablished -= value;
         }
 
-        event Action? global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.ClassicDevicePresenceEstablished
+        event Action? global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.DevicePresenceEstablished
         {
-            add => ClassicDevicePresenceEstablished += value;
-            remove => ClassicDevicePresenceEstablished -= value;
+            add => DevicePresenceEstablished += value;
+            remove => DevicePresenceEstablished -= value;
         }
 
-        bool global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.IsClassicDevicePresenceEstablished => IsClassicDevicePresenceEstablished;
+        bool global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.IsDevicePresenceEstablished => IsDevicePresenceEstablished;
 
-        bool global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.IsClassicDevicePresenceEstablished => IsClassicDevicePresenceEstablished;
-
-        /// <summary>Notify feature clients that the device presence flow completed on a new connection to an MQTTv3 IoT hub.</summary>
-        public void SimulateClassicDevicePresenceEstablished(Guid? connectionNonce = null)
-        {
-            ConnectionNonce = connectionNonce ?? Guid.NewGuid();
-            IsConnectionTargetSet = true;
-            IsClassicDevicePresenceEstablished = true;
-            ClassicDevicePresenceEstablished?.Invoke();
-            ReleaseHeldPublishes();
-        }
+        bool global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.IsDevicePresenceEstablished => IsDevicePresenceEstablished;
 
         /// <summary>
-        /// Simulate the device reconnecting to an MQTTv5 IoT hub: like the connection client, publishes held since the
-        /// connection was lost are sent on the new connection.
+        /// Simulate the device presence flow completing on a new connection: like the connection client, publishes held
+        /// since the connection was lost are sent on the new connection, and feature clients start their per-connection work.
         /// </summary>
-        public Guid SimulateReconnected(Guid? connectionNonce = null)
+        public Guid SimulateDevicePresenceEstablished(Guid? connectionNonce = null)
         {
             Guid nonce = connectionNonce ?? Guid.NewGuid();
             ConnectionNonce = nonce;
             IsConnectionTargetSet = true;
+            IsDevicePresenceEstablished = true;
+            DevicePresenceEstablished?.Invoke();
             ReleaseHeldPublishes();
             return nonce;
         }
@@ -178,11 +178,6 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
             reconnected.TrySetResult();
         }
 
-        /// <summary>Every desired properties version a feature client reported that the device now holds, in order.</summary>
-        public List<ulong> ObservedDesiredPropertiesVersions { get; } = new();
-
-        /// <summary>Every reported properties version a feature client reported that the device now holds, in order.</summary>
-        public List<ulong> ObservedReportedPropertiesVersions { get; } = new();
 
         public event Action? HubIdentityChanged;
 
@@ -203,28 +198,6 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         {
             HubIdentityChanged?.Invoke();
         }
-
-        void global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.ObserveDesiredPropertiesVersion(ulong version) => ObservedDesiredPropertiesVersions.Add(version);
-
-        void global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.ObserveReportedPropertiesVersion(ulong version) => ObservedReportedPropertiesVersions.Add(version);
-
-        /// <summary>Every version that a feature client replaced the recorded desired properties version with, in order.</summary>
-        public List<ulong> ReplacedDesiredPropertiesVersions { get; } = new();
-
-        /// <summary>Every version that a feature client replaced the recorded reported properties version with, in order.</summary>
-        public List<ulong> ReplacedReportedPropertiesVersions { get; } = new();
-
-        void global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.ReplaceDesiredPropertiesVersion(ulong version) => ReplacedDesiredPropertiesVersions.Add(version);
-
-        void global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.ReplaceReportedPropertiesVersion(ulong version) => ReplacedReportedPropertiesVersions.Add(version);
-
-        void global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.ObserveDesiredPropertiesVersion(ulong version) => ObservedDesiredPropertiesVersions.Add(version);
-
-        void global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.ObserveReportedPropertiesVersion(ulong version) => ObservedReportedPropertiesVersions.Add(version);
-
-        void global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.ReplaceDesiredPropertiesVersion(ulong version) => ReplacedDesiredPropertiesVersions.Add(version);
-
-        void global::Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.ReplaceReportedPropertiesVersion(ulong version) => ReplacedReportedPropertiesVersions.Add(version);
 
         /// <summary>Every publish, subscribe and unsubscribe the feature clients sent, in order.</summary>
         public List<MqttPublish> PublishedMessages { get; } = new();

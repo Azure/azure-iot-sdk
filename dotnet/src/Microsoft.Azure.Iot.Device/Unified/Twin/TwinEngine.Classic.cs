@@ -19,10 +19,10 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
     // Support for MQTTv3 IoT hubs, which use different topics and payloads, and lack several features that this engine relies
     // on for MQTTv5 IoT hubs:
     //
-    // - There is no birth ack or twin push. Instead, once the device presence flow completes on each connection, this client
-    //   GETs the full twin (the "connect sync"), raises TwinPushReceived with the sections that changed, and only then sends
-    //   reported properties patches. The connect sync is a desired properties resync, so desired patches received meanwhile
-    //   are buffered and applied after it.
+    // - Once the device presence flow completes on each connection, this client GETs the full twin (the "connect sync"),
+    //   raises TwinPushReceived with the sections that changed, and only then sends reported properties patches. The connect
+    //   sync is a desired properties resync, so desired patches received meanwhile are buffered and applied after it. (For
+    //   MQTTv5 IoT hubs, the connect sync only GETs the desired properties, and only if desired properties updates are enabled.)
     // - Reported properties patches can't be conditional (there is no if-match), so a patch whose response is lost is applied
     //   again when it is resent. Patches are therefore applied at least once, rather than at most once.
     // - There is no connection nonce on the wire, so the connection client identifies each connection with a local one.
@@ -49,10 +49,19 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             return _connection.GetCurrentConnectionContext()?.ConnectionProfile == IotHubConnectionType.Mqttv3;
         }
 
-        private void HandleClassicDevicePresenceEstablished()
+        // Starts this client's features on a new connection, once the connection client's device presence flow completes (for
+        // MQTTv5 IoT hubs, once it subscribed, or skipped subscribing, after the CONNACK).
+        private void HandleDevicePresenceEstablished()
         {
             if (_isDisposed)
             {
+                return;
+            }
+
+            if (!IsClassicConnection() && !_connection.IsDesiredUpdatesEnabled)
+            {
+                // There is no connect sync (twin protocol §4.1), so the unacknowledged reported patch (if any) is sent again now.
+                StartReportedPatchesOnConnection(_connection.ConnectionNonce);
                 return;
             }
 
@@ -87,7 +96,17 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 RequestDesiredResyncGet(_desiredResync, isNewAttemptRequired: true);
             }
 
-            Trace.TraceInformation("Connected to an MQTTv3 IoT hub, so getting the twin before sending any reported properties patches.");
+            if (IsClassicConnection())
+            {
+                Trace.TraceInformation("Connected to an MQTTv3 IoT hub, so getting the twin before sending any reported properties patches.");
+            }
+            else
+            {
+                // MQTTv5 IoT hubs support conditional patches, so the unacknowledged reported patch (if any) is sent again now
+                // (twin protocol §4.7), alongside the desired GET (twin protocol §4.2).
+                Trace.TraceInformation("Connected to an MQTTv5 IoT hub with desired properties updates enabled, so getting the desired properties.");
+                StartReportedPatchesOnConnection(connectionNonce);
+            }
         }
 
         // Must be called while holding _desiredStateLock. IoT hub's versions never decrease, so if this device held a newer version
@@ -110,8 +129,6 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                     _localDesiredVersion = 0;
                     _isTwinStateChanged = true;
                 }
-
-                _connection.ReplaceDesiredPropertiesVersion(0);
             }
         }
 
@@ -137,7 +154,6 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                         // As for the desired properties, this device's copy is not valid (see ResetLocalDesiredVersionIfInvalid).
                         Trace.TraceWarning("This device held version {0} of the reported properties, which doesn't match IoT hub's version {1}. Adopting version {1}.", _localReportedVersion, response.ReportedVersion);
                         SetLocalReportedState(response.ReportedVersion, reportedProperties);
-                        _connection.ReplaceReportedPropertiesVersion(response.ReportedVersion);
                         isAdopted = true;
                     }
                 }
@@ -163,12 +179,18 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         // IoT hub's version of the reported properties is now known, and this device's copy is up to date, so patches can be sent.
         private void StartSendingReportedPatchesAfterConnectSync(DesiredResync connectSync)
         {
+            StartReportedPatchesOnConnection(connectSync.ConnectionNonce);
+        }
+
+        // Starts sending reported properties patches on this connection (if it is still the current one).
+        private void StartReportedPatchesOnConnection(Guid? connectionNonce)
+        {
             ReportedPatchAttempt? nextAttempt = null;
             lock (_reportedPatchLock)
             {
-                if (connectSync.ConnectionNonce == _connection.ConnectionNonce)
+                if (connectionNonce == _connection.ConnectionNonce)
                 {
-                    _birthAckConnectionNonce = connectSync.ConnectionNonce;
+                    _featuresStartedConnectionNonce = connectionNonce;
                     nextAttempt = TryStartReportedPatchAttempt();
                 }
             }

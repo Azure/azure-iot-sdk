@@ -76,9 +76,9 @@ means supported only in `releases/public-preview`, whose APIs remain subject to 
 | Device-to-cloud telemetry | Main + preview | |
 | Cloud-to-device messages | Main + preview | Unified API with MQTTv3 hubs only |
 | Twin GET, reported-property updates, desired-property patches | Main + preview | Opt in to desired-property patches on MQTTv5 hubs |
-| MQTTv5 twin pushes | Preview only | Unified or MQTTv5 API with MQTTv5 hubs |
+| Conditional reported-property patches (at most once) | Preview only | Unified or MQTTv5 API with MQTTv5 hubs |
 | Direct-method invocation handling | Main + preview | |
-| Application-defined direct-method probe handling | Preview only | MQTTv5 API with MQTTv5 hubs only |
+| Direct-method concurrency and minimum response timeout options | Preview only | MQTTv5 API with MQTTv5 hubs only |
 | Custom-topic publishing | Preview only | MQTTv5 API with MQTTv5 hubs only |
 | Custom-topic subscriptions / receiving | Not supported | |
 | Certificate issuance through DPS | Main + preview | |
@@ -97,12 +97,12 @@ means supported only in `releases/public-preview`, whose APIs remain subject to 
 - **Custom topics:** `MQTTv5.CustomTopics.CustomTopicsClient.PublishAsync` publishes to application-defined
   topics on an MQTTv5 hub. It does not expose custom-topic subscriptions or receiving. 
   See the [preview4 custom-topic publishing sample][custom-topic-sample].
-- **Twins:** In preview4, both API sets expose MQTTv5 twin push behavior. Desired-property push mode is
-  off by default; set `ReceiveDesiredPropertyUpdates = true` for ongoing desired-property patches.
-  `ReceiveReportedPropertiesUponConnect` independently controls reported-property pushes on connection
-  and also defaults to `false`. These options do not change MQTTv3 desired-property patch delivery.
-- **Direct methods:** The Unified API handles invocations on either hub type, but application-defined
-  MQTTv5 probe handling requires the MQTTv5 API set.
+- **Twins:** On MQTTv5 hubs, desired-property updates are off by default; set
+  `ReceiveDesiredPropertyUpdates = true` to receive desired-property patches, in which case the SDK also gets the
+  desired properties upon each connection. This option does not change MQTTv3 desired-property patch delivery.
+- **Direct methods:** The Unified API handles invocations on either hub type. The MQTTv5 API set's
+  `DirectMethodClientOptions` also sets the concurrency limit and the minimum response timeout, past which
+  MQTTv5 hubs are told the device is busy or has insufficient time.
 - **Certificates:** DPS certificate issuance and IoT Hub certificate signing are separate capabilities.
   Hub-side signing is available only on MQTTv3 hubs.
 - **File upload:** `Unified.FileUpload.FileUploadClient` requests an upload SAS URI and reports completion

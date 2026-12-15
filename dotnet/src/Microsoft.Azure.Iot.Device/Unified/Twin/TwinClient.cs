@@ -31,8 +31,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
     /// is resent.
     /// </description></item>
     /// <item><description>
-    /// MQTTv3 IoT hubs don't push the twin when the device connects, so this client gets the full twin upon each connection
-    /// instead, and raises <see cref="TwinPushReceived"/> with the sections that changed. Reported properties patches are
+    /// MQTTv3 IoT hubs only send desired properties patches, so this client gets the full twin upon each connection, and
+    /// raises <see cref="TwinPushReceived"/> with the sections that changed. Reported properties patches are
     /// only sent once that request completes.
     /// </description></item>
     /// <item><description>
@@ -95,9 +95,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         /// </param>
         /// <remarks>
         /// Its pending reported properties patches are sent, in order, before any made afterwards. Their outcomes are raised by
-        /// <see cref="ReportedPatchCompleted"/>. MQTTv5 IoT hubs only push the twin sections that changed since this snapshot.
-        /// MQTTv3 IoT hubs always return the full twin, but <see cref="TwinPushReceived"/> is still only raised with the
-        /// sections that changed. If the device later connects as a different IoT hub or device ID than the one it last
+        /// <see cref="ReportedPatchCompleted"/>. The connect sync only raises <see cref="TwinPushReceived"/> with the twin
+        /// sections that changed since this snapshot. If the device later connects as a different IoT hub or device ID than the one it last
         /// connected as (or that the connection client was constructed with), the desired and reported properties are
         /// discarded, since they belong to the previous identity.
         /// </remarks>
@@ -119,7 +118,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         /// Patches are only raised in version order, each exactly one version newer than the desired properties this client
         /// last observed. If a patch is missed, this client fetches the full desired properties from IoT hub and raises
         /// <see cref="TwinPushReceived"/> with them instead, followed by any newer patches.
-        /// IoT hubs that use MQTTv5 only send desired properties patches if
+        /// IoT hubs that use MQTTv5 only process desired properties patches if
         /// <see cref="ConnectionClientOptions.ReceiveDesiredPropertyUpdates"/> is true, which it isn't by default.
         /// </remarks>
         public event Action<DesiredPatchReceivedEventArgs>? DesiredPatchReceived
@@ -133,10 +132,9 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         /// last observed them, without the application asking for it.
         /// </summary>
         /// <remarks>
-        /// Raised whenever the device connects and its copy of the desired or reported properties is out of date. MQTTv5 IoT
-        /// hubs push the sections requested by <see cref="ConnectionClientOptions.ReceiveDesiredPropertyUpdates"/> and
-        /// <see cref="ConnectionClientOptions.ReceiveReportedPropertiesUponConnect"/>. If the desired section isn't pushed, this
-        /// client fetches it instead. For MQTTv3 IoT hubs, this client gets the twin upon each connection instead. Also raised with
+        /// Raised whenever the device connects and its copy of the twin is out of date: for MQTTv3 IoT hubs, this client gets the
+        /// full twin upon each connection; for MQTTv5 IoT hubs, it gets the desired properties upon each connection if
+        /// <see cref="ConnectionClientOptions.ReceiveDesiredPropertyUpdates"/> is true. Also raised with
         /// just the desired section when this client resynchronizes its desired properties with IoT hub (for example, after
         /// missing a desired properties patch). The desired properties in the snapshot replace the ones this device held.
         /// </remarks>

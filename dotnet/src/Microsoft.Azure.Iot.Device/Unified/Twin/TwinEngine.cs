@@ -35,7 +35,6 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         // pending request still goes to the right topic if the device ID changes (for example, after re-provisioning).
         private const string Mqttv5HubOutgoingTwinPublishTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/srv";
         private const string Mqttv5HubIncomingTwinPublishTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/dev/twin";
-        private const string Mqttv5HubIncomingPresencePublishTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/dev/presence";
 
         // Guards _activeGetTwinFetch, _nextGetTwinFetch, _getTwinLostConnectionNonce, _getTwinAbandonment, _createGetTwinAbandonedException
         // and the state of each GetTwinFetch. It may be
@@ -58,25 +57,48 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         private long _getTwinAbandonment;
         private Func<Exception>? _createGetTwinAbandonedException;
 
-        // What a desired properties resync requests: the desired properties in full.
+        // What a desired properties resync requests: the desired properties in full. It doesn't use this device's version as an
+        // if-not-match version, since the connect sync compares IoT hub's desired properties with this device's copy (see
+        // ResetLocalDesiredVersionIfInvalid).
         private static readonly GetTwinRequest s_desiredResyncGetTwinRequest = new(GetDesired: true, GetReported: false, IfNotMatchDesired: 0, IfNotMatchReported: 0);
 
         // Guards the reported patch state below.
         private readonly object _reportedPatchLock = new();
 
         // The application's reported property patches that IoT hub hasn't applied yet, in the order they were made. These
-        // survive disconnects. The attempt in flight (if any) carries a prefix of them, combined into one patch.
+        // survive disconnects. The unacknowledged patch (if any) carries a prefix of them, combined into one patch.
         private readonly List<PendingReportedPatch> _pendingReportedPatches = new();
 
-        // The one reported patch attempt in flight, if any.
+        // The one reported patch that was sent but whose outcome is not known yet, if any. Its if-match and payload never
+        // change: every attempt (including those after a reconnect) sends it as is. It survives disconnects.
+        private UnacknowledgedReportedPatch? _unacknowledgedPatch;
+
+        // The one attempt to send the unacknowledged patch that is in flight, if any.
         private ReportedPatchAttempt? _reportedPatchAttempt;
 
         // The defensive timeout attempt (starting at 1) for the next reported patch attempt. It escalates each time an attempt
         // times out, and resets once a response arrives or the connection is lost.
         private int _reportedPatchTimeoutAttempt = 1;
 
-        // The connection nonce of the latest birth ack that this client observed.
-        private Guid? _birthAckConnectionNonce;
+        // The last version of the reported properties that this device knows IoT hub has (R_local in the twin protocol), or 0
+        // if it is not known. New reported patches are conditional on it. Unlike _localReportedVersion, it doesn't imply that
+        // this device holds the reported properties. It survives disconnects.
+        private ulong _lastKnownReportedVersion;
+
+        // Whether the unacknowledged patch (or the next patch) waits for a GET to reveal IoT hub's version of the reported
+        // properties before it may be sent.
+        private bool _isAwaitingReportedGet;
+
+        // Whether that GET must include the reported section (twin protocol §4.5 rules 6 and 7). Otherwise, it only needs IoT
+        // hub's version, which every GET response carries.
+        private bool _isReportedSectionNeeded;
+
+        // Whether this client has a GET for the reported properties out (or waiting to be sent) on its own behalf.
+        private bool _isReportedGetRequested;
+
+        // The connection on which this client started its features (for MQTTv5 IoT hubs, once the device presence flow
+        // completed; for MQTTv3 IoT hubs, once the connect sync completed). Reported patches are only sent on it.
+        private Guid? _featuresStartedConnectionNonce;
 
         // The connection nonce of the latest connection that was lost. Reported patches must not be sent on it again, since they
         // would carry if-match versions from before the connection was lost.
@@ -166,20 +188,21 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         /// Patches are only raised in version order, each exactly one version newer than the desired properties this client
         /// last observed. If a patch is missed, this client fetches the full desired properties from IoT hub and raises
         /// <see cref="TwinPushReceived"/> with them instead, followed by any newer patches.
-        /// IoT hubs that use MQTTv5 only send desired properties patches if the connection client's births request them
-        /// (push_desired). Otherwise, this client fetches the desired properties upon connecting when IoT hub's version is
-        /// newer, and later changes are only seen upon reconnecting or by getting the twin.
+        /// When connected to an IoT hub that uses MQTTv5, desired properties patches are only processed if the connection
+        /// client's ReceiveDesiredPropertyUpdates option is enabled. In that case, this client also fetches the desired
+        /// properties upon each connection, so that changes made while the device was disconnected are not missed.
+        /// Otherwise, this event is never raised, and desired properties changes are only seen by getting the twin.
         /// </remarks>
         public event Action<DesiredPatchReceivedEventArgs>? DesiredPatchReceived;
 
         /// <summary>
-        /// An event that executes whenever this client receives a Twin push message from IoT hub.
+        /// An event that executes whenever this client fetches a newer snapshot of the twin from IoT hub on its own behalf.
         /// </summary>
         /// <remarks>
-        /// This feature is only supported by IoT hubs using MQTTv5. Older IoT hubs will never encounter this event.
-        /// The desired section is only included if it is newer than the desired properties this client last observed. This
-        /// event is also raised with just the desired section when this client resynchronizes its desired properties
-        /// with IoT hub (for example, after missing a desired properties patch).
+        /// This is raised when this client synchronizes the twin upon connecting (for IoT hubs that use MQTTv3, always; for
+        /// IoT hubs that use MQTTv5, only if desired properties updates are enabled), and when it resynchronizes its desired
+        /// properties with IoT hub (for example, after missing a desired properties patch). Each section is only included if
+        /// it is newer than (or, upon connecting, differs from) this device's copy.
         /// </remarks>
         public event Action<TwinPushReceivedEventArgs>? TwinPushReceived;
 
@@ -215,9 +238,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         /// hasn't revealed one yet.
         /// </summary>
         /// <remarks>
-        /// IoT hub reveals its version of the desired properties when it acknowledges this device's presence upon each
-        /// (re)connection, and in every desired properties patch, twin push and get twin response. This value is reset
-        /// whenever the device reconnects.
+        /// IoT hub reveals its version of the desired properties in every desired properties patch and get twin response.
+        /// This value is reset whenever the device reconnects.
         /// </remarks>
         public ulong? AuthoritativeDesiredPropertiesVersion => GetAuthoritativeVersion(desired: true);
 
@@ -226,9 +248,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         /// hasn't revealed one yet.
         /// </summary>
         /// <remarks>
-        /// IoT hub reveals its version of the reported properties when it acknowledges this device's presence upon each
-        /// (re)connection, and in every twin push, get twin response and reported properties update response. This client
-        /// makes each reported properties patch conditional on this version. This value is reset whenever the device reconnects.
+        /// IoT hub reveals its version of the reported properties in every get twin response and reported properties update
+        /// response. This value is reset whenever the device reconnects.
         /// </remarks>
         public ulong? AuthoritativeReportedPropertiesVersion => GetAuthoritativeVersion(desired: false);
 
@@ -241,9 +262,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         /// device holds no copy of its twin.
         /// </param>
         /// <remarks>
-        /// Reported properties patches are held until the device connects. The versions in <paramref name="initialState"/>
-        /// are announced to IoT hub upon connecting, so that IoT hub only pushes (or, for MQTTv3, the connect sync only raises)
-        /// the twin sections that changed. Its pending reported properties patches are sent, in order, before any made
+        /// Reported properties patches are held until the device connects. The connect sync upon connecting only raises the
+        /// twin sections that differ from <paramref name="initialState"/>. Its pending reported properties patches are sent, in order, before any made
         /// afterwards. Their outcomes are raised by <see cref="ReportedPatchCompleted"/>. If the device later connects as a
         /// different IoT hub or device ID than the one it last connected as (or that the connection client was constructed
         /// with), the desired and reported properties are discarded, since they belong to the previous identity.
@@ -257,8 +277,11 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 _desiredProperties = initialState.Desired.DeepClone().AsObject();
                 _localReportedVersion = initialState.ReportedVersion;
                 _reportedProperties = initialState.Reported.DeepClone().AsObject();
-                _connection.ReplaceDesiredPropertiesVersion(initialState.DesiredVersion);
-                _connection.ReplaceReportedPropertiesVersion(initialState.ReportedVersion);
+
+                // A restored pending patch may already have been sent (and applied) before the application stopped, against a
+                // version that wasn't persisted. Its if-match can't be rebuilt, so IoT hub's version is fetched before it is sent.
+                // Reapplying a JSON merge patch that IoT hub already applied leaves the same result.
+                _lastKnownReportedVersion = initialState.PendingReportedPatches.Count == 0 ? initialState.ReportedVersion : 0;
                 foreach (JsonObject patch in initialState.PendingReportedPatches)
                 {
                     _pendingReportedPatches.Add(new PendingReportedPatch(patch.DeepClone().AsObject(), hasWaiter: false));
@@ -268,13 +291,13 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             _connection.PublishReceivedAsync += HandleReceivedMqttPublish;
             _connection.ConnectionLost += HandleConnectionLost;
             _connection.ConnectionAbandoned += HandleConnectionAbandoned;
-            _connection.ClassicDevicePresenceEstablished += HandleClassicDevicePresenceEstablished;
+            _connection.DevicePresenceEstablished += HandleDevicePresenceEstablished;
             _connection.HubIdentityChanged += HandleHubIdentityChanged;
 
-            if (_connection.IsClassicDevicePresenceEstablished)
+            if (_connection.IsDevicePresenceEstablished)
             {
-                // This client missed the start of the current connection to an MQTTv3 IoT hub, so catch up with it now.
-                HandleClassicDevicePresenceEstablished();
+                // This client missed the start of the current connection, so catch up with it now.
+                HandleDevicePresenceEstablished();
             }
         }
 
@@ -341,6 +364,12 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 throw new ArgumentException("At least one twin section must be requested.");
             }
 
+            return await GetTwinCoreAsync(getReported, getDesired, ifNotMatchReported, ifNotMatchDesired, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Unlike GetTwinAsync, also gets only IoT hub's versions of the twin sections if no section is requested.
+        private async Task<DeviceTwin> GetTwinCoreAsync(bool getReported, bool getDesired, ulong ifNotMatchReported, ulong ifNotMatchDesired, CancellationToken cancellationToken)
+        {
             EnsureConnected();
 
             GetTwinWaiter waiter = new(new GetTwinRequest(getDesired, getReported, ifNotMatchDesired, ifNotMatchReported));
@@ -473,29 +502,74 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             return pendingPatch;
         }
 
-        // Must be called while holding _reportedPatchLock. Starts the next reported patch attempt from the pending patches, unless
-        // one is already in flight, there are none, the device isn't connected, or IoT hub's version of the reported properties
-        // is not known yet. Patches held while the device isn't connected are sent once IoT hub acknowledges its presence (or,
-        // for an MQTTv3 IoT hub, once this client has fetched the twin on the current connection).
+        // Must be called while holding _reportedPatchLock. Starts the next attempt to send the unacknowledged patch (making it
+        // from the pending patches first, if there is none), unless an attempt is already in flight, there is nothing to send,
+        // the device isn't connected, this client hasn't started its features on the current connection yet, or IoT hub's
+        // version of the reported properties must be fetched first (see RequestReportedGetIfNeeded).
         private ReportedPatchAttempt? TryStartReportedPatchAttempt()
         {
-            if (_isDisposed || _reportedPatchAttempt != null || _pendingReportedPatches.Count == 0 || !IsConnected())
+            if (_isDisposed || _reportedPatchAttempt != null || !IsConnected())
             {
                 return null;
             }
 
-            // Each connection's birth ack reveals IoT hub's current version of the reported properties, so wait for it.
-            // Connection clients that don't expose a connection nonce don't announce this device's presence at all.
+            // Patches are sent once this client started its features on the current connection (for MQTTv3 IoT hubs, once
+            // the connect sync completed). Connection clients that don't expose a connection nonce have no such start.
             Guid? connectionNonce = _connection.ConnectionNonce;
-            if (connectionNonce != null && !HasBirthAck(connectionNonce.Value))
+            if (connectionNonce != null && (connectionNonce == _lostConnectionNonce || _featuresStartedConnectionNonce != connectionNonce))
             {
                 return null;
             }
 
-            // MQTTv3 IoT hubs don't support if-match. Otherwise, IoT hub's versions are never 0, so if IoT hub didn't reveal its
-            // version, an if-match of 0 is rejected with IoT hub's current version, which the next attempt then uses.
-            ulong ifMatch = IsClassicConnection() ? 0 : GetAuthoritativeVersion(desired: false) ?? 0;
+            // MQTTv3 IoT hubs don't support if-match.
+            bool isClassic = IsClassicConnection();
+            if (!isClassic && _unacknowledgedPatch != null && _unacknowledgedPatch.IfMatch == 0)
+            {
+                // The patch was made for an MQTTv3 IoT hub, but the device now connects to an MQTTv5 one (for example, after
+                // re-provisioning), so it is made again with an if-match.
+                _unacknowledgedPatch = null;
+            }
 
+            if (_unacknowledgedPatch == null)
+            {
+                if (_pendingReportedPatches.Count == 0)
+                {
+                    return null;
+                }
+
+                // IoT hub's versions are never 0, and it never applies a patch with an if-match of 0, so the version is fetched first.
+                if (!isClassic && _lastKnownReportedVersion == 0)
+                {
+                    _isAwaitingReportedGet = true;
+                }
+
+                if (!isClassic && _isAwaitingReportedGet)
+                {
+                    return null;
+                }
+
+                _unacknowledgedPatch = CreateUnacknowledgedPatch(isClassic ? 0 : _lastKnownReportedVersion);
+            }
+            else if (!isClassic && _isAwaitingReportedGet)
+            {
+                return null;
+            }
+
+            UnacknowledgedReportedPatch patch = _unacknowledgedPatch;
+            ReportedPatchAttempt attempt = new(Guid.NewGuid(), patch);
+            attempt.Timer = new System.Threading.Timer(
+                _ => _ = HandleReportedPatchTimeoutAsync(attempt),
+                null,
+                ReportedPatchTimeoutSchedule(_reportedPatchTimeoutAttempt),
+                Timeout.InfiniteTimeSpan);
+            _reportedPatchAttempt = attempt;
+            return attempt;
+        }
+
+        // Must be called while holding _reportedPatchLock. Combines a prefix of the pending patches into one patch, which stays
+        // unchanged until its outcome is known.
+        private UnacknowledgedReportedPatch CreateUnacknowledgedPatch(ulong ifMatch)
+        {
             JsonObject payload = _pendingReportedPatches[0].Patch.DeepClone().AsObject();
             byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payload);
             int patchCount = 1;
@@ -520,36 +594,16 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 patchCount++;
             }
 
-            ReportedPatchAttempt attempt = new(
-                Guid.NewGuid(),
-                ifMatch,
-                _pendingReportedPatches.GetRange(0, patchCount),
-                payloadBytes);
-            foreach (PendingReportedPatch pendingPatch in attempt.Patches)
+            UnacknowledgedReportedPatch patch = new(ifMatch, _pendingReportedPatches.GetRange(0, patchCount), payloadBytes);
+            foreach (PendingReportedPatch pendingPatch in patch.Patches)
             {
                 pendingPatch.IsSendStarted = true;
             }
-            attempt.Timer = new System.Threading.Timer(
-                _ => HandleReportedPatchTimeout(attempt),
-                null,
-                ReportedPatchTimeoutSchedule(_reportedPatchTimeoutAttempt),
-                Timeout.InfiniteTimeSpan);
-            _reportedPatchAttempt = attempt;
-            return attempt;
+
+            return patch;
         }
 
-        // Must be called while holding _reportedPatchLock.
-        private bool HasBirthAck(Guid connectionNonce)
-        {
-            if (connectionNonce == _lostConnectionNonce)
-            {
-                return false;
-            }
-
-            return _birthAckConnectionNonce == connectionNonce || _connection.LatestBirthAck?.ConnectionNonce == connectionNonce;
-        }
-
-        // Must be called while holding _reportedPatchLock. The patches it carried stay pending unless the caller removes them.
+        // Must be called while holding _reportedPatchLock. The unacknowledged patch stays unless the caller resolves it.
         private void EndReportedPatchAttempt(ReportedPatchAttempt attempt)
         {
             _reportedPatchAttempt = null;
@@ -600,6 +654,66 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             {
                 _ = PublishReportedPatchAttemptAsync(attempt);
             }
+
+            RequestReportedGetIfNeeded();
+        }
+
+        // Fetches IoT hub's version of the reported properties if the next reported patch waits for it. The response is handled
+        // by HandleGetTwinResponseAsync like any other (see ApplyReportedVersionFromGet). Must be called without holding any of
+        // this client's locks.
+        private void RequestReportedGetIfNeeded()
+        {
+            bool getReported;
+            lock (_reportedPatchLock)
+            {
+                if (_isDisposed || !_isAwaitingReportedGet || _isReportedGetRequested || !IsConnected() || IsClassicConnection())
+                {
+                    return;
+                }
+
+                Guid? connectionNonce = _connection.ConnectionNonce;
+                if (connectionNonce != null && (connectionNonce == _lostConnectionNonce || _featuresStartedConnectionNonce != connectionNonce))
+                {
+                    return;
+                }
+
+                _isReportedGetRequested = true;
+                getReported = _isReportedSectionNeeded;
+            }
+
+            _ = FetchReportedVersionAsync(getReported);
+        }
+
+        private async Task FetchReportedVersionAsync(bool getReported)
+        {
+            try
+            {
+                // Every GET response carries IoT hub's version of the reported properties (twin protocol §4.4 rule 5), so unless
+                // the reported section is needed, this joins a GET that is already in flight (for example, the connect sync's)
+                // rather than sending another one.
+                Trace.TraceInformation("Getting IoT hub's version of the reported properties before sending a reported properties patch.");
+                await GetTwinCoreAsync(getReported, getDesired: false, 0, 0, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                // The GET is requested again once this client starts its features on the next connection.
+                Trace.TraceWarning("Failed to get IoT hub's version of the reported properties: {0}", e);
+                lock (_reportedPatchLock)
+                {
+                    _isReportedGetRequested = false;
+                }
+
+                return;
+            }
+
+            lock (_reportedPatchLock)
+            {
+                _isReportedGetRequested = false;
+            }
+
+            // The response may have led to a patch attempt that IoT hub already answered with a VERSION_MISMATCH that needs
+            // another GET, while this one still counted as requested.
+            RequestReportedGetIfNeeded();
         }
 
         private async Task PublishReportedPatchAttemptAsync(ReportedPatchAttempt attempt)
@@ -636,9 +750,10 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                     }
 
                     EndReportedPatchAttempt(attempt);
+                    _unacknowledgedPatch = null;
                     _pendingReportedPatches.RemoveRange(0, attempt.Patches.Count);
                     MarkTwinStateChanged();
-                    _reportedPatchCompletions.Enqueue(new ReportedPatchCompletedEventArgs() { Patch = ParseAttemptPatch(attempt), Error = e });
+                    _reportedPatchCompletions.Enqueue(new ReportedPatchCompletedEventArgs() { Patch = ParsePatchPayload(attempt.Payload), Error = e });
                     nextAttempt = TryStartReportedPatchAttempt();
                 }
 
@@ -674,12 +789,23 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 ContentType = ProtobufContentType,
             };
 
-            publish.UserProperties.Add(new("type", Encoding.UTF8.GetBytes("reported-patch:1")));
+            publish.UserProperties.Add(new("type", Encoding.UTF8.GetBytes("twin-reported-patch:1")));
             return publish;
         }
 
-        private void HandleReportedPatchTimeout(ReportedPatchAttempt attempt)
+        private async Task HandleReportedPatchTimeoutAsync(ReportedPatchAttempt attempt)
         {
+            lock (_reportedPatchLock)
+            {
+                if (_isDisposed || _reportedPatchAttempt != attempt)
+                {
+                    return;
+                }
+            }
+
+            // If the device skipped subscribing on this connection, the subscription may be missing, which is why no response came.
+            await RecheckDeviceSubscriptionAsync().ConfigureAwait(false);
+
             ReportedPatchAttempt? nextAttempt;
             lock (_reportedPatchLock)
             {
@@ -697,6 +823,24 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             SendReportedPatchAttempt(nextAttempt);
         }
 
+        private async Task RecheckDeviceSubscriptionAsync()
+        {
+            if (IsClassicConnection())
+            {
+                return;
+            }
+
+            try
+            {
+                await _connection.RecheckDeviceSubscriptionAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                // For example, the connection was lost meanwhile. The request is sent again anyway.
+                Trace.TraceWarning("Failed to check this device's subscription: {0}", e);
+            }
+        }
+
         private void HandleReportedPatchResponse(Guid patchId, ReportedPatchResponse response)
         {
             ReportedPatchAttempt? nextAttempt;
@@ -706,79 +850,221 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 ReportedPatchAttempt? attempt = _reportedPatchAttempt;
                 if (attempt == null || attempt.PatchId != patchId)
                 {
-                    // A response to an earlier attempt. The latest attempt carries the same changes.
+                    // A response to an earlier attempt. The latest attempt carries the same patch.
                     Trace.TraceInformation("Dropping a reported properties patch response that does not match the reported properties patch in flight.");
                     return;
                 }
 
-                // Whatever the result, the response carries IoT hub's current version of the reported properties.
+                // Whatever the result, the response carries IoT hub's current version of the reported properties (or 0 if unknown).
                 RecordAuthoritativeVersions(_connection.ConnectionNonce, 0, response.Version);
-                EndReportedPatchAttempt(attempt);
                 _reportedPatchTimeoutAttempt = 1;
+                UnacknowledgedReportedPatch patch = attempt.Patch;
+                bool isClassic = IsClassicConnection();
 
-                // IoT hub rejects a stale if-match with its current version, which the next attempt uses instead. If IoT hub's
-                // version matches the if-match, retrying would be rejected the same way, so give up instead.
-                if (response.Result == Result.VersionMismatch && response.Version != attempt.IfMatch)
+                switch (response.Result)
                 {
-                    Trace.TraceInformation("IoT hub's version of the reported properties is {0}, not {1}. Sending the reported properties patch again.", response.Version, attempt.IfMatch);
-                }
-                else
-                {
-                    _pendingReportedPatches.RemoveRange(0, attempt.Patches.Count);
-                    resolvedPatches = attempt.Patches;
-                    if (response.Result == Result.Ok)
-                    {
-                        lock (_reportedStateLock)
+                    case Result.Ok:
+                        resolvedPatches = ResolveUnacknowledgedPatch(patch, response);
+                        break;
+
+                    case Result.VersionMismatch when !isClassic && response.Version == 0:
+                        // IoT hub couldn't read its version, so the patch's outcome is found from a GET (twin protocol §4.5 rule 7).
+                        Trace.TraceInformation("IoT hub couldn't tell its version of the reported properties. Getting it before sending the reported properties patch again.");
+                        EndReportedPatchAttempt(attempt);
+                        _isAwaitingReportedGet = true;
+                        _isReportedSectionNeeded = true;
+                        break;
+
+                    case Result.VersionMismatch when !isClassic:
+                        EndReportedPatchAttempt(attempt);
+                        resolvedPatches = ApplyReportedVersionToUnacknowledgedPatch(response.Version, isFromGet: false);
+                        break;
+
+                    case Result.PayloadInvalid:
+                    case Result.PayloadTooLarge:
+                    case Result.VersionMismatch:
+                        // IoT hub didn't apply the patch, and sending it again would fail the same way.
+                        resolvedPatches = ResolveUnacknowledgedPatch(patch, response);
+                        break;
+
+                    default:
+                        if (isClassic)
                         {
-                            lock (_twinStateLock)
-                            {
-                                // IoT hub applied these patches in order, so this device's copy of the reported properties has them too.
-                                foreach (PendingReportedPatch pendingPatch in attempt.Patches)
-                                {
-                                    ApplyMergePatch(_reportedProperties, pendingPatch.Patch);
-                                }
-                            }
-
-                            // Only the device writes its reported properties, so if it held the version before this patch, it now holds
-                            // them in full at the patched version. If it already holds this version or a newer one (for example, from a
-                            // get twin response that arrived first), its copy already has this patch. Otherwise (for example, IoT hub
-                            // also applied an earlier attempt whose response was lost), it can't tell which version its copy matches, so
-                            // it no longer holds them in full. The next connect sync or get twin request brings its copy up to date.
-                            if (_localReportedVersion != 0 && response.Version == _localReportedVersion + 1)
-                            {
-                                AdvanceLocalReportedVersion(response.Version);
-                            }
-                            else if (_localReportedVersion != 0 && (response.Version == 0 || response.Version > _localReportedVersion + 1))
-                            {
-                                SetLocalReportedState(0, null);
-                            }
+                            // MQTTv3 IoT hubs report each failure as final.
+                            resolvedPatches = ResolveUnacknowledgedPatch(patch, response);
                         }
-                    }
+                        else
+                        {
+                            // INTERNAL_ERROR, THROTTLED, or a result this client doesn't know: the outcome is unknown, so the same
+                            // patch is sent again once this attempt times out (twin protocol §4.5 rules 8 and 11).
+                            Trace.TraceWarning("IoT hub responded to a reported properties patch with {0}. Sending it again once it times out.", response.Result);
+                        }
 
-                    MarkTwinStateChanged();
-                    _reportedPatchCompletions.Enqueue(new ReportedPatchCompletedEventArgs() { Patch = ParseAttemptPatch(attempt), Response = response });
+                        break;
                 }
 
                 nextAttempt = TryStartReportedPatchAttempt();
             }
 
+            CompleteResolvedPatches(resolvedPatches);
+            SendReportedPatchAttempt(nextAttempt);
+        }
+
+        // Must be called while holding _reportedPatchLock. IoT hub revealed its version of the reported properties, either in a
+        // VERSION_MISMATCH response to the unacknowledged patch or in a get twin response (twin protocol §4.4 rule 5 and §4.5
+        // rule 6). Returns the pending patches that were resolved, if any.
+        private List<PendingReportedPatch>? ApplyReportedVersionToUnacknowledgedPatch(ulong version, bool isFromGet)
+        {
+            if (version == 0)
+            {
+                return null;
+            }
+
+            bool wasAwaitingGet = _isAwaitingReportedGet;
+            if (isFromGet)
+            {
+                _isAwaitingReportedGet = false;
+                _isReportedSectionNeeded = false;
+            }
+
+            UnacknowledgedReportedPatch? patch = _unacknowledgedPatch;
+            if (patch == null)
+            {
+                // A GET that this client requested replaces its version, since the reported properties may have been recreated
+                // with a lower version. Otherwise, the GET may have been read before a patch that this device already knows of.
+                _lastKnownReportedVersion = wasAwaitingGet && isFromGet ? version : Math.Max(_lastKnownReportedVersion, version);
+                return null;
+            }
+
+            if (version == patch.IfMatch)
+            {
+                // IoT hub didn't apply the patch, so it is sent again as is (if no attempt is in flight already).
+                return null;
+            }
+
+            if (version == patch.IfMatch + 1)
+            {
+                // IoT hub applied the patch, but its OK response was lost.
+                Trace.TraceInformation("IoT hub already applied the reported properties patch at version {0}.", version);
+                return ResolveUnacknowledgedPatch(patch, new ReportedPatchResponse() { Result = Result.Ok, Version = version });
+            }
+
+            // IoT hub's version moved on without this patch (for example, the device was deleted and created again), so the
+            // patch is made again, along with any newer pending changes, against IoT hub's version.
+            if (_reportedPatchAttempt != null)
+            {
+                EndReportedPatchAttempt(_reportedPatchAttempt);
+            }
+
+            _unacknowledgedPatch = null;
+            if (isFromGet)
+            {
+                Trace.TraceWarning("IoT hub's version of the reported properties is {0}, which doesn't follow the reported properties patch's if-match {1}. Making the patch again.", version, patch.IfMatch);
+                _lastKnownReportedVersion = version;
+            }
+            else
+            {
+                Trace.TraceWarning("IoT hub's version of the reported properties is {0}, which doesn't follow the reported properties patch's if-match {1}. Getting it before making the patch again.", version, patch.IfMatch);
+                _isAwaitingReportedGet = true;
+                _isReportedSectionNeeded = true;
+            }
+
+            return null;
+        }
+
+        // Must be called while holding _reportedPatchLock. The unacknowledged patch's outcome is known, so its pending patches are
+        // removed and their completion is queued. Returns them, so that their waiters can be completed outside of the lock.
+        private List<PendingReportedPatch> ResolveUnacknowledgedPatch(UnacknowledgedReportedPatch patch, ReportedPatchResponse response)
+        {
+            if (_reportedPatchAttempt != null)
+            {
+                EndReportedPatchAttempt(_reportedPatchAttempt);
+            }
+
+            _unacknowledgedPatch = null;
+            _pendingReportedPatches.RemoveRange(0, patch.Patches.Count);
+            if (response.Version != 0 && !IsClassicConnection())
+            {
+                _lastKnownReportedVersion = response.Version;
+            }
+
+            if (response.Result == Result.Ok)
+            {
+                lock (_reportedStateLock)
+                {
+                    lock (_twinStateLock)
+                    {
+                        // IoT hub applied these patches in order, so this device's copy of the reported properties has them too.
+                        foreach (PendingReportedPatch pendingPatch in patch.Patches)
+                        {
+                            ApplyMergePatch(_reportedProperties, pendingPatch.Patch);
+                        }
+                    }
+
+                    // Only the device writes its reported properties, so if it held the version before this patch, it now holds
+                    // them in full at the patched version. If it already holds this version or a newer one (for example, from a
+                    // get twin response that arrived first), its copy already has this patch. Otherwise, it can't tell which
+                    // version its copy matches, so it no longer holds them in full. The next get twin request (or, for MQTTv3, the
+                    // next connect sync) brings its copy up to date.
+                    if (_localReportedVersion != 0 && response.Version == _localReportedVersion + 1)
+                    {
+                        AdvanceLocalReportedVersion(response.Version);
+                    }
+                    else if (_localReportedVersion != 0 && (response.Version == 0 || response.Version > _localReportedVersion + 1))
+                    {
+                        SetLocalReportedState(0, null);
+                    }
+                }
+            }
+
+            MarkTwinStateChanged();
+            _reportedPatchCompletions.Enqueue(new ReportedPatchCompletedEventArgs() { Patch = ParsePatchPayload(patch.Payload), Response = response });
+            foreach (PendingReportedPatch pendingPatch in patch.Patches)
+            {
+                pendingPatch.ResolvedResponse = response;
+            }
+
+            return patch.Patches;
+        }
+
+        // Must be called without holding any of this client's locks.
+        private void CompleteResolvedPatches(List<PendingReportedPatch>? resolvedPatches)
+        {
             if (resolvedPatches != null)
             {
                 foreach (PendingReportedPatch pendingPatch in resolvedPatches)
                 {
-                    pendingPatch.Response?.TrySetResult(response);
+                    pendingPatch.Response?.TrySetResult(pendingPatch.ResolvedResponse!);
                 }
             }
 
             RaiseTwinEvents();
+        }
+
+        // Applies IoT hub's version of the reported properties from a get twin response to the reported patch state.
+        private void ApplyReportedVersionFromGet(ulong reportedVersion)
+        {
+            ReportedPatchAttempt? nextAttempt;
+            List<PendingReportedPatch>? resolvedPatches;
+            lock (_reportedPatchLock)
+            {
+                if (_isDisposed)
+                {
+                    return;
+                }
+
+                resolvedPatches = ApplyReportedVersionToUnacknowledgedPatch(reportedVersion, isFromGet: true);
+                nextAttempt = TryStartReportedPatchAttempt();
+            }
+
+            CompleteResolvedPatches(resolvedPatches);
             SendReportedPatchAttempt(nextAttempt);
         }
 
-        private static JsonObject ParseAttemptPatch(ReportedPatchAttempt attempt)
+        private static JsonObject ParsePatchPayload(byte[] payload)
         {
-            return JsonNode.Parse(attempt.Payload)!.AsObject();
+            return JsonNode.Parse(payload)!.AsObject();
         }
-
         // Must be called while holding _getTwinLock. Adds a call (or the desired properties resync) to the active GET if that GET
         // covers its request, and otherwise to the next GET. If isNewAttemptRequired, the active GET is sent again (now covering
         // this request too) even if an earlier attempt covers it, since the response to that attempt may never arrive.
@@ -971,12 +1257,15 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
 
         private async Task PublishGetTwinAsync(GetTwinFetch fetch, Guid getId, GetTwinRequest request, CancellationToken attemptCancellationToken)
         {
+            // While the desired properties are resyncing, every GET must include them (twin protocol §4.3 rule 3), so that its
+            // response can't leave this device's view of them behind.
+            bool getDesired = request.GetDesired || Volatile.Read(ref _desiredResync) != null;
             MqttPublish publish = IsClassicConnection()
                 ? CreateClassicGetTwinPublish(getId)
                 : CreateGetTwinPublish(
                     getId,
-                    request.GetReported ? request.GetDesired ? Sections.Both : Sections.Reported : Sections.Desired,
-                    request.IfNotMatchDesired,
+                    request.GetReported ? getDesired ? Sections.Both : Sections.Reported : getDesired ? Sections.Desired : Sections.Unspecified,
+                    request.GetDesired ? request.IfNotMatchDesired : 0,
                     request.IfNotMatchReported);
 
             try
@@ -1057,14 +1346,25 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             fetch.Timer?.Dispose();
             TimeSpan timeout = fetch.Resync != null ? DesiredResyncTimeoutSchedule(fetch.Attempt) : GetTwinTimeoutSchedule(fetch.Attempt);
             fetch.Timer = new System.Threading.Timer(
-                _ => HandleGetTwinTimeout(fetch, getId),
+                _ => _ = HandleGetTwinTimeoutAsync(fetch, getId),
                 null,
                 timeout,
                 Timeout.InfiniteTimeSpan);
         }
 
-        private void HandleGetTwinTimeout(GetTwinFetch fetch, Guid getId)
+        private async Task HandleGetTwinTimeoutAsync(GetTwinFetch fetch, Guid getId)
         {
+            lock (_getTwinLock)
+            {
+                if (_isDisposed || fetch.IsEnded || fetch.GetId != getId)
+                {
+                    return;
+                }
+            }
+
+            // If the device skipped subscribing on this connection, the subscription may be missing, which is why no response came.
+            await RecheckDeviceSubscriptionAsync().ConfigureAwait(false);
+
             DesiredResync? resync;
             lock (_getTwinLock)
             {
@@ -1280,9 +1580,17 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                             ApplyDesiredResyncGetResponse(resync, response, desired, outcome);
                         }
 
+                        if (resync == null && desired != null && _desiredResync != null)
+                        {
+                            // Every GET sent while resyncing includes the desired properties, so this one answers the resync too
+                            // (twin protocol §4.3 rule 4).
+                            ApplyDesiredResyncGetResponse(_desiredResync, response, desired, outcome);
+                        }
+
                         if (desired != null && waiters.Any(waiter => waiter.Request.GetDesired))
                         {
-                            // The application fetched the desired properties, so this device's view of them is now at least this version.
+                            // The application fetched the desired properties, so this device's view of them is now at least this
+                            // version (twin protocol §4.4 rule 4).
                             AdvanceLocalDesiredVersion(response.DesiredVersion, desired, isPatch: false);
                         }
 
@@ -1310,6 +1618,12 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 Trace.TraceInformation("Dropping a get twin response that arrived after the connection it was requested on was replaced. Sending the request again.");
                 ResendGetTwinRequests(waiters, abandonment);
                 return;
+            }
+
+            if (!isClassic)
+            {
+                // Before completing the calls, so that the reported patch that waited for this GET is made first.
+                ApplyReportedVersionFromGet(response.ReportedVersion);
             }
 
             foreach (GetTwinWaiter waiter in waiters)
@@ -1395,8 +1709,9 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 }
             }
 
-            // Reported patches are kept and sent again on the next connection. IoT hub may have applied the attempt in flight,
-            // in which case the next attempt's if-match is rejected with the version that it was applied at, and so on.
+            // The unacknowledged patch and the pending patches are kept, and the unacknowledged patch is sent again, unchanged, once
+            // this client starts its features on the next connection (twin protocol §4.7). A classic IoT hub's patches carry no
+            // if-match, so there the patch is made again instead, combining any patches made in the meantime.
             ReportedPatchAttempt? nextAttempt;
             lock (_reportedPatchLock)
             {
@@ -1404,6 +1719,11 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 if (_reportedPatchAttempt != null)
                 {
                     EndReportedPatchAttempt(_reportedPatchAttempt);
+                }
+
+                if (IsClassicConnection())
+                {
+                    _unacknowledgedPatch = null;
                 }
 
                 _reportedPatchTimeoutAttempt = 1;
@@ -1419,8 +1739,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         }
 
         // The device's copy of its twin belongs to the identity it came from, so it is discarded before the device announces
-        // its presence as a different identity. IoT hub then pushes (or, for MQTTv3, the connect sync fetches) the new
-        // identity's twin in full. Pending reported properties patches are kept and sent to the new identity.
+        // its presence as a different identity. The connect sync (if any) then fetches the new identity's twin in full. Pending
+        // reported properties patches are kept and made again against the new identity's version of the reported properties.
         private void HandleHubIdentityChanged()
         {
             if (_isDisposed)
@@ -1443,6 +1763,20 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             lock (_reportedStateLock)
             {
                 SetLocalReportedState(0, new JsonObject());
+            }
+
+            lock (_reportedPatchLock)
+            {
+                // The unacknowledged patch's if-match is a version of the previous identity's reported properties.
+                if (_reportedPatchAttempt != null)
+                {
+                    EndReportedPatchAttempt(_reportedPatchAttempt);
+                }
+
+                _unacknowledgedPatch = null;
+                _lastKnownReportedVersion = 0;
+                _isAwaitingReportedGet = false;
+                _isReportedSectionNeeded = false;
             }
 
             // A GET attempt still waiting to be sent was built for the previous IoT hub, which may use a different protocol (for
@@ -1549,9 +1883,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 return;
             }
 
-            bool isTwinTopic = args.Publish.Topic.EndsWith("/dev/twin", StringComparison.Ordinal);
-            bool isPresenceTopic = args.Publish.Topic.EndsWith("/dev/presence", StringComparison.Ordinal);
-            if (!args.Publish.Topic.StartsWith("ih/", StringComparison.Ordinal) || !(isTwinTopic || isPresenceTopic))
+            if (!args.Publish.Topic.StartsWith("ih/", StringComparison.Ordinal) || !args.Publish.Topic.EndsWith("/dev/twin", StringComparison.Ordinal))
             {
                 // The publish is not relevant to this client, so ignore it. This check needs to happen prior to checking the deviceId within the topic b/c deviceId is
                 // not available until after provisioning finishes and this client may be setup prior to provisioning. This allows this client to ignore DPS
@@ -1568,16 +1900,9 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 return;
             }
 
-            string expectedTopic = isTwinTopic ? Mqttv5HubIncomingTwinPublishTopic : Mqttv5HubIncomingPresencePublishTopic;
-            if (!args.Publish.Topic.Equals(expectedTopic.Replace(IConnectionClient.DeviceIdPlaceholder, connectionContext.DeviceId, StringComparison.Ordinal), StringComparison.Ordinal))
+            if (!args.Publish.Topic.Equals(Mqttv5HubIncomingTwinPublishTopic.Replace(IConnectionClient.DeviceIdPlaceholder, connectionContext.DeviceId, StringComparison.Ordinal), StringComparison.Ordinal))
             {
                 // This message wasn't for this device so ignore it
-                return;
-            }
-
-            if (isPresenceTopic)
-            {
-                await HandleReceivedPresencePublishAsync(args.Publish);
                 return;
             }
 
@@ -1594,7 +1919,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 return;
             }
 
-            if (type.Equals("get-response", StringComparison.Ordinal))
+            if (type.Equals("twin-get-response", StringComparison.Ordinal))
             {
                 if (!GuidExtensions.TryParseBytes(args.Publish.CorrelationData, out Guid? getResponseCorrelationData))
                 {
@@ -1616,7 +1941,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
 
                 await HandleGetTwinResponseAsync(getResponseCorrelationData.Value, twinGetResponse, isClassic: false, receivedConnectionNonce);
             }
-            else if (type.Equals("reported-patch-response", StringComparison.Ordinal))
+            else if (type.Equals("twin-reported-patch-response", StringComparison.Ordinal))
             {
                 if (!GuidExtensions.TryParseBytes(args.Publish.CorrelationData, out Guid? patchId))
                 {
@@ -1640,8 +1965,9 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             }
             else if (type.Equals("desired-patch", StringComparison.Ordinal))
             {
-                if (!IsFromCurrentConnection(args.Publish, type, out Guid? connectionNonce))
+                if (!_connection.IsDesiredUpdatesEnabled)
                 {
+                    // Desired properties updates are disabled, so the device ignores desired patches (twin protocol §4.1).
                     return;
                 }
 
@@ -1657,154 +1983,26 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                     return;
                 }
 
+                // Desired patches carry no correlation data. IoT hub only sends them for the current session, so they belong to
+                // the connection that they arrived on.
+                Guid? connectionNonce = receivedConnectionNonce;
                 RecordAuthoritativeVersions(connectionNonce, receivedDesiredPatch.Version, 0);
 
                 DesiredStateOutcome outcome = new();
                 lock (_desiredStateLock)
                 {
+                    if (connectionNonce != _connection.ConnectionNonce)
+                    {
+                        // The connection that this patch arrived on was replaced meanwhile.
+                        return;
+                    }
+
                     DiscardDesiredResyncFromPreviousConnection(connectionNonce);
                     ProcessDesiredPatch(receivedDesiredPatch, connectionNonce, outcome);
                 }
 
                 await CompleteAsync(outcome);
             }
-            else if (type.Equals("twin-push", StringComparison.Ordinal))
-            {
-                if (!IsFromCurrentConnection(args.Publish, type, out Guid? connectionNonce))
-                {
-                    return;
-                }
-
-                // Parse every section before applying any, so that a malformed push is not partially applied.
-                if (!TryParseTwinPush(args.Publish.PayloadAsReadOnlySequence, out TwinPush? receivedTwinPush, out JsonObject? desiredProperties, out JsonObject? reportedProperties))
-                {
-                    return;
-                }
-
-                RecordAuthoritativeVersions(connectionNonce, receivedTwinPush.Desired?.Version ?? 0, receivedTwinPush.Reported?.Version ?? 0);
-                var twinPushArgs = new TwinPushReceivedEventArgs();
-                if (receivedTwinPush.Reported != null)
-                {
-                    twinPushArgs.Reported = new()
-                    {
-                        Properties = reportedProperties!,
-                        PropertiesVersion = receivedTwinPush.Reported.Version
-                    };
-                    SetLocalReportedVersionFromSnapshot(receivedTwinPush.Reported.Version, twinPushArgs.Reported.Properties);
-                }
-
-                DesiredStateOutcome outcome = new();
-                lock (_desiredStateLock)
-                {
-                    DiscardDesiredResyncFromPreviousConnection(connectionNonce);
-
-                    if (receivedTwinPush.Desired != null)
-                    {
-                        twinPushArgs.Desired = TryApplyDesiredSnapshot(receivedTwinPush.Desired.Version, desiredProperties!);
-                        if (twinPushArgs.Desired == null)
-                        {
-                            Trace.TraceInformation("Dropping the desired section of a twin push with version {0} because this device has already observed version {1}.", receivedTwinPush.Desired.Version, _localDesiredVersion);
-                        }
-                    }
-
-                    if (twinPushArgs.Desired != null || twinPushArgs.Reported != null)
-                    {
-                        outcome.Deliveries.Add(twinPushArgs);
-                    }
-
-                    if (twinPushArgs.Desired != null)
-                    {
-                        // The snapshot resolves any resync in progress.
-                        ResolveDesiredResync(connectionNonce, outcome);
-                    }
-                }
-
-                await CompleteAsync(outcome);
-            }
-        }
-
-        private async Task HandleReceivedPresencePublishAsync(MqttPublish publish)
-        {
-            // The connection client validates and acts on the birth ack's other contents. This client only adopts its twin versions.
-            if (!publish.UserProperties.TryGetType(out string? type, out int? typeVersion) || !type.Equals("birth-ack", StringComparison.Ordinal) || typeVersion != 1)
-            {
-                return;
-            }
-
-            if (!IsFromCurrentConnection(publish, type, out Guid? connectionNonce))
-            {
-                return;
-            }
-
-            BirthAck birthAck;
-            try
-            {
-                birthAck = BirthAck.Parser.ParseFrom(publish.PayloadAsReadOnlySequence);
-            }
-            catch (InvalidProtocolBufferException e)
-            {
-                Trace.TraceWarning("Received a malformed birth ack. Ignoring its twin versions: {0}", e);
-                return;
-            }
-
-            RecordAuthoritativeVersions(connectionNonce, birthAck.DesiredVersion, birthAck.ReportedVersion);
-
-            // IoT hub's versions never decrease, so if this device holds a newer version than IoT hub, the version it holds is
-            // not valid (for example, the application restored the wrong version, or the twin was recreated).
-            if (birthAck.ReportedVersion != 0)
-            {
-                lock (_reportedStateLock)
-                {
-                    if (_localReportedVersion > birthAck.ReportedVersion)
-                    {
-                        Trace.TraceWarning("This device held version {0} of the reported properties, but IoT hub only has version {1}. This device no longer considers itself to hold the reported properties.", _localReportedVersion, birthAck.ReportedVersion);
-                        SetLocalReportedState(0, null);
-                        _connection.ReplaceReportedPropertiesVersion(0);
-                    }
-                }
-            }
-
-            DesiredStateOutcome outcome = new();
-            if (birthAck.DesiredVersion != 0)
-            {
-                lock (_desiredStateLock)
-                {
-                    DiscardDesiredResyncFromPreviousConnection(connectionNonce);
-                    if (_localDesiredVersion > birthAck.DesiredVersion)
-                    {
-                        Trace.TraceWarning("This device held version {0} of the desired properties, but IoT hub only has version {1}. Resyncing the desired properties.", _localDesiredVersion, birthAck.DesiredVersion);
-                        lock (_twinStateLock)
-                        {
-                            _localDesiredVersion = 0;
-                            _isTwinStateChanged = true;
-                        }
-
-                        _connection.ReplaceDesiredPropertiesVersion(0);
-                        if (_desiredResync == null)
-                        {
-                            StartDesiredResync(connectionNonce, null, birthAck.DesiredVersion);
-                        }
-                    }
-                    else if (!_connection.IsDesiredPushRequested && _localDesiredVersion < birthAck.DesiredVersion && _desiredResync == null)
-                    {
-                        // In pull mode, IoT hub pushes neither the desired properties nor their patches, so fetch them when they changed.
-                        Trace.TraceInformation("This device holds version {0} of the desired properties, but IoT hub has version {1}. Fetching the desired properties.", _localDesiredVersion, birthAck.DesiredVersion);
-                        StartDesiredResync(connectionNonce, null, birthAck.DesiredVersion);
-                    }
-                }
-            }
-
-            // IoT hub's version of the reported properties is now known (if it has one), so conditional patches can be sent.
-            ReportedPatchAttempt? nextAttempt;
-            lock (_reportedPatchLock)
-            {
-                _birthAckConnectionNonce = connectionNonce;
-                nextAttempt = TryStartReportedPatchAttempt();
-            }
-
-            SendReportedPatchAttempt(nextAttempt);
-
-            await CompleteAsync(outcome);
         }
 
         private void RecordAuthoritativeVersions(Guid? connectionNonce, ulong desiredVersion, ulong reportedVersion)
@@ -1824,14 +2022,6 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
 
         private ulong? GetAuthoritativeVersion(bool desired)
         {
-            // This client may have been created after the current connection's birth ack arrived.
-            Guid? connectionNonce = _connection.ConnectionNonce;
-            BirthAckVersions? latestBirthAck = _connection.LatestBirthAck;
-            if (connectionNonce != null && latestBirthAck?.ConnectionNonce == connectionNonce)
-            {
-                RecordAuthoritativeVersions(connectionNonce, latestBirthAck.DesiredVersion, latestBirthAck.ReportedVersion);
-            }
-
             lock (_authoritativeVersionsLock)
             {
                 if (_authoritativeVersions == null || _authoritativeVersions.ConnectionNonce != _connection.ConnectionNonce)
@@ -1845,26 +2035,6 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 return version == 0 ? null : version;
             }
         }
-
-        // Returns false if the publish is a connection scoped message (a twin push or desired patch) for a different connection than the current one.
-        private bool IsFromCurrentConnection(MqttPublish publish, string messageType, out Guid? connectionNonce)
-        {
-            connectionNonce = _connection.ConnectionNonce;
-            if (connectionNonce == null)
-            {
-                // The connection client does not expose its connection nonce, so this cannot be checked.
-                return true;
-            }
-
-            if (GuidExtensions.TryParseBytes(publish.CorrelationData, out Guid? receivedNonce) && receivedNonce.Value == connectionNonce.Value)
-            {
-                return true;
-            }
-
-            Trace.TraceInformation("Dropping a received '{0}' twin message because it was not sent for this device's current connection.", messageType);
-            return false;
-        }
-
         // Must be called while holding _desiredStateLock.
         private void ProcessDesiredPatch(DesiredPatch patch, Guid? connectionNonce, DesiredStateOutcome outcome)
         {
@@ -1971,8 +2141,6 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
 
                     _isTwinStateChanged = true;
                 }
-
-                _connection.ObserveDesiredPropertiesVersion(version);
             }
         }
 
@@ -1984,26 +2152,6 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 if (version > _localReportedVersion)
                 {
                     SetLocalReportedState(version, properties);
-                    _connection.ObserveReportedPropertiesVersion(version);
-                }
-            }
-        }
-
-        // A twin push on the current connection carries IoT hub's current reported properties in full, so this device now holds
-        // exactly that version, even if it previously claimed to hold a newer (and therefore invalid) one.
-        private void SetLocalReportedVersionFromSnapshot(ulong version, JsonObject properties)
-        {
-            lock (_reportedStateLock)
-            {
-                if (version >= _localReportedVersion)
-                {
-                    AdvanceLocalReportedVersion(version, properties);
-                }
-                else
-                {
-                    Trace.TraceWarning("This device held version {0} of the reported properties, but IoT hub pushed version {1}. Adopting version {1}.", _localReportedVersion, version);
-                    SetLocalReportedState(version, properties);
-                    _connection.ReplaceReportedPropertiesVersion(version);
                 }
             }
         }
@@ -2199,7 +2347,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             }
         }
 
-        // Applies the response to a GET that the resync waited for, unless the resync already ended (for example, a twin push resolved it).
+        // Applies the response to a GET that the resync waited for, unless the resync already ended (for example, the connection
+        // it started on was lost).
         private void ApplyDesiredResyncGetResponse(DesiredResync resync, TwinGetResponse response, JsonObject? desired, DesiredStateOutcome outcome)
         {
             DesiredResync? connectSync = null;
@@ -2286,33 +2435,6 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 : JsonNode.Parse(payload.Span) as JsonObject ?? throw new JsonException("A twin section's payload is not a JSON object.");
         }
 
-        /// <summary>
-        /// Parses a twin push and the properties of each section it carries. Returns false (and logs why) if any of it is malformed,
-        /// in which case none of it may be applied.
-        /// </summary>
-        internal static bool TryParseTwinPush(
-            in System.Buffers.ReadOnlySequence<byte> payload,
-            [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out TwinPush? twinPush,
-            out JsonObject? desiredProperties,
-            out JsonObject? reportedProperties)
-        {
-            try
-            {
-                twinPush = TwinPush.Parser.ParseFrom(payload);
-                desiredProperties = twinPush.Desired == null ? null : ParseSectionPayload(twinPush.Desired.Payload);
-                reportedProperties = twinPush.Reported == null ? null : ParseSectionPayload(twinPush.Reported.Payload);
-                return true;
-            }
-            catch (Exception e) when (e is InvalidProtocolBufferException || e is JsonException)
-            {
-                Trace.TraceWarning("Dropping a malformed twin push: {0}", e);
-                twinPush = null;
-                desiredProperties = null;
-                reportedProperties = null;
-                return false;
-            }
-        }
-
         private static MqttPublish CreateGetTwinPublish(Guid getId, Sections sections, ulong ifNotMatchDesired, ulong ifNotMatchReported)
         {
             MqttPublish publish = new MqttPublish()
@@ -2329,7 +2451,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 ContentType = ProtobufContentType,
             };
 
-            publish.UserProperties.Add(new("type", Encoding.UTF8.GetBytes("get:1")));
+            publish.UserProperties.Add(new("type", Encoding.UTF8.GetBytes("twin-get:1")));
             return publish;
         }
 
@@ -2342,7 +2464,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             // The resync only ends once it observes at least this version of the desired properties, which IoT hub announced.
             public ulong MinimumDesiredVersion { get; set; }
 
-            // Whether this is the GET that this client sends upon connecting to an MQTTv3 IoT hub, in place of a twin push.
+            // Whether this is the GET that this client sends upon connecting (for MQTTv5 IoT hubs, only if desired properties
+            // updates are enabled), which adopts IoT hub's twin even if this device's copy claims to be newer.
             public bool IsConnectSync { get; set; }
 
             // This device's versions of the twin sections when the connect sync started.
@@ -2434,18 +2557,34 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
 
             // Null if nobody awaits this patch, so that its failure isn't an unobserved exception.
             public TaskCompletionSource<ReportedPatchResponse>? Response { get; } = hasWaiter ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+
+            // Guarded by _reportedPatchLock. IoT hub's response to the patch that carried this one, once known.
+            public ReportedPatchResponse? ResolvedResponse { get; set; }
         }
 
-        // One attempt to send a prefix of the pending reported patches, combined into one patch.
-        private sealed class ReportedPatchAttempt(Guid patchId, ulong ifMatch, List<PendingReportedPatch> patches, byte[] payload)
+        // A prefix of the pending reported patches, combined into one patch, that was sent but whose outcome is not known yet. Its
+        // if-match and payload never change (twin protocol §4.5 rule 4).
+        private sealed class UnacknowledgedReportedPatch(ulong ifMatch, List<PendingReportedPatch> patches, byte[] payload)
         {
-            public Guid PatchId { get; } = patchId;
-
             public ulong IfMatch { get; } = ifMatch;
 
             public List<PendingReportedPatch> Patches { get; } = patches;
 
             public byte[] Payload { get; } = payload;
+        }
+
+        // One attempt to send the unacknowledged patch, with its own correlation ID.
+        private sealed class ReportedPatchAttempt(Guid patchId, UnacknowledgedReportedPatch patch)
+        {
+            public Guid PatchId { get; } = patchId;
+
+            public UnacknowledgedReportedPatch Patch { get; } = patch;
+
+            public ulong IfMatch => Patch.IfMatch;
+
+            public List<PendingReportedPatch> Patches => Patch.Patches;
+
+            public byte[] Payload => Patch.Payload;
 
             // Cancelled when the attempt ends, so that an attempt still waiting to be sent is never sent.
             public CancellationTokenSource Cancellation { get; } = new();
@@ -2459,7 +2598,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             _connection.PublishReceivedAsync -= HandleReceivedMqttPublish;
             _connection.ConnectionLost -= HandleConnectionLost;
             _connection.ConnectionAbandoned -= HandleConnectionAbandoned;
-            _connection.ClassicDevicePresenceEstablished -= HandleClassicDevicePresenceEstablished;
+            _connection.DevicePresenceEstablished -= HandleDevicePresenceEstablished;
             _connection.HubIdentityChanged -= HandleHubIdentityChanged;
             lock (_desiredStateLock)
             {

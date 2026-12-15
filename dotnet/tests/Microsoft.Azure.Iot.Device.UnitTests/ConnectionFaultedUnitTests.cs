@@ -98,7 +98,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         [InlineData(true)]
         public async Task MqttV5SessionSettingsKeepDpsCleanAndResubscribeOnNewHub(bool useUnifiedClient)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             _ = new MockDeviceProvisioningService(mockMqttClient, registrationCount => registrationCount == 1 ? FirstAssignedHub : SecondAssignedHub)
             {
                 TerminalRegistrationResultSelector = registrationCount => new()
@@ -496,7 +496,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         public async Task RejectedPrimaryCredentialsAreRetriedWithSecondaryCredentialsWithoutReprovisioning(
             IotHubConnectionType connectionProfile, bool useNativeClient)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             MockDeviceProvisioningService mockDps = new(mockMqttClient, _ => FirstAssignedHub, connectionProfile);
 
             List<string> connectAttempts = new();
@@ -547,7 +547,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         public async Task RegistrationRejectedAsUnauthorizedIsRetriedWithSecondaryBootCredentials(
             IotHubConnectionType connectionProfile, bool useNativeClient, bool dpsRejectsSecondary)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             MockDeviceProvisioningService mockDps = new(mockMqttClient, _ => FirstAssignedHub, connectionProfile);
 
             // Like the real service, DPS accepts any CONNECT and only checks the credentials when registering.
@@ -828,7 +828,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         public async Task MidSessionIdentityFaultTriesSecondaryCredentialsBeforeReprovisioning(
             IotHubConnectionType connectionProfile, bool useNativeClient, bool hubRejectsSecondary)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             MockDeviceProvisioningService mockDps = new(mockMqttClient, registrationCount => registrationCount == 1 ? FirstAssignedHub : SecondAssignedHub, connectionProfile);
 
             bool firstHubRejectsPrimary = false;
@@ -901,7 +901,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         public async Task SecondaryCredentialsRejectedLaterFallBackToPrimaryWithoutReprovisioning(
             IotHubConnectionType connectionProfile, bool useNativeClient, bool rejectedMidSession)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             MockDeviceProvisioningService mockDps = new(mockMqttClient, _ => FirstAssignedHub, connectionProfile);
 
             // The hub first accepts only the secondary credentials, then only the primary ones once the keys are rotated
@@ -1774,7 +1774,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
             string firstTopic = $"ih/{FirstDeviceId}/srv/custom";
             string secondTopic = $"ih/{SecondDeviceId}/srv/custom";
 
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             MockDeviceProvisioningService mockDps = new(mockMqttClient, registrationCount => registrationCount == 1 ? FirstAssignedHub : SecondAssignedHub)
             {
                 TerminalRegistrationResultSelector = registrationCount => new()
@@ -2401,7 +2401,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         [InlineData(true)]
         public async Task ExplicitDisconnectWhileRecoveryHubSubscriptionIsPendingStopsReprovisioning(bool isMQTTv5)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             _ = new MockDeviceProvisioningService(mockMqttClient, _ => FirstAssignedHub)
             {
                 TerminalRegistrationResultSelector = _ => new()

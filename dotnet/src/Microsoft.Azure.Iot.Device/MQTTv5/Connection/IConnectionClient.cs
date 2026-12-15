@@ -33,47 +33,39 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         bool IsConnectionTargetSet => true;
 
         /// <summary>
-        /// The connection nonce sent in the birth message of the current (or most recent) connection attempt to an
-        /// MQTTv5 IoT hub, or null if it is not known.
+        /// A local ID of the current (or most recent) connection to IoT hub, or null if it is not known. A new one is
+        /// generated for every connection attempt.
         /// </summary>
         /// <remarks>
-        /// IoT hub tags connection-scoped messages (such as twin pushes and desired property patches) with this nonce.
-        /// Connections to MQTTv3 IoT hubs have no birth message, so for those this is an ID that the connection client
-        /// generates for each connection, which IoT hub never sees.
+        /// For MQTTv5 IoT hubs this is the correlationId sent in the CONNECT username. Feature clients use it to tell
+        /// whether a request and its response belong to the same connection.
         /// </remarks>
         internal Guid? ConnectionNonce => null;
 
         /// <summary>
-        /// Raised whenever the device presence flow completes on a connection to an MQTTv3 IoT hub, which means that the
-        /// twin topics are subscribed to, so that IoT hub delivers the responses to twin requests.
+        /// Raised whenever the device presence flow completes on a connection, which means that the device-bound topics
+        /// are subscribed to, so that IoT hub delivers the responses to twin requests. Feature clients start their
+        /// per-connection work (such as the twin's connect sync) when this is raised.
         /// </summary>
-        /// <remarks>
-        /// MQTTv3 IoT hubs neither acknowledge a device's presence nor push its twin upon connecting, so the twin client
-        /// uses this to fetch the twin instead. Never raised for MQTTv5 IoT hubs, whose birth ack serves this purpose.
-        /// </remarks>
-        internal event Action? ClassicDevicePresenceEstablished { add { } remove { } }
+        internal event Action? DevicePresenceEstablished { add { } remove { } }
 
         /// <summary>
-        /// Whether the device presence flow has completed on the current connection to an MQTTv3 IoT hub. See
-        /// <see cref="ClassicDevicePresenceEstablished"/>.
+        /// Whether the device presence flow has completed on the current connection. See <see cref="DevicePresenceEstablished"/>.
         /// </summary>
-        internal bool IsClassicDevicePresenceEstablished => false;
+        internal bool IsDevicePresenceEstablished => false;
 
         /// <summary>
-        /// The twin versions from the latest birth ack that IoT hub sent this connection client, or null if there hasn't
-        /// been one (or this connection client doesn't track them).
+        /// Whether twin clients should process desired properties patches and fetch the desired properties upon connecting
+        /// (the "desiredUpdates" option of the MQTTv5 twin spec). Only consulted for IoT hubs that use MQTTv5.
         /// </summary>
-        /// <remarks>
-        /// Feature clients constructed after the device connected use this to learn the versions they missed.
-        /// </remarks>
-        internal BirthAckVersions? LatestBirthAck => null;
+        internal bool IsDesiredUpdatesEnabled => true;
 
         /// <summary>
-        /// Whether this connection client's births ask IoT hub to push desired properties (push_desired). If not, IoT hub
-        /// sends no desired properties patches, so twin clients fetch the desired properties upon connecting when IoT hub's
-        /// version is newer than the device's. Only consulted for IoT hubs that use MQTTv5, since only they send birth acks.
+        /// Called by feature clients when a request that expects a response on the device-bound topics timed out. If the
+        /// current connection skipped its SUBSCRIBE because the session was resumed, and this has not been done on this
+        /// connection yet, the device-bound topics are subscribed to again before this completes. Otherwise this does nothing.
         /// </summary>
-        internal bool IsDesiredPushRequested => true;
+        internal Task RecheckDeviceSubscriptionAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
         /// <summary>
         /// Raised whenever the connection to IoT hub is lost or closed, before any reconnection starts.
@@ -101,33 +93,9 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         /// </summary>
         /// <remarks>
         /// Twin versions are only meaningful for the identity they came from, so by the time this is raised the connection
-        /// client has forgotten the twin versions it recorded, and feature clients discard their copies of the twin.
+        /// feature clients discard their copies of the twin.
         /// </remarks>
         internal event Action? HubIdentityChanged { add { } remove { } }
-
-        /// <summary>
-        /// Record that the device now holds this version of the desired properties, so that it is announced to IoT hub upon
-        /// (re)connecting. Older versions than the one already recorded are ignored.
-        /// </summary>
-        internal void ObserveDesiredPropertiesVersion(ulong version) { }
-
-        /// <summary>
-        /// Record that the device now holds this version of the reported properties, so that it is announced to IoT hub upon
-        /// (re)connecting. Older versions than the one already recorded are ignored.
-        /// </summary>
-        internal void ObserveReportedPropertiesVersion(ulong version) { }
-
-        /// <summary>
-        /// Replace the recorded version of the desired properties that the device holds, even with an older one. Used when
-        /// IoT hub reveals that the recorded version is not valid (for example, it is newer than IoT hub's version).
-        /// </summary>
-        internal void ReplaceDesiredPropertiesVersion(ulong version) { }
-
-        /// <summary>
-        /// Replace the recorded version of the reported properties that the device holds, even with an older one. Used when
-        /// IoT hub reveals that the recorded version is not valid (for example, it is newer than IoT hub's version).
-        /// </summary>
-        internal void ReplaceReportedPropertiesVersion(ulong version) { }
 
         /// <summary>
         /// Send a PUBLISH to IoT hub. Any <see cref="DeviceIdPlaceholder"/> in the topic is replaced with the device's

@@ -65,8 +65,8 @@ These are the same as in the [MQTTv5 twin sample](../../MQTTv5/TwinClientSample/
 
 MQTTv3 IoT Hubs lack some of the twin features that MQTTv5 IoT Hubs have, so the SDK makes up for them on the device:
 
-- **The SDK gets the twin upon each connection.** MQTTv3 IoT Hubs don't push the twin upon connecting or say which
-  versions they hold, so the SDK gets the full twin each time the device connects, and raises `TwinPushReceived` with
+- **The SDK gets the full twin upon each connection.** MQTTv3 IoT Hubs can't make reported properties patches
+  conditional on their version, so the SDK gets the full twin each time the device connects, and raises `TwinPushReceived` with
   the sections whose versions differ from the device's. Reported properties patches wait for that response, which
   adds a round trip before they are sent, and the whole twin is transferred on each connection.
 - **Reported properties patches are at-least-once.** MQTTv3 IoT Hubs can't apply a patch conditionally, so if the

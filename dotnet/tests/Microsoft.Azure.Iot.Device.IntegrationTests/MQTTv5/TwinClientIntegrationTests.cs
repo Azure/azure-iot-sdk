@@ -30,7 +30,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
             string expectedInitialDesiredPropertyValue = Guid.NewGuid().ToString();
             initialTwin.Desired[expectedInitialDesiredPropertyKey] = expectedInitialDesiredPropertyValue;
 
-            // Want to defer connecting until TwinClient is set up to consume TwinPush
+            // Want to defer connecting until TwinClient is set up to consume the desired properties it gets upon connecting
             MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateProvisionableMQTTv5DeviceAsync(initialTwin, PushOptions(), TestContext.Current.CancellationToken);
 
             try
@@ -69,7 +69,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
                 }
                 catch (TimeoutException)
                 {
-                    Assert.Fail("Timed out waiting for twin push to be received");
+                    Assert.Fail("Timed out waiting for the desired properties to be received upon connecting");
                 }
 
                 var getTwinResponse = await twinClient.GetTwinAsync(cancellationToken: TestContext.Current.CancellationToken);
@@ -126,46 +126,38 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
         }
 
         [Fact(Timeout = Setup.TestTimeoutMilliseconds)]
-        public async Task TestIfNotMatchFilteringWithTwinPushVersions()
+        public async Task TestIfNotMatchFiltering()
         {
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-            MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateProvisionableMQTTv5DeviceAsync(null, PushOptions(), cancellationToken);
+            MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateConnectedMQTTv5ConnectionClientAsync(null, cancellationToken: cancellationToken);
             using TwinClient twinClient = new(testDeviceContext.ConnectionClient);
             await using (testDeviceContext)
             {
-                TaskCompletionSource<TwinPushReceivedEventArgs> twinPushTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                twinClient.TwinPushReceived += args => twinPushTcs.TrySetResult(args);
-
-                await Setup.RetryAroundAuthorizationAsync<ConnectionContext>(
-                    () => testDeviceContext.ConnectionClient.ProvisionAndConnectAsync(
-                        Setup.CreateProvisioningSettings(testAgainstClassicHub: false), testDeviceContext.AuthenticationProvider, cancellationToken: cancellationToken),
-                    cancellationToken);
-
-                TwinPushReceivedEventArgs push = await twinPushTcs.Task.WaitAsync(cancellationToken);
-                Assert.NotNull(push.Desired);
-                Assert.NotNull(push.Reported);
-                Assert.True(push.Desired.PropertiesVersion > 0);
-                Assert.True(push.Reported.PropertiesVersion > 0);
+                DeviceTwin full = await twinClient.GetTwinAsync(cancellationToken: cancellationToken);
+                Assert.NotNull(full.Desired);
+                Assert.NotNull(full.Reported);
+                Assert.True(full.DesiredVersion > 0);
+                Assert.True(full.ReportedVersion > 0);
 
                 DeviceTwin unchanged = await twinClient.GetTwinAsync(
-                    ifNotMatchDesired: push.Desired.PropertiesVersion,
-                    ifNotMatchReported: push.Reported.PropertiesVersion,
+                    ifNotMatchDesired: full.DesiredVersion!.Value,
+                    ifNotMatchReported: full.ReportedVersion!.Value,
                     cancellationToken: cancellationToken);
 
                 Assert.Null(unchanged.Desired);
                 Assert.Null(unchanged.Reported);
-                Assert.Equal(push.Desired.PropertiesVersion, unchanged.DesiredVersion);
-                Assert.Equal(push.Reported.PropertiesVersion, unchanged.ReportedVersion);
+                Assert.Equal(full.DesiredVersion, unchanged.DesiredVersion);
+                Assert.Equal(full.ReportedVersion, unchanged.ReportedVersion);
 
                 DeviceTwin newer = await twinClient.GetTwinAsync(
-                    ifNotMatchDesired: push.Desired.PropertiesVersion - 1,
-                    ifNotMatchReported: push.Reported.PropertiesVersion - 1,
+                    ifNotMatchDesired: full.DesiredVersion!.Value - 1,
+                    ifNotMatchReported: full.ReportedVersion!.Value - 1,
                     cancellationToken: cancellationToken);
 
                 Assert.NotNull(newer.Desired);
                 Assert.NotNull(newer.Reported);
-                Assert.Equal(push.Desired.PropertiesVersion, newer.DesiredVersion);
-                Assert.Equal(push.Reported.PropertiesVersion, newer.ReportedVersion);
+                Assert.Equal(full.DesiredVersion, newer.DesiredVersion);
+                Assert.Equal(full.ReportedVersion, newer.ReportedVersion);
             }
         }
 
@@ -177,8 +169,8 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
             using TwinClient twinClient = new(testDeviceContext.ConnectionClient);
             await using (testDeviceContext)
             {
-                // Each patch is made conditional on the version from the birth ack or the previous response, so sequential
-                // patches are all accepted.
+                // The first patch waits for a GET of IoT hub's version of the reported properties, and each patch is made
+                // conditional on the version from that GET or the previous response, so sequential patches are all accepted.
                 string propertyName = Guid.NewGuid().ToString();
                 var first = await twinClient.UpdateReportedPropertiesAsync(
                     new() { ReportedProperties = new JsonObject { [propertyName] = "first" } }, cancellationToken);
@@ -238,7 +230,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
         }
 
         [Fact(Timeout = Setup.TestTimeoutMilliseconds)]
-        public async Task TestDesiredPatchGapResyncsDesiredProperties()
+        public async Task TestTwinClientCreatedAfterConnectingGetsDesiredProperties()
         {
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
             using RegistryManager registryManager = Setup.GetMQTTv5IotHubRegistryManager();
@@ -250,30 +242,26 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
                 await ConnectAsync(testDeviceContext, cancellationToken);
                 ulong pushedVersion = (await events.NextAsync<TwinPushReceivedEventArgs>(cancellationToken)).Desired!.PropertiesVersion;
 
-                // This twin client missed the twin push, so it has not observed any desired properties version yet. The next
-                // patch therefore skips versions from its point of view and makes it resync the desired properties.
+                // This twin client is created on an established connection, so it gets the desired properties itself, as it
+                // would upon connecting, and then receives the next patch as normal.
                 TwinClient lateTwinClient = new(testDeviceContext.ConnectionClient);
                 try
                 {
                     TwinEventRecorder lateEvents = new(lateTwinClient);
 
-                    (string firstKey, string firstValue) = await UpdateDesiredPropertyAsync(registryManager, testDeviceContext.DeviceId, cancellationToken);
+                    TwinPushReceivedEventArgs snapshot = await lateEvents.NextAsync<TwinPushReceivedEventArgs>(cancellationToken);
+                    Assert.Null(snapshot.Reported);
+                    Assert.NotNull(snapshot.Desired);
+                    Assert.Equal(pushedVersion, snapshot.Desired.PropertiesVersion);
+
+                    (string key, string value) = await UpdateDesiredPropertyAsync(registryManager, testDeviceContext.DeviceId, cancellationToken);
 
                     DesiredPatchReceivedEventArgs patch = await events.NextAsync<DesiredPatchReceivedEventArgs>(cancellationToken);
                     Assert.Equal(pushedVersion + 1, patch.DesiredPropertiesVersion);
 
-                    TwinPushReceivedEventArgs snapshot = await lateEvents.NextAsync<TwinPushReceivedEventArgs>(cancellationToken);
-                    Assert.Null(snapshot.Reported);
-                    Assert.NotNull(snapshot.Desired);
-                    Assert.Equal(pushedVersion + 1, snapshot.Desired.PropertiesVersion);
-                    Assert.Equal(firstValue, snapshot.Desired.Properties[firstKey]!.GetValue<string>());
-
-                    // Now that it has resynced, the late twin client receives the next patch as normal.
-                    (string secondKey, string secondValue) = await UpdateDesiredPropertyAsync(registryManager, testDeviceContext.DeviceId, cancellationToken);
-
                     DesiredPatchReceivedEventArgs latePatch = await lateEvents.NextAsync<DesiredPatchReceivedEventArgs>(cancellationToken);
-                    Assert.Equal(pushedVersion + 2, latePatch.DesiredPropertiesVersion);
-                    Assert.Equal(secondValue, latePatch.DesiredProperties[secondKey]!.GetValue<string>());
+                    Assert.Equal(pushedVersion + 1, latePatch.DesiredPropertiesVersion);
+                    Assert.Equal(value, latePatch.DesiredProperties[key]!.GetValue<string>());
                 }
                 finally
                 {
@@ -314,7 +302,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
         }
 
         [Fact(Timeout = 2 * Setup.TestTimeoutMilliseconds)]
-        public async Task TestReconnectWithoutTwinUpdatesSkipsTwinPush()
+        public async Task TestReconnectWithUnchangedDesiredPropertiesRaisesNoSnapshot()
         {
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
             using RegistryManager registryManager = Setup.GetMQTTv5IotHubRegistryManager();
@@ -330,11 +318,10 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
                 await testDeviceContext.ConnectionClient.DisconnectAsync(null, cancellationToken);
                 await ConnectAsync(testDeviceContext, cancellationToken);
 
-                // The birth tells IoT hub which versions this device holds, and the birth ack confirms that IoT hub has the same ones.
+                // Upon reconnecting, the twin client gets the desired properties again, and finds that IoT hub has the same ones.
                 Assert.Equal(pushedVersion, await WaitForAuthoritativeDesiredVersionAsync(twinClient, cancellationToken));
-                Assert.Equal(firstPush.Reported!.PropertiesVersion, twinClient.AuthoritativeReportedPropertiesVersion);
 
-                // Since neither section changed, IoT hub doesn't push the twin again, so the next event is the next patch.
+                // Since the desired properties didn't change, no snapshot is raised, so the next event is the next patch.
                 (string key, string value) = await UpdateDesiredPropertyAsync(registryManager, testDeviceContext.DeviceId, cancellationToken);
 
                 DesiredPatchReceivedEventArgs patch = await events.NextAsync<DesiredPatchReceivedEventArgs>(cancellationToken);
@@ -358,9 +345,8 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
                 TwinEventRecorder events = new(twinClient);
                 await ConnectAsync(testDeviceContext, cancellationToken);
 
-                // IoT hub treats the restored version as current, so its first push carries no desired section. Once the birth
-                // ack reveals that this version is not valid, the client reconnects to announce a valid one, and gets the
-                // desired properties from IoT hub's push or the GET it sends to resync them.
+                // The desired properties GET upon connecting reveals that the restored version is not valid, so the client adopts
+                // IoT hub's desired properties instead.
                 TwinPushSection? desired;
                 do
                 {
@@ -379,7 +365,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
         }
 
         [Fact(Timeout = 2 * Setup.TestTimeoutMilliseconds)]
-        public async Task TestPullModeFetchesDesiredPropertiesOnConnectAndReceivesNoPatches()
+        public async Task TestPullModeGetsNoDesiredPropertiesOnConnectAndReceivesNoPatches()
         {
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
             using RegistryManager registryManager = Setup.GetMQTTv5IotHubRegistryManager();
@@ -388,7 +374,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
             string initialValue = Guid.NewGuid().ToString();
             DeviceTwin initialTwin = new() { Desired = new JsonObject { [initialKey] = initialValue } };
 
-            // The default options don't ask IoT hub to push the twin or desired patches (pull mode).
+            // The default options don't ask for desired patches (pull mode).
             MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateProvisionableMQTTv5DeviceAsync(initialTwin, null, cancellationToken);
             using TwinClient twinClient = new(testDeviceContext.ConnectionClient);
             await using (testDeviceContext)
@@ -396,53 +382,46 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
                 TwinEventRecorder events = new(twinClient);
                 await ConnectAsync(testDeviceContext, cancellationToken);
 
-                // The birth ack reveals that IoT hub has newer desired properties than this device, so the twin client
-                // fetches them. Only the desired section is fetched.
-                TwinPushReceivedEventArgs fetched = await events.NextAsync<TwinPushReceivedEventArgs>(cancellationToken);
-                Assert.Null(fetched.Reported);
-                Assert.NotNull(fetched.Desired);
-                Assert.Equal(initialValue, fetched.Desired.Properties[initialKey]!.GetValue<string>());
-                ulong fetchedVersion = fetched.Desired.PropertiesVersion;
-                Assert.Equal(fetchedVersion, await WaitForAuthoritativeDesiredVersionAsync(twinClient, cancellationToken));
-
-                // IoT hub doesn't send desired patches in pull mode, but the change is visible by getting the twin.
+                // In pull mode, the twin client doesn't get the desired properties upon connecting, and IoT hub's desired
+                // patches are ignored, so no events are raised, even once the desired properties change.
+                await AssertNoEventsAsync(events, cancellationToken);
                 (string key, string value) = await UpdateDesiredPropertyAsync(registryManager, testDeviceContext.DeviceId, cancellationToken);
-                await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-                {
-                    using CancellationTokenSource quietPeriod = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    quietPeriod.CancelAfter(TimeSpan.FromSeconds(10));
-                    await events.NextAsync<EventArgs>(quietPeriod.Token);
-                });
+                await AssertNoEventsAsync(events, cancellationToken);
 
+                // The changes are visible by getting the twin.
                 DeviceTwin twin = await twinClient.GetTwinAsync(cancellationToken: cancellationToken);
                 Assert.NotNull(twin.Desired);
+                Assert.Equal(initialValue, twin.Desired[initialKey]!.GetValue<string>());
                 Assert.Equal(value, twin.Desired[key]!.GetValue<string>());
-                Assert.Equal(fetchedVersion + 1, twin.DesiredVersion);
+                Assert.Equal(twin.DesiredVersion, await WaitForAuthoritativeDesiredVersionAsync(twinClient, cancellationToken));
 
-                // Upon reconnecting, the twin client fetches the desired properties that changed while it held an older version.
-                (string missedKey, string missedValue) = await UpdateDesiredPropertyAsync(registryManager, testDeviceContext.DeviceId, cancellationToken);
+                // Reconnecting doesn't get the desired properties either.
+                await UpdateDesiredPropertyAsync(registryManager, testDeviceContext.DeviceId, cancellationToken);
                 await testDeviceContext.ConnectionClient.DisconnectAsync(null, cancellationToken);
                 await ConnectAsync(testDeviceContext, cancellationToken);
-
-                TwinPushReceivedEventArgs refetched = await events.NextAsync<TwinPushReceivedEventArgs>(cancellationToken);
-                Assert.Null(refetched.Reported);
-                Assert.NotNull(refetched.Desired);
-                Assert.Equal(fetchedVersion + 2, refetched.Desired.PropertiesVersion);
-                Assert.Equal(value, refetched.Desired.Properties[key]!.GetValue<string>());
-                Assert.Equal(missedValue, refetched.Desired.Properties[missedKey]!.GetValue<string>());
+                await AssertNoEventsAsync(events, cancellationToken);
             }
         }
 
-        // Asks IoT hub to push the twin upon connecting and each desired patch while connected.
+        // Gets the desired properties upon connecting, and receives each desired patch while connected.
         private static Device.MQTTv5.Models.ConnectionClientOptions PushOptions() => new()
         {
             ReceiveDesiredPropertyUpdates = true,
-            ReceiveReportedPropertiesUponConnect = true,
         };
+
+        private static async Task AssertNoEventsAsync(TwinEventRecorder events, CancellationToken cancellationToken)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            {
+                using CancellationTokenSource quietPeriod = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                quietPeriod.CancelAfter(TimeSpan.FromSeconds(10));
+                await events.NextAsync<EventArgs>(quietPeriod.Token);
+            });
+        }
 
         private static async Task<ulong> WaitForAuthoritativeDesiredVersionAsync(TwinClient twinClient, CancellationToken cancellationToken)
         {
-            // The twin client handles the birth ack independently of the connection client, so it may do so slightly later.
+            // The twin client handles the GET response independently of the connection client, so it may do so slightly later.
             ulong? version;
             while ((version = twinClient.AuthoritativeDesiredPropertiesVersion) == null)
             {

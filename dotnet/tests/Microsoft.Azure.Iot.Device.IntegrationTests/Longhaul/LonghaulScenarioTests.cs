@@ -79,7 +79,6 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Longhaul
                         DeviceOperations.ObserveDesired(args.Desired.Properties, desiredSequence);
                     }
                 };
-                directMethodClient.DirectMethodProbeReceivedAsync += _ => Task.FromResult(Device.MQTTv5.DirectMethods.DirectMethodProbeAck.Accepted());
                 directMethodClient.DirectMethodInvokedAsync += DeviceOperations.RespondToDirectMethodAsync;
 
                 LonghaulRun run = new(settings, scenario, "MQTTv5", "MQTTv5", Log());

@@ -63,7 +63,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         [InlineData(true)]
         public async Task DefaultHubSessionExpiryIsCompatibleWithDisconnect(bool isMqtt5)
         {
-            using MockConnectionMqttClient mqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mqttClient = new();
             using ConnectionClient connectionClient = new(new() { MqttClient = mqttClient });
             MqttConnect? sentConnect = null;
             mqttClient.OnConnect = packet =>
@@ -1127,9 +1127,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         [InlineData(true, false)]
         [InlineData(false, true)]
         [InlineData(false, false)]
-        public async Task ConnectionClientReannouncesBirthBeforeContinuingPublish(bool isMQTTv5, bool isSessionResumed)
+        public async Task ConnectionClientReestablishesPresenceBeforeContinuingPublish(bool isMQTTv5, bool isSessionResumed)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             ConnectionClient connectionClient = new(new()
             {
                 MqttClient = mockMqttClient
@@ -1159,30 +1159,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
 
             await telemetryClient.SendTelemetryAsync(new Models.Telemetry.DeviceToCloudTelemetry(), TestContext.Current.CancellationToken);
 
-            if (isMQTTv5)
-            {
-                if (isSessionResumed)
-                {
-                    // With session resumed, the birth flow doesn't need to send the subscribe on the presence topic again
-                    Assert.Equal(4, mockMqttClient.SentMqttTrafficInOrder.Count);
-                }
-                else
-                {
-                    Assert.Equal(5, mockMqttClient.SentMqttTrafficInOrder.Count);
-                }
-            }
-            else
-            {
-                if (isSessionResumed)
-                {
-                    // With session resumed, the reconnect flow doesn't need to send the subscribe on the direct methods/telemetry/twin topics
-                    Assert.Equal(2, mockMqttClient.SentMqttTrafficInOrder.Count);
-                }
-                else
-                {
-                    Assert.Equal(3, mockMqttClient.SentMqttTrafficInOrder.Count);
-                }
-            }
+            // The presence flow subscribes (to the presence topic on an MQTTv5 IoT hub, or to the feature topics on a classic one) on
+            // each connection, unless the session was resumed. Then the operation that failed is sent again.
+            Assert.Equal(isSessionResumed ? 2 : 3, mockMqttClient.SentMqttTrafficInOrder.Count);
 
             var lastTraffic = mockMqttClient.SentMqttTrafficInOrder[^1];
 
@@ -1266,9 +1245,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         [InlineData(true, false)]
         [InlineData(false, true)]
         [InlineData(false, false)]
-        public async Task ConnectionClientReannouncesBirthBeforeContinuingSubscribe(bool isMQTTv5, bool isSessionResumed)
+        public async Task ConnectionClientReestablishesPresenceBeforeContinuingSubscribe(bool isMQTTv5, bool isSessionResumed)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             ConnectionClient connectionClient = new(new()
             {
                 MqttClient = mockMqttClient
@@ -1301,31 +1280,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             await connectionClient.SubscribeAsync(featureClientLevelSubscribeRequest, TestContext.Current.CancellationToken);
 
 
-            if (isMQTTv5)
-            {
-                if (isSessionResumed)
-                {
-                    // With session resumed, the birth flow doesn't need to send the subscribe on the presence topic again
-                    Assert.Equal(4, mockMqttClient.SentMqttTrafficInOrder.Count);
-                }
-                else
-                {
-                    Assert.Equal(5, mockMqttClient.SentMqttTrafficInOrder.Count);
-                }
-            }
-            else
-            {
-                if (isSessionResumed)
-                {
-                    // With session resumed, the reconnect flow doesn't need to send the subscribe on the direct methods/telemetry/twin topics
-                    Assert.Equal(2, mockMqttClient.SentMqttTrafficInOrder.Count);
-
-                }
-                else
-                {
-                    Assert.Equal(3, mockMqttClient.SentMqttTrafficInOrder.Count);
-                }
-            }
+            // The presence flow subscribes (to the presence topic on an MQTTv5 IoT hub, or to the feature topics on a classic one) on
+            // each connection, unless the session was resumed. Then the operation that failed is sent again.
+            Assert.Equal(isSessionResumed ? 2 : 3, mockMqttClient.SentMqttTrafficInOrder.Count);
 
             var lastTraffic = mockMqttClient.SentMqttTrafficInOrder[^1];
 
@@ -1340,9 +1297,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         [InlineData(true, false)]
         [InlineData(false, true)]
         [InlineData(false, false)]
-        public async Task ConnectionClientReannouncesBirthBeforeContinuingUnsubscribe(bool isMQTTv5, bool isSessionResumed)
+        public async Task ConnectionClientReestablishesPresenceBeforeContinuingUnsubscribe(bool isMQTTv5, bool isSessionResumed)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             ConnectionClient connectionClient = new(new()
             {
                 MqttClient = mockMqttClient
@@ -1375,31 +1332,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             await connectionClient.UnsubscribeAsync(featureClientLevelUnsubscribeRequest, TestContext.Current.CancellationToken);
 
 
-            if (isMQTTv5)
-            {
-                if (isSessionResumed)
-                {
-                    // With session resumed, the birth flow doesn't need to send the subscribe on the presence topic again
-                    Assert.Equal(4, mockMqttClient.SentMqttTrafficInOrder.Count);
-                }
-                else
-                {
-                    Assert.Equal(5, mockMqttClient.SentMqttTrafficInOrder.Count);
-                }
-            }
-            else
-            {
-                if (isSessionResumed)
-                {
-                    // With session resumed, the reconnect flow doesn't need to send the subscribe on the direct methods/telemetry/twin topics
-                    Assert.Equal(2, mockMqttClient.SentMqttTrafficInOrder.Count);
-
-                }
-                else
-                {
-                    Assert.Equal(3, mockMqttClient.SentMqttTrafficInOrder.Count);
-                }
-            }
+            // The presence flow subscribes (to the presence topic on an MQTTv5 IoT hub, or to the feature topics on a classic one) on
+            // each connection, unless the session was resumed. Then the operation that failed is sent again.
+            Assert.Equal(isSessionResumed ? 2 : 3, mockMqttClient.SentMqttTrafficInOrder.Count);
 
             var lastTraffic = mockMqttClient.SentMqttTrafficInOrder[^1];
 
@@ -1422,7 +1357,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         [InlineData("unsubscribe", true)]
         public async Task OperationInterruptedByConnectionLossBeforeAckIsResentAfterReconnecting(string operation, bool isMQTTv5)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             using ConnectionClient connectionClient = new(new()
             {
                 MqttClient = mockMqttClient,
@@ -1837,7 +1772,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         [InlineData(true)]
         public async Task QoS0PublishInterruptedByConnectionLossIsNotResent(bool isMQTTv5)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             using ConnectionClient connectionClient = new(new()
             {
                 MqttClient = mockMqttClient,

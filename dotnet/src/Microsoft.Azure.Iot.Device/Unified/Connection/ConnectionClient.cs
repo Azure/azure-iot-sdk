@@ -67,7 +67,11 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             remove => ConnectionAbandoned -= value;
         }
 
+        // Raised when the device presence flow completes on a connection to an MQTTv3 IoT hub.
         private event Action? ClassicDevicePresenceEstablished;
+
+        // Raised when the device presence flow completes on any connection to IoT hub.
+        private event Action? DevicePresenceEstablished;
 
         private event Action? HubIdentityChanged;
 
@@ -79,7 +83,6 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
 
         internal override void HandleHubIdentityChanged()
         {
-            _mqttv5ConnectionClient.ForgetTwinVersions();
             FailCertificateSigningsForOtherIdentities();
             HubIdentityChanged?.Invoke();
         }
@@ -122,31 +125,25 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             }
         }
 
-        event Action? IConnectionClient.ClassicDevicePresenceEstablished
+        event Action? IConnectionClient.DevicePresenceEstablished
         {
-            add => ClassicDevicePresenceEstablished += value;
-            remove => ClassicDevicePresenceEstablished -= value;
+            add => DevicePresenceEstablished += value;
+            remove => DevicePresenceEstablished -= value;
         }
 
-        bool IConnectionClient.IsClassicDevicePresenceEstablished =>
-            CurrentConnectionContext?.ConnectionProfile == IotHubConnectionType.Mqttv3
-                && _classicConnection.IsPresenceEstablished;
+        bool IConnectionClient.IsDevicePresenceEstablished => CurrentConnectionContext?.ConnectionProfile switch
+        {
+            IotHubConnectionType.Mqttv3 => _classicConnection.IsPresenceEstablished,
+            IotHubConnectionType.Mqttv5 => _mqttv5ConnectionClient.IsDevicePresenceEstablished,
+            _ => false,
+        };
 
-        // The nested MQTTv5 client announces the twin versions that the device holds in each birth, so it keeps track of them
-        // even while this client is connected to an MQTTv3 IoT hub, in case the device is later re-provisioned to an MQTTv5 one.
-        private MQTTv5.Connection.IConnectionClient Mqttv5TwinVersions => _mqttv5ConnectionClient;
+        bool IConnectionClient.IsDesiredUpdatesEnabled => ((MQTTv5.Connection.IConnectionClient)_mqttv5ConnectionClient).IsDesiredUpdatesEnabled;
 
-        BirthAckVersions? IConnectionClient.LatestBirthAck => Mqttv5TwinVersions.LatestBirthAck;
-
-        bool IConnectionClient.IsDesiredPushRequested => Mqttv5TwinVersions.IsDesiredPushRequested;
-
-        void IConnectionClient.ObserveDesiredPropertiesVersion(ulong version) => Mqttv5TwinVersions.ObserveDesiredPropertiesVersion(version);
-
-        void IConnectionClient.ObserveReportedPropertiesVersion(ulong version) => Mqttv5TwinVersions.ObserveReportedPropertiesVersion(version);
-
-        void IConnectionClient.ReplaceDesiredPropertiesVersion(ulong version) => Mqttv5TwinVersions.ReplaceDesiredPropertiesVersion(version);
-
-        void IConnectionClient.ReplaceReportedPropertiesVersion(ulong version) => Mqttv5TwinVersions.ReplaceReportedPropertiesVersion(version);
+        Task IConnectionClient.RecheckDeviceSubscriptionAsync(CancellationToken cancellationToken) =>
+            CurrentConnectionContext?.ConnectionProfile == IotHubConnectionType.Mqttv5
+                ? _mqttv5ConnectionClient.RecheckDeviceSubscriptionAsync(cancellationToken)
+                : Task.CompletedTask;
 
         /// <inheritdoc/>
         public bool IsTwinEnabled { get; }
@@ -184,7 +181,6 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
                 EnableMqttLogging = options.EnableMqttLogging,
                 SessionExpiryInterval = options.SessionExpiryInterval,
                 ReceiveDesiredPropertyUpdates = options.ReceiveDesiredPropertyUpdates,
-                ReceiveReportedPropertiesUponConnect = options.ReceiveReportedPropertiesUponConnect,
                 // MqttClient = options.MqttClient, //TODO See above for why this isn't passed to the MQTTv5 client, but this design feels a bit off, but needs testing of websocket + proxy support when using unified client to connect to MQTTv5 hub
             });
 
@@ -196,6 +192,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
 
             ManagedMqttConnection.PublishReceivedAsync += HandleReceivedCertificateSigningPublish;
             _mqttv5ConnectionClient.DevicePresenceFlowCompletedAsync += HandleMQTTv5ClientConnectionReady;
+            _mqttv5ConnectionClient.DevicePresenceEstablished += () => RaisePresenceEvent(DevicePresenceEstablished);
             ClassicDevicePresenceEstablished += HandleCertificateSigningPresenceEstablished;
             DeliberatelyDisconnected += CancelPendingCertificateSigningOperations;
             UnrecoverablyFaulted += CancelPendingCertificateSigningOperations;
@@ -203,6 +200,24 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
                 "Operation canceled because the connection client was deliberately disconnected while this operation was waiting for the connection to be re-established."));
             UnrecoverablyFaulted += () => ConnectionAbandoned?.Invoke(CreateUnrecoverablyFaultedException());
             HubConnectionLost += () => _classicConnection.MarkLost();
+
+            // The nested MQTTv5 client never owns a connection, so it only learns that one was lost from this client.
+            HubConnectionLost += _mqttv5ConnectionClient.MarkDevicePresenceLost;
+        }
+
+        private static void RaisePresenceEvent(Action? handlers)
+        {
+            foreach (Action handler in handlers?.GetInvocationList().Cast<Action>() ?? Enumerable.Empty<Action>())
+            {
+                try
+                {
+                    handler();
+                }
+                catch (Exception e)
+                {
+                    Trace.TraceWarning("A device presence established handler threw and was ignored. {0}", e);
+                }
+            }
         }
 
         private async Task HandleMQTTv5ClientConnectionReady(DevicePresenceFlowCompletedArgs args)
@@ -233,12 +248,6 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             return connect;
         }
 
-        internal override void ResetBirthAckTimeoutSchedule()
-        {
-            // The nested gen 2 client runs the presence flow for MQTTv5 hubs, so it owns the schedule.
-            _mqttv5ConnectionClient.ResetBirthAckTimeoutSchedule();
-        }
-
         public override async Task HandleConnectedToHubAsync(MqttClientConnectedEventArgs args)
         {
             // Note that this callback handler is only set after provisioning has completed. It is only to respond to IoT Hub connection events, not DPS connection events.
@@ -248,8 +257,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
 
             if (CurrentConnectionContext.ConnectionProfile == IotHubConnectionType.Mqttv5)
             {
-                // A gen 2 hub connection re-announces this device's birth instead of re-subscribing to the classic topics.
-                // The gen 2 client owns that flow, but it must run on this client's connection. It signals that the device
+                // A gen 2 hub connection subscribes to the device-bound topic instead of the classic topics. The gen 2
+                // client owns that flow, but it must run on this client's connection. It signals that the device
                 // is ready by raising its own device presence flow completed event, which this client relays.
                 await _mqttv5ConnectionClient.AnnounceDevicePresenceAsync(ManagedMqttConnection, CurrentConnectionContext.DeviceId, args, this);
                 return;
@@ -363,18 +372,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             // connect call returns to the application.
             if (classicConnection.TryMarkPresenceEstablished())
             {
-                Action? handlers = ClassicDevicePresenceEstablished;
-                foreach (Action handler in handlers?.GetInvocationList().Cast<Action>() ?? Enumerable.Empty<Action>())
-                {
-                    try
-                    {
-                        handler();
-                    }
-                    catch (Exception e)
-                    {
-                        Trace.TraceWarning("A device presence established handler threw and was ignored. {0}", e);
-                    }
-                }
+                RaisePresenceEvent(ClassicDevicePresenceEstablished);
+                RaisePresenceEvent(DevicePresenceEstablished);
             }
 
             await RaiseDevicePresenceFlowCompletedAsync(new DevicePresenceFlowCompletedArgs() { IsSuccess = true });

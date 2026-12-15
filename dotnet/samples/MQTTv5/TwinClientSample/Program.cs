@@ -53,18 +53,15 @@ internal class Program
 
         ConnectionClientOptions options = new()
         {
-            // Ask IoT hub to push the desired properties upon connecting if they changed while the device was offline, and then
-            // to send each desired properties update as it happens. These can't be changed once the connection client is created.
+            // Get the desired properties upon connecting (raising TwinPushReceived if they changed while the device was offline),
+            // and then receive each desired properties update as it happens. This can't be changed once the connection client is created.
             ReceiveDesiredPropertyUpdates = true,
-
-            // Ask IoT hub to push the reported properties upon connecting if this device doesn't hold their latest version.
-            ReceiveReportedPropertiesUponConnect = true,
         };
 
         using ConnectionClient connectionClient = new ConnectionClient(options);
 
-        // Starting from the persisted twin tells IoT hub which versions this device already holds, so it doesn't push sections
-        // that haven't changed, and sends the reported properties patches that IoT hub hadn't applied when the sample stopped.
+        // Starting from the persisted twin means the SDK only raises the sections that changed while the device was offline,
+        // and sends the reported properties patches that IoT hub hadn't applied when the sample stopped.
         using TwinClient twinClient = new TwinClient(connectionClient, persistedTwin);
 
         // The SDK raises each change to this device's copy of its twin (including each reported properties patch it is yet to

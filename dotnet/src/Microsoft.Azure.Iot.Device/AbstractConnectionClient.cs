@@ -135,7 +135,7 @@ namespace Microsoft.Azure.Iot.Device
         // The abstract methods cover all the differences between an MQTTv5 client and a unified client.
         internal abstract MqttConnect IotHubMqttConnectOverride(MqttConnect connect);
 
-        // In MQTTv5 case, SUB to devicebound, send birth message, wait for birth ack. In MQTTv3 case, send all DM/Twin/Telem SUBs.
+        // In MQTTv5 case, SUB to the device-bound topics (unless the subscribe may be elided). In MQTTv3 case, send all DM/Twin/Telem SUBs.
         // In both cases, this method should trigger the "OnDevicePresenceFlowCompleted" callback
         public abstract Task HandleConnectedToHubAsync(MqttClientConnectedEventArgs args);
 
@@ -180,13 +180,6 @@ namespace Microsoft.Azure.Iot.Device
         internal void ClearDevicePresenceSubscribed()
         {
             Volatile.Write(ref _isDevicePresenceSubscribed, 0);
-        }
-
-        /// <summary>
-        /// Restart the birth-ack timeout schedule from its first row. Only clients that run the MQTTv5 presence flow have one.
-        /// </summary>
-        internal virtual void ResetBirthAckTimeoutSchedule()
-        {
         }
 
         internal bool _isDisposed = false;
@@ -946,9 +939,6 @@ namespace Microsoft.Azure.Iot.Device
 
             // Any session left on this IoT hub was not set up by this connection's presence flow, so its subscriptions are unknown.
             ClearDevicePresenceSubscribed();
-
-            // This is a fresh CONNECT cycle, so the birth-ack timeout schedule starts again from its first row.
-            ResetBirthAckTimeoutSchedule();
 
             string deviceId = CurrentConnectionContext.DeviceId;
             string hostname = CurrentConnectionContext.IotHubHostName;
@@ -2323,7 +2313,7 @@ namespace Microsoft.Azure.Iot.Device
 
                         try
                         {
-                            await WaitForLatchAsync(connectionLifetimeCancellation.Token); // Wait for device birth flow to finish before resuming this feature client-level traffic
+                            await WaitForLatchAsync(connectionLifetimeCancellation.Token); // Wait for the device presence flow to finish before resuming this feature client-level traffic
                         }
                         catch (OperationCanceledException)
                         {

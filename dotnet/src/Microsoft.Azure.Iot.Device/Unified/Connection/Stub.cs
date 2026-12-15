@@ -64,10 +64,10 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             remove => _unifiedConnectionClient.ConnectionAbandoned -= value;
         }
 
-        event Action? MQTTv5.Connection.IConnectionClient.ClassicDevicePresenceEstablished
+        event Action? MQTTv5.Connection.IConnectionClient.DevicePresenceEstablished
         {
-            add => _unifiedConnectionClient.ClassicDevicePresenceEstablished += value;
-            remove => _unifiedConnectionClient.ClassicDevicePresenceEstablished -= value;
+            add => _unifiedConnectionClient.DevicePresenceEstablished += value;
+            remove => _unifiedConnectionClient.DevicePresenceEstablished -= value;
         }
 
         event Action? MQTTv5.Connection.IConnectionClient.HubIdentityChanged
@@ -76,19 +76,11 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
             remove => _unifiedConnectionClient.HubIdentityChanged -= value;
         }
 
-        bool MQTTv5.Connection.IConnectionClient.IsClassicDevicePresenceEstablished => _unifiedConnectionClient.IsClassicDevicePresenceEstablished;
+        bool MQTTv5.Connection.IConnectionClient.IsDevicePresenceEstablished => _unifiedConnectionClient.IsDevicePresenceEstablished;
 
-        MQTTv5.Connection.BirthAckVersions? MQTTv5.Connection.IConnectionClient.LatestBirthAck => _unifiedConnectionClient.LatestBirthAck;
+        bool MQTTv5.Connection.IConnectionClient.IsDesiredUpdatesEnabled => _unifiedConnectionClient.IsDesiredUpdatesEnabled;
 
-        bool MQTTv5.Connection.IConnectionClient.IsDesiredPushRequested => _unifiedConnectionClient.IsDesiredPushRequested;
-
-        void MQTTv5.Connection.IConnectionClient.ObserveDesiredPropertiesVersion(ulong version) => _unifiedConnectionClient.ObserveDesiredPropertiesVersion(version);
-
-        void MQTTv5.Connection.IConnectionClient.ObserveReportedPropertiesVersion(ulong version) => _unifiedConnectionClient.ObserveReportedPropertiesVersion(version);
-
-        void MQTTv5.Connection.IConnectionClient.ReplaceDesiredPropertiesVersion(ulong version) => _unifiedConnectionClient.ReplaceDesiredPropertiesVersion(version);
-
-        void MQTTv5.Connection.IConnectionClient.ReplaceReportedPropertiesVersion(ulong version) => _unifiedConnectionClient.ReplaceReportedPropertiesVersion(version);
+        Task MQTTv5.Connection.IConnectionClient.RecheckDeviceSubscriptionAsync(CancellationToken cancellationToken) => _unifiedConnectionClient.RecheckDeviceSubscriptionAsync(cancellationToken);
 
         public Task<MqttPublishAck> PublishAsync(MqttPublish publish, CancellationToken cancellationToken = default)
         {
