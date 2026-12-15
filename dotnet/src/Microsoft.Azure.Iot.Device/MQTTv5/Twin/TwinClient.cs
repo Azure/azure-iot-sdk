@@ -60,7 +60,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Twin
         /// device holds no copy of its twin.
         /// </param>
         /// <remarks>
-        /// The connect sync upon connecting only raises <see cref="TwinPushReceived"/> with the twin sections that changed
+        /// The connect sync upon connecting only raises <see cref="TwinSnapshotReceived"/> with the twin sections that changed
         /// since this snapshot. Its pending reported properties patches are sent, in order, before any made
         /// afterwards. Their outcomes are raised by <see cref="ReportedPatchCompleted"/>. If the device later connects as a
         /// different IoT hub or device ID than the one it last connected as (or that the connection client was constructed
@@ -77,7 +77,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Twin
         /// <remarks>
         /// Patches are only raised in version order, each exactly one version newer than the desired properties this client
         /// last observed. If a patch is missed, this client fetches the full desired properties from IoT hub and raises
-        /// <see cref="TwinPushReceived"/> with them instead, followed by any newer patches.
+        /// <see cref="TwinSnapshotReceived"/> with them instead, followed by any newer patches.
         /// IoT hub only sends desired properties patches (and this client only processes them) if
         /// <see cref="Models.ConnectionClientOptions.ReceiveDesiredPropertyUpdates"/> is true, which it isn't by default. In
         /// that case, this client also gets the desired properties upon each connection.
@@ -97,10 +97,10 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Twin
         /// event is also raised with just the desired section when this client resynchronizes its desired properties
         /// with IoT hub (for example, after missing a desired properties patch).
         /// </remarks>
-        public event Action<TwinPushReceivedEventArgs>? TwinPushReceived
+        public event Action<TwinSnapshotReceivedEventArgs>? TwinSnapshotReceived
         {
-            add => _twinEngine.TwinPushReceived += value;
-            remove => _twinEngine.TwinPushReceived -= value;
+            add => _twinEngine.TwinSnapshotReceived += value;
+            remove => _twinEngine.TwinSnapshotReceived -= value;
         }
 
         /// <summary>

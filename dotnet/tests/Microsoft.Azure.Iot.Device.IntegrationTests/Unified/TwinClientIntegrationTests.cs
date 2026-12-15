@@ -22,19 +22,19 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             initialDesiredProperties[expectedDesiredPropertyKey] = expectedDesiredPropertyValue;
 
             TwinClient? createdTwinClient = null;
-            TaskCompletionSource<TwinPushReceivedEventArgs> twinPushReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<TwinSnapshotReceivedEventArgs> twinSnapshotReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
             UnifiedDeviceTestContext testDeviceContext = await Setup.CreateConnectedUnifiedConnectionClientWithSymmetricKeyAsync(
                 cancellationToken: TestContext.Current.CancellationToken,
                 initialTwinState: new EnrollmentTwinState(null, initialDesiredProperties),
                 beforeConnect: connectionClient =>
                 {
-                    // Constructed before provisioning, as recommended, so that the twin push raised upon connecting is not missed.
+                    // Constructed before provisioning, as recommended, so that the twin snapshot raised upon connecting is not missed.
                     createdTwinClient = new TwinClient(connectionClient);
-                    createdTwinClient.TwinPushReceived += args =>
+                    createdTwinClient.TwinSnapshotReceived += args =>
                     {
                         if (args.Desired != null)
                         {
-                            twinPushReceived.TrySetResult(args);
+                            twinSnapshotReceived.TrySetResult(args);
                         }
                     };
                 });
@@ -44,11 +44,11 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             await using (testDeviceContext)
             {
                 // The twin client adopts the initial twin without the application asking for it.
-                TwinPushReceivedEventArgs push = await twinPushReceived.Task.WaitAsync(TestContext.Current.CancellationToken);
-                Assert.Equal(expectedDesiredPropertyValue, (string)push.Desired!.Properties[expectedDesiredPropertyKey]!);
+                TwinSnapshotReceivedEventArgs twinSnapshot = await twinSnapshotReceived.Task.WaitAsync(TestContext.Current.CancellationToken);
+                Assert.Equal(expectedDesiredPropertyValue, (string)twinSnapshot.Desired!.Properties[expectedDesiredPropertyKey]!);
 
                 TwinState twinState = twinClient.GetTwinState();
-                Assert.Equal(push.Desired.PropertiesVersion, twinState.DesiredVersion);
+                Assert.Equal(twinSnapshot.Desired.PropertiesVersion, twinState.DesiredVersion);
                 Assert.Equal(expectedDesiredPropertyValue, (string)twinState.Desired[expectedDesiredPropertyKey]!);
             }
         }

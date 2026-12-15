@@ -31,7 +31,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
             initialTwin.Desired[expectedInitialDesiredPropertyKey] = expectedInitialDesiredPropertyValue;
 
             // Want to defer connecting until TwinClient is set up to consume the desired properties it gets upon connecting
-            MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateProvisionableMQTTv5DeviceAsync(initialTwin, PushOptions(), TestContext.Current.CancellationToken);
+            MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateProvisionableMQTTv5DeviceAsync(initialTwin, DesiredUpdatesOptions(), TestContext.Current.CancellationToken);
 
             try
             {
@@ -42,10 +42,10 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
                 ProvisioningSettings provisioningSettings = Setup.CreateProvisioningSettings(testAgainstClassicHub: false);
 
                 TwinClient twinClient = new(testDeviceContext.ConnectionClient);
-                TaskCompletionSource<TwinPushReceivedEventArgs> twinPushTcs = new();
-                twinClient.TwinPushReceived += (args) =>
+                TaskCompletionSource<TwinSnapshotReceivedEventArgs> twinSnapshotTcs = new();
+                twinClient.TwinSnapshotReceived += (args) =>
                 {
-                    twinPushTcs.TrySetResult(args);
+                    twinSnapshotTcs.TrySetResult(args);
                 };
 
                 TaskCompletionSource<DesiredPatchReceivedEventArgs> onDesiredPropertiesUpdateReceived = new();
@@ -62,10 +62,10 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
 
                 try
                 {
-                    var twinPushArgs = await twinPushTcs.Task.WaitAsync(TestContext.Current.CancellationToken);
-                    Assert.NotNull(twinPushArgs.Desired);
-                    Assert.True(twinPushArgs.Desired.Properties.ContainsKey(expectedInitialDesiredPropertyKey));
-                    Assert.Equal(expectedInitialDesiredPropertyValue, twinPushArgs.Desired.Properties[expectedInitialDesiredPropertyKey]!.GetValue<string>());
+                    var twinSnapshotArgs = await twinSnapshotTcs.Task.WaitAsync(TestContext.Current.CancellationToken);
+                    Assert.NotNull(twinSnapshotArgs.Desired);
+                    Assert.True(twinSnapshotArgs.Desired.Properties.ContainsKey(expectedInitialDesiredPropertyKey));
+                    Assert.Equal(expectedInitialDesiredPropertyValue, twinSnapshotArgs.Desired.Properties[expectedInitialDesiredPropertyKey]!.GetValue<string>());
                 }
                 catch (TimeoutException)
                 {
@@ -201,17 +201,17 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
             }
         }
         [Fact(Timeout = Setup.TestTimeoutMilliseconds)]
-        public async Task TestDesiredPatchesAfterTwinPushAreDeliveredInVersionOrder()
+        public async Task TestDesiredPatchesAfterTwinSnapshotAreDeliveredInVersionOrder()
         {
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
             using RegistryManager registryManager = Setup.GetMQTTv5IotHubRegistryManager();
-            MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateProvisionableMQTTv5DeviceAsync(null, PushOptions(), cancellationToken);
+            MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateProvisionableMQTTv5DeviceAsync(null, DesiredUpdatesOptions(), cancellationToken);
             using TwinClient twinClient = new(testDeviceContext.ConnectionClient);
             await using (testDeviceContext)
             {
                 TwinEventRecorder events = new(twinClient);
                 await ConnectAsync(testDeviceContext, cancellationToken);
-                ulong pushedVersion = (await events.NextAsync<TwinPushReceivedEventArgs>(cancellationToken)).Desired!.PropertiesVersion;
+                ulong snapshotVersion = (await events.NextAsync<TwinSnapshotReceivedEventArgs>(cancellationToken)).Desired!.PropertiesVersion;
 
                 List<(string Key, string Value)> updates = new();
                 for (int i = 0; i < 3; i++)
@@ -223,7 +223,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
                 for (int i = 0; i < updates.Count; i++)
                 {
                     DesiredPatchReceivedEventArgs patch = await events.NextAsync<DesiredPatchReceivedEventArgs>(cancellationToken);
-                    Assert.Equal(pushedVersion + (ulong)i + 1, patch.DesiredPropertiesVersion);
+                    Assert.Equal(snapshotVersion + (ulong)i + 1, patch.DesiredPropertiesVersion);
                     Assert.Equal(updates[i].Value, patch.DesiredProperties[updates[i].Key]!.GetValue<string>());
                 }
             }
@@ -234,13 +234,13 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
         {
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
             using RegistryManager registryManager = Setup.GetMQTTv5IotHubRegistryManager();
-            MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateProvisionableMQTTv5DeviceAsync(null, PushOptions(), cancellationToken);
+            MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateProvisionableMQTTv5DeviceAsync(null, DesiredUpdatesOptions(), cancellationToken);
             using TwinClient twinClient = new(testDeviceContext.ConnectionClient);
             await using (testDeviceContext)
             {
                 TwinEventRecorder events = new(twinClient);
                 await ConnectAsync(testDeviceContext, cancellationToken);
-                ulong pushedVersion = (await events.NextAsync<TwinPushReceivedEventArgs>(cancellationToken)).Desired!.PropertiesVersion;
+                ulong snapshotVersion = (await events.NextAsync<TwinSnapshotReceivedEventArgs>(cancellationToken)).Desired!.PropertiesVersion;
 
                 // This twin client is created on an established connection, so it gets the desired properties itself, as it
                 // would upon connecting, and then receives the next patch as normal.
@@ -249,18 +249,18 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
                 {
                     TwinEventRecorder lateEvents = new(lateTwinClient);
 
-                    TwinPushReceivedEventArgs snapshot = await lateEvents.NextAsync<TwinPushReceivedEventArgs>(cancellationToken);
+                    TwinSnapshotReceivedEventArgs snapshot = await lateEvents.NextAsync<TwinSnapshotReceivedEventArgs>(cancellationToken);
                     Assert.Null(snapshot.Reported);
                     Assert.NotNull(snapshot.Desired);
-                    Assert.Equal(pushedVersion, snapshot.Desired.PropertiesVersion);
+                    Assert.Equal(snapshotVersion, snapshot.Desired.PropertiesVersion);
 
                     (string key, string value) = await UpdateDesiredPropertyAsync(registryManager, testDeviceContext.DeviceId, cancellationToken);
 
                     DesiredPatchReceivedEventArgs patch = await events.NextAsync<DesiredPatchReceivedEventArgs>(cancellationToken);
-                    Assert.Equal(pushedVersion + 1, patch.DesiredPropertiesVersion);
+                    Assert.Equal(snapshotVersion + 1, patch.DesiredPropertiesVersion);
 
                     DesiredPatchReceivedEventArgs latePatch = await lateEvents.NextAsync<DesiredPatchReceivedEventArgs>(cancellationToken);
-                    Assert.Equal(pushedVersion + 1, latePatch.DesiredPropertiesVersion);
+                    Assert.Equal(snapshotVersion + 1, latePatch.DesiredPropertiesVersion);
                     Assert.Equal(value, latePatch.DesiredProperties[key]!.GetValue<string>());
                 }
                 finally
@@ -276,27 +276,27 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
         {
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
             using RegistryManager registryManager = Setup.GetMQTTv5IotHubRegistryManager();
-            MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateProvisionableMQTTv5DeviceAsync(null, PushOptions(), cancellationToken);
+            MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateProvisionableMQTTv5DeviceAsync(null, DesiredUpdatesOptions(), cancellationToken);
             using TwinClient twinClient = new(testDeviceContext.ConnectionClient);
             await using (testDeviceContext)
             {
                 TwinEventRecorder events = new(twinClient);
                 await ConnectAsync(testDeviceContext, cancellationToken);
-                ulong pushedVersion = (await events.NextAsync<TwinPushReceivedEventArgs>(cancellationToken)).Desired!.PropertiesVersion;
+                ulong snapshotVersion = (await events.NextAsync<TwinSnapshotReceivedEventArgs>(cancellationToken)).Desired!.PropertiesVersion;
 
                 await testDeviceContext.ConnectionClient.DisconnectAsync(null, cancellationToken);
                 (string missedKey, string missedValue) = await UpdateDesiredPropertyAsync(registryManager, testDeviceContext.DeviceId, cancellationToken);
                 await ConnectAsync(testDeviceContext, cancellationToken);
 
-                TwinPushReceivedEventArgs push = await events.NextAsync<TwinPushReceivedEventArgs>(cancellationToken);
-                Assert.NotNull(push.Desired);
-                Assert.Equal(pushedVersion + 1, push.Desired.PropertiesVersion);
-                Assert.Equal(missedValue, push.Desired.Properties[missedKey]!.GetValue<string>());
+                TwinSnapshotReceivedEventArgs twinSnapshot = await events.NextAsync<TwinSnapshotReceivedEventArgs>(cancellationToken);
+                Assert.NotNull(twinSnapshot.Desired);
+                Assert.Equal(snapshotVersion + 1, twinSnapshot.Desired.PropertiesVersion);
+                Assert.Equal(missedValue, twinSnapshot.Desired.Properties[missedKey]!.GetValue<string>());
 
                 (string key, string value) = await UpdateDesiredPropertyAsync(registryManager, testDeviceContext.DeviceId, cancellationToken);
 
                 DesiredPatchReceivedEventArgs patch = await events.NextAsync<DesiredPatchReceivedEventArgs>(cancellationToken);
-                Assert.Equal(pushedVersion + 2, patch.DesiredPropertiesVersion);
+                Assert.Equal(snapshotVersion + 2, patch.DesiredPropertiesVersion);
                 Assert.Equal(value, patch.DesiredProperties[key]!.GetValue<string>());
             }
         }
@@ -306,26 +306,26 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
         {
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
             using RegistryManager registryManager = Setup.GetMQTTv5IotHubRegistryManager();
-            MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateProvisionableMQTTv5DeviceAsync(null, PushOptions(), cancellationToken);
+            MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateProvisionableMQTTv5DeviceAsync(null, DesiredUpdatesOptions(), cancellationToken);
             using TwinClient twinClient = new(testDeviceContext.ConnectionClient);
             await using (testDeviceContext)
             {
                 TwinEventRecorder events = new(twinClient);
                 await ConnectAsync(testDeviceContext, cancellationToken);
-                TwinPushReceivedEventArgs firstPush = await events.NextAsync<TwinPushReceivedEventArgs>(cancellationToken);
-                ulong pushedVersion = firstPush.Desired!.PropertiesVersion;
+                TwinSnapshotReceivedEventArgs firstSnapshot = await events.NextAsync<TwinSnapshotReceivedEventArgs>(cancellationToken);
+                ulong snapshotVersion = firstSnapshot.Desired!.PropertiesVersion;
 
                 await testDeviceContext.ConnectionClient.DisconnectAsync(null, cancellationToken);
                 await ConnectAsync(testDeviceContext, cancellationToken);
 
                 // Upon reconnecting, the twin client gets the desired properties again, and finds that IoT hub has the same ones.
-                Assert.Equal(pushedVersion, await WaitForAuthoritativeDesiredVersionAsync(twinClient, cancellationToken));
+                Assert.Equal(snapshotVersion, await WaitForAuthoritativeDesiredVersionAsync(twinClient, cancellationToken));
 
                 // Since the desired properties didn't change, no snapshot is raised, so the next event is the next patch.
                 (string key, string value) = await UpdateDesiredPropertyAsync(registryManager, testDeviceContext.DeviceId, cancellationToken);
 
                 DesiredPatchReceivedEventArgs patch = await events.NextAsync<DesiredPatchReceivedEventArgs>(cancellationToken);
-                Assert.Equal(pushedVersion + 1, patch.DesiredPropertiesVersion);
+                Assert.Equal(snapshotVersion + 1, patch.DesiredPropertiesVersion);
                 Assert.Equal(value, patch.DesiredProperties[key]!.GetValue<string>());
             }
         }
@@ -337,7 +337,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
             using RegistryManager registryManager = Setup.GetMQTTv5IotHubRegistryManager();
             MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateProvisionableMQTTv5DeviceAsync(
                 null,
-                PushOptions(),
+                DesiredUpdatesOptions(),
                 cancellationToken);
             using TwinClient twinClient = new(testDeviceContext.ConnectionClient, new TwinState() { DesiredVersion = 1000 });
             await using (testDeviceContext)
@@ -347,10 +347,10 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
 
                 // The desired properties GET upon connecting reveals that the restored version is not valid, so the client adopts
                 // IoT hub's desired properties instead.
-                TwinPushSection? desired;
+                TwinSnapshotSection? desired;
                 do
                 {
-                    desired = (await events.NextAsync<TwinPushReceivedEventArgs>(cancellationToken)).Desired;
+                    desired = (await events.NextAsync<TwinSnapshotReceivedEventArgs>(cancellationToken)).Desired;
                 }
                 while (desired == null);
 
@@ -404,7 +404,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
         }
 
         // Gets the desired properties upon connecting, and receives each desired patch while connected.
-        private static Device.MQTTv5.Models.ConnectionClientOptions PushOptions() => new()
+        private static Device.MQTTv5.Models.ConnectionClientOptions DesiredUpdatesOptions() => new()
         {
             ReceiveDesiredPropertyUpdates = true,
         };
@@ -450,7 +450,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
             return (key, value);
         }
 
-        // Records the desired patch and twin push events a twin client raises, in the order it raises them.
+        // Records the desired patch and twin snapshot events a twin client raises, in the order it raises them.
         private sealed class TwinEventRecorder
         {
             private readonly Channel<EventArgs> _events = Channel.CreateUnbounded<EventArgs>();
@@ -458,7 +458,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
             public TwinEventRecorder(TwinClient twinClient)
             {
                 twinClient.DesiredPatchReceived += args => _events.Writer.TryWrite(args);
-                twinClient.TwinPushReceived += args => _events.Writer.TryWrite(args);
+                twinClient.TwinSnapshotReceived += args => _events.Writer.TryWrite(args);
             }
 
             public async Task<T> NextAsync<T>(CancellationToken cancellationToken) where T : EventArgs

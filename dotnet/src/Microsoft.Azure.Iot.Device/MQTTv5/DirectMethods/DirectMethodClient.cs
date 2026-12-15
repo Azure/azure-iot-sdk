@@ -33,7 +33,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.DirectMethods
 
         // The connection client substitutes this device's current ID for the placeholder when it sends each result, so a
         // result still goes to the right topic if the device ID changes (for example, after re-provisioning).
-        private const string DirectMethodsResultTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/srv";
+        private const string DirectMethodsResponseTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/srv";
         private const string DirectMethodsRequestTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/dev/methods";
 
         private static readonly TimeSpan MinimumDefaultSafetyMargin = TimeSpan.FromSeconds(1);
@@ -355,7 +355,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.DirectMethods
 
             MqttPublish resultPublish = new()
             {
-                Topic = DirectMethodsResultTopic,
+                Topic = DirectMethodsResponseTopic,
                 QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce,
                 Payload = result.ToByteArray(),
                 CorrelationData = correlationData,

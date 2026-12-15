@@ -20,7 +20,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
     // on for MQTTv5 IoT hubs:
     //
     // - Once the device presence flow completes on each connection, this client GETs the full twin (the "connect sync"),
-    //   raises TwinPushReceived with the sections that changed, and only then sends reported properties patches. The connect
+    //   raises TwinSnapshotReceived with the sections that changed, and only then sends reported properties patches. The connect
     //   sync is a desired properties resync, so desired patches received meanwhile are buffered and applied after it. (For
     //   MQTTv5 IoT hubs, the connect sync only GETs the desired properties, and only if desired properties updates are enabled.)
     // - Reported properties patches can't be conditional (there is no if-match), so a patch whose response is lost is applied
@@ -133,8 +133,8 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         }
 
         // Adopts the reported section of the connect sync's response, if it differs from this device's copy. The connect sync's
-        // twin push (if raised) carries the adopted section. Reported properties patches are sent once its events are raised.
-        private void CompleteClassicConnectSync(DesiredResync connectSync, TwinGetResponse response, TwinPushReceivedEventArgs push, DesiredStateOutcome outcome)
+        // twin snapshot (if raised) carries the adopted section. Reported properties patches are sent once its events are raised.
+        private void CompleteClassicConnectSync(DesiredResync connectSync, TwinGetResponse response, TwinSnapshotReceivedEventArgs twinSnapshot, DesiredStateOutcome outcome)
         {
             if (response.HasReportedPayload)
             {
@@ -160,15 +160,15 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
 
                 if (isAdopted)
                 {
-                    push.Reported = new TwinPushSection()
+                    twinSnapshot.Reported = new TwinSnapshotSection()
                     {
                         Properties = reportedProperties,
                         PropertiesVersion = response.ReportedVersion,
                     };
 
-                    if (push.Desired == null)
+                    if (twinSnapshot.Desired == null)
                     {
-                        outcome.Deliveries.Insert(0, push);
+                        outcome.Deliveries.Insert(0, twinSnapshot);
                     }
                 }
             }

@@ -476,7 +476,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             await ConnectAsync(connection, 5, "{\"fanSpeed\":50}");
 
             List<ulong> snapshotVersions = new();
-            twinClient.TwinPushReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
+            twinClient.TwinSnapshotReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
 
             Task<DeviceTwin> getTask = twinClient.GetTwinAsync(cancellationToken: TestContext.Current.CancellationToken);
             await ReceiveDesiredPatchAsync(connection, connectionCorrelationId, 7, "{\"fanSpeed\":70}");
@@ -498,7 +498,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             await ConnectAsync(connection, 5, "{\"fanSpeed\":50}");
 
             List<ulong> snapshotVersions = new();
-            twinClient.TwinPushReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
+            twinClient.TwinSnapshotReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
 
             Task<DeviceTwin> getTask = twinClient.GetTwinAsync(getReported: false, cancellationToken: TestContext.Current.CancellationToken);
             MqttPublish getPublish = await connection.WaitForPublishedMessagesAsync(1);
@@ -1085,7 +1085,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             int eventCount = 0;
             twinClient.DesiredPatchReceived += _ => eventCount++;
-            twinClient.TwinPushReceived += _ => eventCount++;
+            twinClient.TwinSnapshotReceived += _ => eventCount++;
 
             await ReceiveDesiredPatchAsync(connection, connectionCorrelationId, probeVersion, payload: null);
 
@@ -1104,7 +1104,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             int eventCount = 0;
             twinClient.DesiredPatchReceived += _ => eventCount++;
-            twinClient.TwinPushReceived += _ => eventCount++;
+            twinClient.TwinSnapshotReceived += _ => eventCount++;
 
             await connection.SimulateReceiveAsync(CreateInboundTwinPublish(type, connectionCorrelationId.ToByteArray(bigEndian: true), new byte[] { 0xFF, 0xFF, 0xFF }));
 
@@ -1126,7 +1126,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             List<object> received = new();
             twinClient.DesiredPatchReceived += args => received.Add(args);
-            twinClient.TwinPushReceived += args => received.Add(args);
+            twinClient.TwinSnapshotReceived += args => received.Add(args);
 
             await ReceiveDesiredPatchAsync(connection, connectionCorrelationId, 7, payload: null);
 
@@ -1147,10 +1147,10 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
                 received,
                 snapshot =>
                 {
-                    var push = Assert.IsType<TwinPushReceivedEventArgs>(snapshot);
-                    Assert.Equal(7ul, push.Desired!.PropertiesVersion);
-                    Assert.Equal(70, (int)push.Desired.Properties["fanSpeed"]!);
-                    Assert.Null(push.Reported);
+                    var twinSnapshot = Assert.IsType<TwinSnapshotReceivedEventArgs>(snapshot);
+                    Assert.Equal(7ul, twinSnapshot.Desired!.PropertiesVersion);
+                    Assert.Equal(70, (int)twinSnapshot.Desired.Properties["fanSpeed"]!);
+                    Assert.Null(twinSnapshot.Reported);
                 },
                 patch =>
                 {
@@ -1174,7 +1174,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             List<ulong> patchVersions = new();
             List<ulong> snapshotVersions = new();
             twinClient.DesiredPatchReceived += args => patchVersions.Add(args.DesiredPropertiesVersion);
-            twinClient.TwinPushReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
+            twinClient.TwinSnapshotReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
 
             await ReceiveDesiredPatchAsync(connection, connectionCorrelationId, 3, "{\"a\":3}");
             MqttPublish getPublish = await connection.WaitForPublishedMessagesAsync(1);
@@ -1194,7 +1194,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             twinClient.GetTwinTimeoutSchedule = _ => Timeout.InfiniteTimeSpan;
             await ConnectAsync(connection, 1, "{}");
             List<ulong> snapshotVersions = new();
-            twinClient.TwinPushReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
+            twinClient.TwinSnapshotReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
 
             await ReceiveDesiredPatchAsync(connection, connectionCorrelationId, 3, "{\"a\":3}");
             MqttPublish getPublish = await connection.WaitForPublishedMessagesAsync(1);
@@ -1224,7 +1224,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             twinClient.GetTwinTimeoutSchedule = _ => Timeout.InfiniteTimeSpan;
             await ConnectAsync(connection, 1, "{}");
             List<ulong> snapshotVersions = new();
-            twinClient.TwinPushReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
+            twinClient.TwinSnapshotReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
 
             // The resync's timeout is scheduled once its GET counts as sent.
             TaskCompletionSource resyncGetSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1311,7 +1311,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             using TwinClient twinClient = new(connection);
 
             List<ulong> snapshotVersions = new();
-            twinClient.TwinPushReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
+            twinClient.TwinSnapshotReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
 
             await ReceiveDesiredPatchAsync(connection, connectionCorrelationId, 2, payload: null);
             MqttPublish firstGet = await connection.WaitForPublishedMessagesAsync(1);
@@ -1364,7 +1364,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             };
 
             List<ulong> snapshotVersions = new();
-            twinClient.TwinPushReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
+            twinClient.TwinSnapshotReceived += args => snapshotVersions.Add(args.Desired!.PropertiesVersion);
 
             await ReceiveDesiredPatchAsync(connection, connectionCorrelationId, 3, payload: null);
             Assert.True(await getPublished.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
@@ -1390,7 +1390,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             using TwinClient twinClient = new(connection);
 
             bool eventRaised = false;
-            twinClient.TwinPushReceived += _ => eventRaised = true;
+            twinClient.TwinSnapshotReceived += _ => eventRaised = true;
 
             await ReceiveDesiredPatchAsync(connection, connectionCorrelationId, 3, payload: null);
             MqttPublish getPublish = await connection.WaitForPublishedMessagesAsync(1);
@@ -1408,7 +1408,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             using TwinClient twinClient = new(connection);
 
             bool eventRaised = false;
-            twinClient.TwinPushReceived += _ => eventRaised = true;
+            twinClient.TwinSnapshotReceived += _ => eventRaised = true;
 
             await ReceiveDesiredPatchAsync(connection, connectionCorrelationId, 3, payload: null);
             MqttPublish getPublish = await connection.WaitForPublishedMessagesAsync(1);

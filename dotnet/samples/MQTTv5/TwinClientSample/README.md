@@ -28,7 +28,7 @@ To see persistence at work:
 
 1. Run the sample, update the device's desired properties from the service side, and watch the device apply them.
 2. Stop the sample and update the desired properties again.
-3. Run the sample again. The SDK gets the desired properties upon connecting, and raises `TwinPushReceived` with them
+3. Run the sample again. The SDK gets the desired properties upon connecting, and raises `TwinSnapshotReceived` with them
    because they changed while the device was offline.
 
 Delete `twin-{deviceId}.json` to start over. The device then holds no versions, so the SDK raises the whole desired
@@ -55,7 +55,7 @@ twin. An unreadable file is ignored, which is always safe because the SDK then g
 
 - **Choose the desired properties option once.** `ReceiveDesiredPropertyUpdates` is set on `ConnectionClientOptions`
   and can't change while the connection client exists. It defaults to false (pull mode), so this sample sets it to
-  true. When true, the SDK gets the desired properties each time the device connects, raises `TwinPushReceived` with
+  true. When true, the SDK gets the desired properties each time the device connects, raises `TwinSnapshotReceived` with
   them if they changed, and then raises `DesiredPatchReceived` for each update. In pull mode, the SDK ignores desired
   properties updates and doesn't get the desired properties upon connecting, so changes are only seen by calling
   `GetTwinAsync`.
@@ -69,7 +69,7 @@ twin. An unreadable file is ignored, which is always safe because the SDK then g
 
 - **Rely on the SDK for ordering.** `DesiredPatchReceived` is only raised for the next desired version after the
   one the device holds. If the SDK detects a missed update, it fetches the desired properties and raises
-  `TwinPushReceived` with them instead, so the application never applies patches out of order. The SDK applies
+  `TwinSnapshotReceived` with them instead, so the application never applies patches out of order. The SDK applies
   each patch and snapshot to its `TwinState`.
 - **Acknowledge what was applied** by reporting `appliedDesiredVersion`, so the service side can tell which
   desired version the device is acting on.

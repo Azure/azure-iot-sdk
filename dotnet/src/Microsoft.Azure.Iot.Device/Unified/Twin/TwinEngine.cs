@@ -187,7 +187,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         /// <remarks>
         /// Patches are only raised in version order, each exactly one version newer than the desired properties this client
         /// last observed. If a patch is missed, this client fetches the full desired properties from IoT hub and raises
-        /// <see cref="TwinPushReceived"/> with them instead, followed by any newer patches.
+        /// <see cref="TwinSnapshotReceived"/> with them instead, followed by any newer patches.
         /// When connected to an IoT hub that uses MQTTv5, desired properties patches are only processed if the connection
         /// client's ReceiveDesiredPropertyUpdates option is enabled. In that case, this client also fetches the desired
         /// properties upon each connection, so that changes made while the device was disconnected are not missed.
@@ -204,7 +204,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         /// properties with IoT hub (for example, after missing a desired properties patch). Each section is only included if
         /// it is newer than (or, upon connecting, differs from) this device's copy.
         /// </remarks>
-        public event Action<TwinPushReceivedEventArgs>? TwinPushReceived;
+        public event Action<TwinSnapshotReceivedEventArgs>? TwinSnapshotReceived;
 
         /// <summary>
         /// An event that executes whenever this device's copy of its twin changes, with a snapshot of it to persist.
@@ -2106,7 +2106,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         }
 
         // Must be called while holding _desiredStateLock. Returns null if the snapshot is not newer than this device's view.
-        private TwinPushSection? TryApplyDesiredSnapshot(ulong version, JsonObject desiredProperties)
+        private TwinSnapshotSection? TryApplyDesiredSnapshot(ulong version, JsonObject desiredProperties)
         {
             if (version <= _localDesiredVersion)
             {
@@ -2114,7 +2114,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             }
 
             AdvanceLocalDesiredVersion(version, desiredProperties, isPatch: false);
-            return new TwinPushSection()
+            return new TwinSnapshotSection()
             {
                 Properties = desiredProperties,
                 PropertiesVersion = version,
@@ -2352,7 +2352,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         private void ApplyDesiredResyncGetResponse(DesiredResync resync, TwinGetResponse response, JsonObject? desired, DesiredStateOutcome outcome)
         {
             DesiredResync? connectSync = null;
-            TwinPushReceivedEventArgs connectSyncPush = new();
+            TwinSnapshotReceivedEventArgs connectSyncSnapshot = new();
             lock (_desiredStateLock)
             {
                 Guid? connectionCorrelationId = _connection.ConnectionCorrelationId;
@@ -2378,14 +2378,14 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                     ResetLocalDesiredVersionIfInvalid(connectSync, response);
                 }
 
-                TwinPushSection? snapshot = desired != null
+                TwinSnapshotSection? snapshot = desired != null
                     ? TryApplyDesiredSnapshot(response.DesiredVersion, desired)
                     : null;
 
                 if (snapshot != null)
                 {
-                    connectSyncPush.Desired = snapshot;
-                    outcome.Deliveries.Add(connectSyncPush);
+                    connectSyncSnapshot.Desired = snapshot;
+                    outcome.Deliveries.Add(connectSyncSnapshot);
                 }
 
                 ResolveDesiredResync(connectionCorrelationId, outcome);
@@ -2393,7 +2393,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
 
             if (connectSync != null)
             {
-                CompleteClassicConnectSync(connectSync, response, connectSyncPush, outcome);
+                CompleteClassicConnectSync(connectSync, response, connectSyncSnapshot, outcome);
             }
         }
 
@@ -2408,9 +2408,9 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                     {
                         DesiredPatchReceived?.Invoke(desiredPatchArgs);
                     }
-                    else if (delivery is TwinPushReceivedEventArgs twinPushArgs)
+                    else if (delivery is TwinSnapshotReceivedEventArgs twinSnapshotArgs)
                     {
-                        TwinPushReceived?.Invoke(twinPushArgs);
+                        TwinSnapshotReceived?.Invoke(twinSnapshotArgs);
                     }
                 }
                 catch (Exception e)

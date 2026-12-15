@@ -72,7 +72,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Longhaul
                 HighWaterMark desiredSequence = new();
                 twinClient.DesiredPatchReceived += args => DeviceOperations.ObserveDesired(args.DesiredProperties, desiredSequence);
                 // After a reconnect or a missed patch, the client delivers the desired properties as a snapshot instead.
-                twinClient.TwinPushReceived += args =>
+                twinClient.TwinSnapshotReceived += args =>
                 {
                     if (args.Desired != null)
                     {
@@ -129,7 +129,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Longhaul
                 ConcurrentDictionary<string, TaskCompletionSource> pendingCloudToDevice = new();
                 twinClient.DesiredPatchReceived += args => DeviceOperations.ObserveDesired(args.DesiredProperties, desiredSequence);
                 // After a reconnect or a missed patch, the client delivers the desired properties as a snapshot instead.
-                twinClient.TwinPushReceived += args =>
+                twinClient.TwinSnapshotReceived += args =>
                 {
                     if (args.Desired != null)
                     {

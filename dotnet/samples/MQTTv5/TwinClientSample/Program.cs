@@ -19,7 +19,7 @@ using System.Text.Json.Nodes;
 /// <para>
 /// Run this sample, update the device's desired properties from the service side, stop the sample, update them again, then
 /// run the sample again. On the second run, the device tells IoT hub which versions of its twin it already holds, so IoT hub
-/// only pushes the sections that changed while the device was offline. Delete the persisted twin file to start over.
+/// only returns the sections that changed while the device was offline. Delete the persisted twin file to start over.
 /// </para>
 /// <para>
 /// The device applies each desired properties update and acknowledges it in its reported properties by reporting the
@@ -53,7 +53,7 @@ internal class Program
 
         ConnectionClientOptions options = new()
         {
-            // Get the desired properties upon connecting (raising TwinPushReceived if they changed while the device was offline),
+            // Get the desired properties upon connecting (raising TwinSnapshotReceived if they changed while the device was offline),
             // and then receive each desired properties update as it happens. This can't be changed once the connection client is created.
             ReceiveDesiredPropertyUpdates = true,
         };
@@ -90,7 +90,7 @@ internal class Program
         };
 
         // The SDK only raises this for the next version of the desired properties that this device holds. If it misses an
-        // update, it fetches the full desired properties and raises TwinPushReceived with them instead.
+        // update, it fetches the full desired properties and raises TwinSnapshotReceived with them instead.
         twinClient.DesiredPatchReceived += args =>
         {
             Console.WriteLine($"Received desired properties patch {args.DesiredProperties.ToJsonString()} (desired version {args.DesiredPropertiesVersion})");
@@ -102,9 +102,9 @@ internal class Program
             twinClient.EnqueueReportedPropertiesUpdate(new JsonObject { ["appliedDesiredVersion"] = args.DesiredPropertiesVersion });
         };
 
-        // IoT hub pushes the full desired and/or reported properties upon connecting if this device's versions are out of date.
+        // Upon connecting, the SDK gets the full desired and/or reported properties if this device's versions are out of date.
         // The SDK also raises this with the full desired properties when it resynchronizes them.
-        twinClient.TwinPushReceived += args =>
+        twinClient.TwinSnapshotReceived += args =>
         {
             if (args.Reported != null)
             {
@@ -162,7 +162,7 @@ internal class Program
         }
         catch (JsonException e)
         {
-            // Holding no copy is always safe: IoT hub pushes both sections upon connecting.
+            // Holding no copy is always safe: the SDK gets both sections upon connecting.
             Console.WriteLine($"Ignoring the unreadable persisted twin at {path}: {e.Message}");
             return null;
         }
