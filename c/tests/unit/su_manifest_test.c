@@ -569,8 +569,14 @@ static void step_type_and_detached_manifest_file_id_are_parsed(void** state)
       AZ_IOT_ERR_INVALID_ARG);
 }
 
-/* Manifests without steps and reference steps are refused, each with its own sub-code; a mini
- * manifest (checked once its full manifest is fetched) and a manifest of inline steps pass. */
+/** @brief 180 characters of an update version. */
+#define SU_TEST_VERSION_180                                                                    \
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789" \
+  "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567890123456789"
+
+/* Manifests without steps, with reference steps or an updateId too large to report installed are
+ * refused, each with its own sub-code; a mini manifest (checked once its full manifest is
+ * fetched) and a manifest of inline steps pass. */
 static void unsupported_manifests_are_refused_with_their_sub_code(void** state)
 {
   (void)state;
@@ -597,6 +603,20 @@ static void unsupported_manifests_are_refused_with_their_sub_code(void** state)
       "}",
       AZ_IOT_OK,
       0 },
+    /* updateId of AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE bytes (1 + 1 + 187 characters, 3 NULs) fits;
+     * one more does not, also in a mini manifest. */
+    { "{\"updateId\":{\"provider\":\"P\",\"name\":\"N\",\"version\":\"" SU_TEST_VERSION_180
+      "0123456\"},\"instructions\":{\"steps\":[{\"handler\":\"h\"}]}}",
+      AZ_IOT_OK,
+      0 },
+    { "{\"updateId\":{\"provider\":\"P\",\"name\":\"N\",\"version\":\"" SU_TEST_VERSION_180
+      "01234567\"},\"instructions\":{\"steps\":[{\"handler\":\"h\"}]}}",
+      AZ_IOT_ERR_NOT_ENOUGH_SPACE,
+      AZ_IOT_SU_MANIFEST_ERROR_UPDATE_ID_TOO_LARGE },
+    { "{\"updateId\":{\"provider\":\"P\",\"name\":\"N\",\"version\":\"" SU_TEST_VERSION_180
+      "01234567\"},\"detachedManifestFileId\":\"f1\"}",
+      AZ_IOT_ERR_NOT_ENOUGH_SPACE,
+      AZ_IOT_SU_MANIFEST_ERROR_UPDATE_ID_TOO_LARGE },
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
   {

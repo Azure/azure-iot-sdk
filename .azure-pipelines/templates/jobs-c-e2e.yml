@@ -130,34 +130,29 @@ parameters:
       - { name: Linux_az_mqtt, vmImage: ubuntu-24.04, preset: linux-gcc-debug, adapter: az_mqtt, slot: 1 }
 
 jobs:
-  - job: changes
-    displayName: Detect relevant changes
-    pool:
-      vmImage: ubuntu-latest
-    steps:
-      - template: steps-detect-changes.yml
-        parameters:
-          includeCommon: true
-          sourceRoot: c
-          workflow: ci-c-e2e
-          pipelineFiles:
-            - ci-c-e2e.yml
-            - templates/jobs-c-e2e.yml
-            - templates/jobs-e2e-gate.yml
-            - templates/jobs-e2e-teardown.yml
-            - templates/steps-c-e2e-access.yml
-            - templates/steps-c-e2e-test.yml
-            - templates/steps-c-libcurl-windows.yml
-            - templates/steps-c-samples-test.yml
-            - templates/steps-c-toolchain.yml
-            - templates/steps-e2e-framework.yml
-            - templates/variables-e2e-resource-group.yml
-            - scripts/get-c-e2e-access.ps1
-            - scripts/import-test-config.ps1
-            - scripts/protect-test-config.ps1
-            - scripts/provision.ps1
-            - scripts/run-c-e2e.ps1
-            - scripts/run-c-samples.ps1
+  - template: jobs-detect-changes.yml
+    parameters:
+      includeCommon: true
+      sourceRoot: c
+      workflow: ci-c-e2e
+      pipelineFiles:
+        - ci-c-e2e.yml
+        - templates/jobs-c-e2e.yml
+        - templates/jobs-e2e-gate.yml
+        - templates/jobs-e2e-teardown.yml
+        - templates/steps-c-e2e-access.yml
+        - templates/steps-c-e2e-test.yml
+        - templates/steps-c-libcurl-windows.yml
+        - templates/steps-c-samples-test.yml
+        - templates/steps-c-toolchain.yml
+        - templates/steps-e2e-framework.yml
+        - templates/variables-e2e-resource-group.yml
+        - scripts/get-c-e2e-access.ps1
+        - scripts/import-test-config.ps1
+        - scripts/protect-test-config.ps1
+        - scripts/provision.ps1
+        - scripts/run-c-e2e.ps1
+        - scripts/run-c-samples.ps1
 
   - ${{ if not(parameters.sharedEnvironment) }}:
     - ${{ each suite in parameters.suites }}:
@@ -167,7 +162,8 @@ jobs:
         condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
         timeoutInMinutes: ${{ suite.timeoutInMinutes }}
         pool:
-          vmImage: ubuntu-24.04
+          name: $(agentPool)
+          demands: ImageOverride -equals ubuntu-24.04
         variables:
           - template: variables-e2e-resource-group.yml
             parameters:
@@ -221,7 +217,8 @@ jobs:
             preset: ${{ platform.preset }}
             osIndex: ${{ platform.osIndex }}
     pool:
-      vmImage: $(vmImage)
+      name: $(agentPool)
+      demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-e2e-test.yml
         parameters:
@@ -256,7 +253,8 @@ jobs:
             groupIndex: ${{ platform.groupIndex }}
             tests: e2e_csr
     pool:
-      vmImage: $(vmImage)
+      name: $(agentPool)
+      demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-e2e-test.yml
         parameters:
@@ -289,7 +287,8 @@ jobs:
             adapter: ${{ leg.adapter }}
             slot: ${{ leg.slot }}
     pool:
-      vmImage: $(vmImage)
+      name: $(agentPool)
+      demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-samples-test.yml
         parameters:
@@ -308,8 +307,8 @@ jobs:
       variables:
         configKey: $[ dependencies.setup_samples_csr.outputs['configure.configKey'] ]
     condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
-    # Build ~10 min (Windows, libcurl not cached: ~20), the CSR samples ~10 min.
-    timeoutInMinutes: 50
+    # Uncached Windows build 20 min + serial CTest limits 100 min + setup/reporting 10 min.
+    timeoutInMinutes: 130
     strategy:
       matrix:
         ${{ each leg in parameters.samplesCsrLegs }}:
@@ -320,7 +319,8 @@ jobs:
             adapter: ${{ leg.adapter }}
             slot: ${{ leg.slot }}
     pool:
-      vmImage: $(vmImage)
+      name: $(agentPool)
+      demands: ImageOverride -equals $(vmImage)
     steps:
       - template: steps-c-samples-test.yml
         parameters:
@@ -328,6 +328,13 @@ jobs:
           sharedEnvironment: ${{ parameters.sharedEnvironment }}
           sharedKeyVault: ${{ parameters.sharedKeyVault }}
           csr: true
+          batches:
+            - name: enrollment
+              filter: '^az_iot_samples_e2e_authentication_(dps_csr_managed|custom_certificate_provider)'
+            - name: renewal
+              filter: '^az_iot_samples_e2e_authentication_hub_renew'
+            - name: persistence
+              filter: '^az_iot_samples_e2e_authentication_(dps_persist_assignment|dps_sas_key_issued_cert)'
 
   # The ESP32 IoT Hub sample (samples/unified/esp32) in QEMU: the firmware is the device,
   # az_iot_tests_e2e_esp32_qemu the service (c/eng/esp-idf-qemu-e2e.sh). esp32 keeps its key in
@@ -352,7 +359,8 @@ jobs:
           target: esp32s3
           groupIndex: 2
     pool:
-      vmImage: ubuntu-24.04
+      name: $(agentPool)
+      demands: ImageOverride -equals ubuntu-24.04
     variables:
       deviceDirectory: $(Agent.TempDirectory)/esp32-device
     steps:
@@ -425,7 +433,8 @@ jobs:
     condition: and(eq(dependencies.test.result, 'Succeeded'), ne(variables['Build.Reason'], 'PullRequest'), not(startsWith(variables['Build.SourceBranch'], 'refs/heads/gh-readonly-queue/')))
     timeoutInMinutes: 30
     pool:
-      vmImage: ubuntu-24.04
+      name: $(agentPool)
+      demands: ImageOverride -equals ubuntu-24.04
     steps:
       - checkout: self
         fetchDepth: '1'
@@ -510,6 +519,9 @@ jobs:
           displayName: Delete test resources (${{ suite.suite }})
           setupJob: ${{ suite.setupJob }}
           dependsOn: [ '${{ suite.setupJob }}', '${{ suite.testJob }}' ]
+          pool:
+            name: $(agentPool)
+            demands: ImageOverride -equals ubuntu-24.04
 
   - ${{ if parameters.sharedEnvironment }}:
     - template: jobs-e2e-gate.yml
