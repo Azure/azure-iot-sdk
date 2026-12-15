@@ -671,7 +671,13 @@ namespace Microsoft.Azure.Iot.Device
         }
 
         /// <inheritdoc cref="Unified.Connection.IConnectionClient.SubscribeAsync(MqttSubscribe, CancellationToken)"/>
-        public async Task<MqttSubscribeAck> SubscribeAsync(MqttSubscribe subscribe, CancellationToken cancellationToken = default)
+        public Task<MqttSubscribeAck> SubscribeAsync(MqttSubscribe subscribe, CancellationToken cancellationToken = default)
+        {
+            return SubscribeAsync(subscribe, onSending: null, cancellationToken);
+        }
+
+        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.SubscribeAsync(MqttSubscribe, Action{long}, CancellationToken)"/>
+        internal async Task<MqttSubscribeAck> SubscribeAsync(MqttSubscribe subscribe, Action<long>? onSending, CancellationToken cancellationToken)
         {
             // See PublishAsync for why the device ID is resolved on every attempt, and only once it has been admitted.
             Func<CancellationToken, Task<MqttSubscribeAck>> funcToRetry = async (args) =>
@@ -680,17 +686,19 @@ namespace Microsoft.Azure.Iot.Device
                     ConnectionEndpoint.IotHub,
                     () =>
                     {
-                        if (!subscribe.TopicFilters.Any(topicFilter => ContainsDeviceIdPlaceholder(topicFilter.Topic)))
+                        MqttSubscribe resolvedSubscribe = subscribe;
+                        if (subscribe.TopicFilters.Any(topicFilter => ContainsDeviceIdPlaceholder(topicFilter.Topic)))
                         {
-                            return subscribe;
+                            string deviceId = GetDeviceIdForTopics();
+                            resolvedSubscribe = subscribe.WithTopicFilters(subscribe.TopicFilters
+                                .Select(topicFilter => ContainsDeviceIdPlaceholder(topicFilter.Topic)
+                                    ? new MqttTopicFilter(ResolveDeviceIdPlaceholder(topicFilter.Topic, deviceId), topicFilter.QualityOfServiceLevel)
+                                    : topicFilter)
+                                .ToList());
                         }
 
-                        string deviceId = GetDeviceIdForTopics();
-                        return subscribe.WithTopicFilters(subscribe.TopicFilters
-                            .Select(topicFilter => ContainsDeviceIdPlaceholder(topicFilter.Topic)
-                                ? new MqttTopicFilter(ResolveDeviceIdPlaceholder(topicFilter.Topic, deviceId), topicFilter.QualityOfServiceLevel)
-                                : topicFilter)
-                            .ToList());
+                        onSending?.Invoke(ManagedMqttConnection.ConnectionGeneration);
+                        return resolvedSubscribe;
                     },
                     throwOnSubackErrorCode: false,
                     cancellationToken);

@@ -333,6 +333,21 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
             return MqttObjectHelpers.CreateSuccessfulSuback(subscribe);
         }
 
+        /// <summary>The connection generation reported to feature clients, or null to report none.</summary>
+        public long? ConnectionGeneration { get; set; }
+
+        long? global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.ConnectionGeneration => ConnectionGeneration;
+
+        Task<MqttSubscribeAck> global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.SubscribeAsync(MqttSubscribe subscribe, Action<long> onSending, CancellationToken cancellationToken)
+        {
+            if (ConnectionGeneration is long generation)
+            {
+                onSending(generation);
+            }
+
+            return SubscribeAsync(subscribe, cancellationToken);
+        }
+
         public async Task<MqttUnsubscribeAck> UnsubscribeAsync(MqttUnsubscribe unsubscribe, CancellationToken cancellationToken = default)
         {
             UnsubscribedMessages.Add(unsubscribe);

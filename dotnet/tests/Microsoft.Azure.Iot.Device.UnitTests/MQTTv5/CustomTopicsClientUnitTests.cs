@@ -498,6 +498,99 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             source.OnDevicePresenceSubscribeAbandoned(resubscribedTopicFilters);
         }
 
+        // A SUBACK can be processed after the connection it came on was lost. If a fresh session (one that did not resume
+        // the session that granted it) has since been established, and re-subscribing to the topic upon it was rejected,
+        // that stale grant must not mark the topic as subscribed. A grant from the fresh session's own connection still does.
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task GrantFromConnectionOlderThanFreshSessionDoesNotTrackTopicRejectedUponIt(bool subscribeSentOnOlderConnection)
+        {
+            TaskCompletionSource<MqttSubscribeAck> pendingSuback = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            MockFeatureConnectionClient connection = new()
+            {
+                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
+                OnSubscribe = _ => pendingSuback.Task,
+                ConnectionGeneration = subscribeSentOnOlderConnection ? 0 : 1,
+            };
+            using CustomTopicsClient customTopicsClient = new(connection);
+            IDevicePresenceSubscriptionSource source = customTopicsClient;
+
+            Task<MqttClientSubscribeReasonCode> subscribeTask = customTopicsClient.SubscribeAsync("topic", MqttQualityOfServiceLevel.AtLeastOnce, TestContext.Current.CancellationToken);
+            MqttSubscribe sentSubscribe = Assert.Single(connection.SubscribedMessages);
+
+            connection.ConnectionGeneration = 1;
+            IReadOnlyList<MqttTopicFilter> presenceTopicFilters = source.GetDevicePresenceTopicFilters(isSessionPresent: false);
+            source.OnDevicePresenceSubscribeCompleted(
+                presenceTopicFilters,
+                [new MqttSubscribeAckItem() { ReasonCode = MqttClientSubscribeReasonCode.NotAuthorized, TopicFilter = presenceTopicFilters[0] }],
+                isSessionPresent: false);
+
+            pendingSuback.SetResult(MqttObjectHelpers.CreateSuccessfulSuback(sentSubscribe));
+            Assert.Equal(MqttClientSubscribeReasonCode.GrantedQoS1, await subscribeTask);
+
+            Assert.Equal(subscribeSentOnOlderConnection ? Array.Empty<string>() : ["topic"], customTopicsClient.GetSubscribedTopics);
+        }
+
+        // Until the fresh session's re-subscription result is applied, a grant from an older connection is recorded without
+        // superseding it: a rejection still stops tracking the topic, but if the re-subscription is abandoned, the topic stays
+        // tracked so that it is re-subscribed to on a later connection.
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, true)]
+        [InlineData(true, false)]
+        public async Task GrantFromConnectionOlderThanUnsettledFreshSessionDoesNotSupersedeItsResult(bool resubscriptionAbandoned, bool grantProcessedFirst)
+        {
+            TaskCompletionSource<MqttSubscribeAck> pendingSuback = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            MockFeatureConnectionClient connection = new()
+            {
+                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
+                OnSubscribe = _ => pendingSuback.Task,
+                ConnectionGeneration = 0,
+            };
+            using CustomTopicsClient customTopicsClient = new(connection);
+            IDevicePresenceSubscriptionSource source = customTopicsClient;
+
+            Task<MqttClientSubscribeReasonCode> subscribeTask = customTopicsClient.SubscribeAsync("topic", MqttQualityOfServiceLevel.AtLeastOnce, TestContext.Current.CancellationToken);
+            MqttSubscribe sentSubscribe = Assert.Single(connection.SubscribedMessages);
+
+            connection.ConnectionGeneration = 1;
+            IReadOnlyList<MqttTopicFilter> presenceTopicFilters = source.GetDevicePresenceTopicFilters(isSessionPresent: false);
+
+            async Task SettleResubscriptionAsync()
+            {
+                if (resubscriptionAbandoned)
+                {
+                    source.OnDevicePresenceSubscribeAbandoned(presenceTopicFilters);
+                }
+                else
+                {
+                    source.OnDevicePresenceSubscribeCompleted(
+                        presenceTopicFilters,
+                        [new MqttSubscribeAckItem() { ReasonCode = MqttClientSubscribeReasonCode.NotAuthorized, TopicFilter = presenceTopicFilters[0] }],
+                        isSessionPresent: false);
+                }
+
+                await Task.Yield();
+            }
+
+            if (!grantProcessedFirst)
+            {
+                await SettleResubscriptionAsync();
+            }
+
+            pendingSuback.SetResult(MqttObjectHelpers.CreateSuccessfulSuback(sentSubscribe));
+            Assert.Equal(MqttClientSubscribeReasonCode.GrantedQoS1, await subscribeTask);
+
+            if (grantProcessedFirst)
+            {
+                await SettleResubscriptionAsync();
+            }
+
+            Assert.Equal(resubscriptionAbandoned ? ["topic"] : Array.Empty<string>(), customTopicsClient.GetSubscribedTopics);
+        }
+
         // MQTT replaces an existing subscription to the same topic filter, so subscribing to it again must not track it twice,
         // and the QoS it is re-subscribed to with upon reconnecting is the most recently granted one.
         [Fact]
@@ -533,6 +626,48 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             await customTopicsClient.UnsubscribeAsync("a", TestContext.Current.CancellationToken);
             Assert.Equal(["b"], customTopicsClient.GetSubscribedTopics);
+        }
+
+        // A placeholder topic and a literal topic that resolve to the same topic filter are one subscription on IoT hub, whose
+        // QoS is the one most recently subscribed with. Re-subscribing to both must not downgrade it to the QoS of whichever
+        // was tracked first, including when the latest subscribe is still in flight.
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task AliasedTopicsAreResubscribedWithTheMostRecentlySubscribedQos(bool latestSubscribeInFlight)
+        {
+            MockFeatureConnectionClient connection = new()
+            {
+                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
+            };
+            using CustomTopicsClient customTopicsClient = new(connection);
+            IDevicePresenceSubscriptionSource source = customTopicsClient;
+
+            const string placeholderTopic = "foo/{deviceId}";
+            const string literalTopic = "foo/" + DeviceId;
+            await customTopicsClient.SubscribeAsync(placeholderTopic, MqttQualityOfServiceLevel.AtLeastOnce, TestContext.Current.CancellationToken);
+            await customTopicsClient.SubscribeAsync(literalTopic, MqttQualityOfServiceLevel.AtMostOnce, TestContext.Current.CancellationToken);
+
+            TaskCompletionSource<MqttSubscribeAck> pendingSuback = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (latestSubscribeInFlight)
+            {
+                connection.OnSubscribe = _ => pendingSuback.Task;
+            }
+
+            Task<MqttClientSubscribeReasonCode> latestSubscribeTask = customTopicsClient.SubscribeAsync(placeholderTopic, MqttQualityOfServiceLevel.AtLeastOnce, TestContext.Current.CancellationToken);
+            if (!latestSubscribeInFlight)
+            {
+                await latestSubscribeTask;
+            }
+
+            IReadOnlyList<MqttTopicFilter> presenceTopicFilters = source.GetDevicePresenceTopicFilters(isSessionPresent: false);
+            Assert.Equal(
+                new (string, MqttQualityOfServiceLevel)[] { (placeholderTopic, MqttQualityOfServiceLevel.AtLeastOnce), (literalTopic, MqttQualityOfServiceLevel.AtLeastOnce) },
+                presenceTopicFilters.Select(topicFilter => (topicFilter.Topic, topicFilter.QualityOfServiceLevel)));
+            source.OnDevicePresenceSubscribeAbandoned(presenceTopicFilters);
+
+            pendingSuback.TrySetResult(MqttObjectHelpers.CreateSuccessfulSuback(connection.SubscribedMessages[^1]));
+            await latestSubscribeTask;
         }
 
         // A re-subscription upon reconnecting that is still in flight could reach IoT hub after a later unsubscribe (or
@@ -1204,6 +1339,54 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             await Task.WhenAll(receiveTask, disposeTask);
         }
 
+        // A publish handler may call into another custom topics client (on another connection) whose own handler, running
+        // at the same time, calls back into this one. Neither may wait for the other's handler to return.
+        [Fact]
+        public async Task HandlersCallingIntoEachOthersClientsDoNotDeadlock()
+        {
+            MockFeatureConnectionClient connection1 = new()
+            {
+                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
+            };
+            MockFeatureConnectionClient connection2 = new()
+            {
+                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
+            };
+            // Disposed only once the handlers have returned, since disposing waits for any handler being admitted
+            CustomTopicsClient client1 = new(connection1);
+            CustomTopicsClient client2 = new(connection2);
+            await client1.SubscribeAsync("topic", MqttQualityOfServiceLevel.AtLeastOnce, TestContext.Current.CancellationToken);
+            await client2.SubscribeAsync("topic", MqttQualityOfServiceLevel.AtLeastOnce, TestContext.Current.CancellationToken);
+
+            using CountdownEvent handlersStarted = new(2);
+            TaskCompletionSource<Task> crossSubscribe1 = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<Task> crossSubscribe2 = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Func<CustomTopicsClient, TaskCompletionSource<Task>, Func<MqttPublishReceivedEventArgs, Task>> createHandler = (other, crossSubscribe) => _ =>
+            {
+                // Both handlers are inside their client's callback admission before either calls into the other client
+                handlersStarted.Signal();
+                handlersStarted.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                Task subscribe = other.SubscribeAsync("other", MqttQualityOfServiceLevel.AtLeastOnce, TestContext.Current.CancellationToken);
+                crossSubscribe.SetResult(subscribe);
+                return subscribe;
+            };
+            client1.CustomTopicPublishReceivedAsync += createHandler(client2, crossSubscribe1);
+            client2.CustomTopicPublishReceivedAsync += createHandler(client1, crossSubscribe2);
+
+            await Task.WhenAll(
+                connection1.SimulateReceiveAsync(new MqttPublish() { Topic = "topic", QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce }),
+                connection2.SimulateReceiveAsync(new MqttPublish() { Topic = "topic", QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce }));
+
+            Task bothCrossSubscribes = Task.WhenAll(await crossSubscribe1.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken),
+                await crossSubscribe2.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            await bothCrossSubscribes.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            Assert.Equal(["topic", "other"], client1.GetSubscribedTopics);
+            Assert.Equal(["topic", "other"], client2.GetSubscribedTopics);
+
+            client1.Dispose();
+            client2.Dispose();
+        }
+
         // A subscribe already in flight when this client is disposed must not repopulate the tracked topics when it completes,
         // and operations still waiting their turn must fail with ObjectDisposedException instead of using the connection.
         [Fact]
@@ -1411,6 +1594,76 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             Assert.Equal([placeholderTopic, "baz/#"], customTopicsClient.GetSubscribedTopics);
             Assert.Empty(mockMqttClient.DisconnectRequests);
+        }
+
+        // Custom topics restored upon reconnecting must not make the device presence SUBSCRIBE larger than the largest
+        // packet IoT hub accepts, which would only make the device reconnect forever. They are split across as many
+        // SUBSCRIBEs as needed, and a topic that cannot fit in any is reported as rejected.
+        [Fact]
+        public async Task ResubscriptionUponReconnectingIsSplitToFitIoTHubsMaximumPacketSize()
+        {
+            const uint maximumPacketSize = 60;
+            string[] topics = Enumerable.Range(0, 6).Select(i => $"custom/topic/{i:D2}").ToArray();
+            string oversizedTopic = "custom/" + new string('x', 60);
+
+            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using ConnectionClient connectionClient = CreateReconnectingConnectionClient(mockMqttClient);
+            using CustomTopicsClient customTopicsClient = new(connectionClient);
+
+            await connectionClient.ConnectToHubAsync(CreateHubConnectionContext(), TestContext.Current.CancellationToken);
+            foreach (string topic in topics.Append(oversizedTopic))
+            {
+                await customTopicsClient.SubscribeAsync(topic, MqttQualityOfServiceLevel.AtLeastOnce, TestContext.Current.CancellationToken);
+            }
+
+            mockMqttClient.OnConnect = _ => Task.FromResult(new MqttConnectAck()
+            {
+                ResultCode = MqttConnectReasonCode.Success,
+                MaximumPacketSize = maximumPacketSize,
+            });
+
+            int trafficCountBeforeReconnect;
+            lock (mockMqttClient.SentMqttTrafficInOrder)
+            {
+                trafficCountBeforeReconnect = mockMqttClient.SentMqttTrafficInOrder.Count;
+            }
+
+            await ReconnectAndGetPresenceSubscribeAsync(mockMqttClient, connectionClient);
+
+            List<MqttSubscribe> subscribes;
+            lock (mockMqttClient.SentMqttTrafficInOrder)
+            {
+                subscribes = mockMqttClient.SentMqttTrafficInOrder
+                    .Skip(trafficCountBeforeReconnect)
+                    .Select(traffic => traffic.Subscribe)
+                    .OfType<MqttSubscribe>()
+                    .ToList();
+            }
+
+            Assert.True(subscribes.Count > 1);
+            Assert.Equal($"ih/{DeviceId}/dev/#", subscribes[0].TopicFilters[0].Topic);
+            Assert.All(subscribes, subscribe => Assert.InRange(GetEncodedSize(subscribe), 0, maximumPacketSize));
+            Assert.Equal(topics, subscribes.SelectMany(subscribe => subscribe.TopicFilters).Skip(1).Select(topicFilter => topicFilter.Topic));
+            Assert.Equal(topics, customTopicsClient.GetSubscribedTopics);
+            Assert.Empty(mockMqttClient.DisconnectRequests);
+        }
+
+        // The size of the SUBSCRIBE packet MQTTnet sends for the given SUBSCRIBE
+        private static long GetEncodedSize(MqttSubscribe subscribe)
+        {
+            MQTTnet.Formatter.MqttPacketFormatterAdapter formatter = new(MQTTnet.Formatter.MqttProtocolVersion.V500, new MQTTnet.Formatter.MqttBufferWriter(4096, 65535));
+            MQTTnet.Packets.MqttSubscribePacket packet = new()
+            {
+                PacketIdentifier = 1,
+                TopicFilters = subscribe.TopicFilters
+                    .Select(topicFilter => new MQTTnet.Packets.MqttTopicFilter()
+                    {
+                        Topic = topicFilter.Topic,
+                        QualityOfServiceLevel = (MQTTnet.Protocol.MqttQualityOfServiceLevel)topicFilter.QualityOfServiceLevel,
+                    })
+                    .ToList(),
+            };
+            return formatter.Encode(packet).Length;
         }
 
         // When a failed CONNECT leaves the resumed session's subscriptions unknown, the topics are re-subscribed to, but a

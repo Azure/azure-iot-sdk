@@ -49,6 +49,11 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         Task<MqttPublishAck> IConnectionClient.PublishAsync(MqttPublish publish, Action<string> validateTopic, CancellationToken cancellationToken)
             => PublishAsync(publish, validateTopic, cancellationToken);
 
+        long? IConnectionClient.ConnectionGeneration => ManagedMqttConnection.ConnectionGeneration;
+
+        Task<MqttSubscribeAck> IConnectionClient.SubscribeAsync(MqttSubscribe subscribe, Action<long> onSending, CancellationToken cancellationToken)
+            => SubscribeAsync(subscribe, onSending, cancellationToken);
+
         event Action? IConnectionClient.ConnectionLost
         {
             add => HubConnectionLost += value;
@@ -268,7 +273,8 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
             if (!elideSubscribe)
             {
                 // Feature clients' subscriptions (such as custom topics) were lost with the session, so they are
-                // re-established in the same SUBSCRIBE as the devicebound topic. They are collected only once the
+                // re-established along with the devicebound topic, in the same SUBSCRIBE as far as IoT hub's maximum
+                // packet size allows. They are collected only once the
                 // SUBSCRIBE is about to be sent, so that it reflects every subscribe/unsubscribe made before then.
                 // Their sources are always told how it ended, so that they can hold back their own subscription
                 // operations until then.
@@ -276,34 +282,38 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
                 bool featureSubscriptionResultsReported = false;
                 try
                 {
-                    int sentTopicFilterCount = 0;
+                    DevicePresenceSubscribePlan? collectedPlan = null;
                     var suback = await connection.BuildAndSubscribeAsync(
                         ConnectionEndpoint.IotHub,
                         () =>
                         {
                             featureSubscriptions = subscriptionSourceOwner.CollectDevicePresenceSubscriptions(connack.IsSessionPresent);
-                            MqttSubscribe subscribe = new($"ih/{deviceId}/dev/#", MqttQualityOfServiceLevel.AtLeastOnce);
+                            List<MqttTopicFilter> featureTopicFilters = new();
                             foreach (DevicePresenceSubscriptionRequest request in featureSubscriptions)
                             {
                                 foreach (MqttTopicFilter topicFilter in request.TopicFilters)
                                 {
-                                    subscribe.TopicFilters.Add(new MqttTopicFilter(
+                                    featureTopicFilters.Add(new MqttTopicFilter(
                                         topicFilter.Topic.Replace(IConnectionClient.DeviceIdPlaceholder, deviceId, StringComparison.Ordinal),
                                         topicFilter.QualityOfServiceLevel));
                                 }
                             }
 
-                            sentTopicFilterCount = subscribe.TopicFilters.Count;
-                            return subscribe;
+                            collectedPlan = DevicePresenceSubscribePlan.Create(
+                                new MqttTopicFilter($"ih/{deviceId}/dev/#", MqttQualityOfServiceLevel.AtLeastOnce),
+                                featureTopicFilters,
+                                connack.MaximumPacketSize);
+                            return collectedPlan.Subscribes[0];
                         },
                         // A feature client's topic being rejected must not fail the presence flow, so judge each item below
                         throwOnSubackErrorCode: false,
                         cancellationToken);
 
                     cancellationToken.ThrowIfCancellationRequested();
+                    DevicePresenceSubscribePlan plan = collectedPlan!;
 
                     MqttSubscribeAckItem? presenceSuback = suback.Items.FirstOrDefault();
-                    if (presenceSuback == null || suback.Items.Count != sentTopicFilterCount)
+                    if (presenceSuback == null || suback.Items.Count != plan.Subscribes[0].TopicFilters.Count)
                     {
                         Trace.TraceWarning("Received malformed SUBACK on devicebound SUBSCRIBE. Attempting connection again...");
                         await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
@@ -326,9 +336,33 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
                         Trace.TraceWarning("Device presence SUBSCRIBE requested QoS 1 but was granted {0}.", presenceSuback.ReasonCode);
                     }
 
+                    // Feature subscriptions that do not fit in the first SUBSCRIBE are restored in further SUBSCRIBEs, each
+                    // within the largest packet IoT hub accepts, before this device's presence is announced.
+                    List<IReadOnlyCollection<MqttSubscribeAckItem>> subackItems = new() { suback.Items };
+                    for (int i = 1; i < plan.Subscribes.Count; i++)
+                    {
+                        MqttSubscribe additionalSubscribe = plan.Subscribes[i];
+                        MqttSubscribeAck additionalSuback = await connection.BuildAndSubscribeAsync(
+                            ConnectionEndpoint.IotHub,
+                            () => additionalSubscribe,
+                            throwOnSubackErrorCode: false,
+                            cancellationToken);
+
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        if (additionalSuback.Items.Count != additionalSubscribe.TopicFilters.Count)
+                        {
+                            Trace.TraceWarning("Received malformed SUBACK on device presence SUBSCRIBE. Attempting connection again...");
+                            await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
+                            return;
+                        }
+
+                        subackItems.Add(additionalSuback.Items);
+                    }
+
                     subscriptionSourceOwner.MarkDevicePresenceSubscribed();
                     featureSubscriptionResultsReported = true;
-                    ReportDevicePresenceSubscriptionResults(featureSubscriptions, suback.Items.Skip(1).ToList(), connack.IsSessionPresent);
+                    ReportDevicePresenceSubscriptionResults(featureSubscriptions, plan.GetFeatureSubscriptionResults(subackItems), connack.IsSessionPresent);
                 }
                 catch (Exception e) when (!cancellationToken.IsCancellationRequested)
                 {
