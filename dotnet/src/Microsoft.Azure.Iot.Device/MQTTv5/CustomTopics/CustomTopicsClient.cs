@@ -51,8 +51,12 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
     /// <see cref="GetSubscribedTopics"/> in the same SUBSCRIBE as its own device presence subscriptions, with the QoS each
     /// topic was most recently successfully subscribed to with. Operations that were waiting on the reconnection resume only after that. A
     /// topic that IoT hub rejects upon re-subscribing is no longer tracked as subscribed, unless IoT hub resumed the
-    /// previous MQTT session (which still holds it). A topic whose unsubscribe is in
-    /// flight is not re-subscribed to, and stops being tracked even if that unsubscribe then fails.
+    /// previous MQTT session (which still holds it), a subscribe to it is still in flight, or a later subscribe to it has
+    /// already been granted. A topic that IoT hub grants upon re-subscribing stays tracked even if a subscribe to it that
+    /// was in flight then fails. A topic whose unsubscribe is in
+    /// flight is not re-subscribed to, and stops being tracked even if that unsubscribe then fails. While such a
+    /// re-subscription is in flight, subscribe and unsubscribe operations on this client wait for it to be acknowledged
+    /// (or for its connection to be lost) before they are sent, so that it cannot reach IoT hub after them and undo them.
     /// </para>
     /// </remarks>
     public class CustomTopicsClient : IDisposable, IDevicePresenceSubscriptionSource
@@ -67,6 +71,13 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
         /// </summary>
         public const int MaxTopicLevels = 15;
 
+        /// <summary>
+        /// The most received publishes that this client queues for, or is delivering to, the
+        /// <see cref="CustomTopicPublishReceivedAsync"/> handlers at once. QoS 0 publishes received while this many are
+        /// queued are dropped. See <see cref="CustomTopicPublishReceivedAsync"/>.
+        /// </summary>
+        public const int MaxQueuedPublishDeliveries = 1000;
+
         // IoT hub reserves this first topic level for its own topics.
         private const string ReservedFirstTopicLevel = "ih";
 
@@ -74,17 +85,32 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
         // while holding _subscribedCustomTopicsLock so that no tracked topic update can land after disposal.
         private volatile bool _isDisposed = false;
 
+        // Whether disposal also disposed the connection, in which case deferred acknowledgements are not released.
+        private volatile bool _isConnectionDisposed = false;
+
         private IConnectionClient _connection;
 
-        // Immutable so that readers (such as the publish received handler) can safely enumerate a snapshot while
-        // subscribe/unsubscribe calls concurrently replace it. Writers must hold _subscribedCustomTopicsLock.
+        // A snapshot of the tracked topics, in the order they were first tracked. Immutable so that readers (such as the
+        // publish received handler) can safely enumerate it while subscribe/unsubscribe calls concurrently replace it.
+        // Writers must hold _subscribedCustomTopicsLock.
         private volatile ImmutableList<string> _subscribedCustomTopics = ImmutableList<string>.Empty;
 
         private readonly object _subscribedCustomTopicsLock = new();
 
-        // The QoS to re-subscribe to each tracked topic with upon reconnecting. Pruned along with _subscribedCustomTopics.
-        // Guarded by _subscribedCustomTopicsLock.
-        private ImmutableDictionary<string, MqttQualityOfServiceLevel> _subscribedCustomTopicQos = ImmutableDictionary<string, MqttQualityOfServiceLevel>.Empty;
+        // What this client knows about each tracked topic, and the order the topics were first tracked in. Guarded by
+        // _subscribedCustomTopicsLock.
+        private readonly Dictionary<string, TrackedTopic> _trackedTopics = new(StringComparer.Ordinal);
+        private readonly List<string> _trackedTopicOrder = new();
+
+        // Incremented each time a SUBACK of this client's own SUBSCRIBE grants a topic. Guarded by _subscribedCustomTopicsLock.
+        private long _lastGrantVersion;
+
+        // The device presence SUBSCRIBEs carrying this client's topics that are in flight, each with the grant version of
+        // each topic when it was collected. Guarded by _subscribedCustomTopicsLock.
+        private readonly Dictionary<IReadOnlyList<MqttTopicFilter>, long[]> _inFlightPresenceSubscribes = new(ReferenceEqualityComparer.Instance);
+
+        // Completed whenever _inFlightPresenceSubscribes becomes empty. Guarded by _subscribedCustomTopicsLock.
+        private TaskCompletionSource _presenceSubscribesSettled = CreateCompletedSource();
 
         // The unsubscribe currently in flight, if any. Guarded by _subscribedCustomTopicsLock.
         private PendingUnsubscribe? _pendingUnsubscribe;
@@ -93,22 +119,48 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
         // are updated in the same order the operations were sent on the wire.
         private readonly SemaphoreSlim _subscriptionOperationLock = new(1, 1);
 
+        // How many times the connection client has given up on its connection (because the application disconnected it,
+        // or because of a fault it will not recover from). A subscribe or unsubscribe queued before it gave up is abandoned
+        // rather than sent on a connection the application established later.
+        private long _connectionAbandonedCount;
+
+        // Why the connection client most recently gave up on its connection
+        private volatile Exception? _lastConnectionAbandonedReason;
+
         private readonly AsyncEvent<MqttPublishReceivedEventArgs> _customTopicPublishReceived = new();
 
         // Chains publish deliveries so that they reach the handlers one at a time, in the order they were received
         private readonly object _publishDeliveryLock = new();
         private Task _lastPublishDelivery = Task.CompletedTask;
 
+        // Publishes queued or being delivered to the handlers. Guarded by _publishDeliveryLock for increments.
+        private int _queuedPublishDeliveryCount;
+
         /// <summary>
         /// Raised when a publish matches a subscribed custom topic.
         /// </summary>
         /// <remarks>
+        /// <para>
         /// Handlers run off the connection's receive path, one publish at a time in the order the publishes were received,
         /// so they may wait on other operations of this client, including ones that wait for a lost connection to be
         /// re-established. Every handler is invoked and awaited in the order it was added, even if an earlier one throws.
-        /// The connection client acknowledges the publish once every handler has finished, even if one throws, unless this
-        /// client has been disposed by then. Handlers that have not started are skipped if this client is disposed, and
-        /// the publish is then not acknowledged, so IoT hub delivers it again on a later connection.
+        /// The connection client acknowledges the publish once every handler has finished, even if one throws.
+        /// </para>
+        /// <para>
+        /// If this client is disposed, handlers that have not started are skipped. If it was disposed with
+        /// <see cref="Dispose()"/> (which also disposes the connection client), the publishes it had not finished
+        /// delivering are not acknowledged, so IoT hub delivers them again on a later connection. If it was disposed with
+        /// <see cref="Dispose(bool)"/> passing false, the connection client stays open and may be shared with other feature
+        /// clients, so each of those publishes is still acknowledged (once any handler already running on it finishes)
+        /// rather than left occupying IoT hub's window of unacknowledged publishes. Those whose handlers were skipped are
+        /// then not delivered again.
+        /// </para>
+        /// <para>
+        /// At most <see cref="MaxQueuedPublishDeliveries"/> publishes are queued for, or being delivered to, the handlers
+        /// at once. A QoS 0 publish received while the queue is full is dropped (and logged), since IoT hub does not hold
+        /// back QoS 0 publishes for slow receivers. A QoS 1 publish is always queued: it is acknowledged only once
+        /// delivered, so IoT hub stops sending more once its limit of unacknowledged publishes is reached.
+        /// </para>
         /// </remarks>
         public event Func<MqttPublishReceivedEventArgs, Task>? CustomTopicPublishReceivedAsync
         {
@@ -128,6 +180,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
         {
             _connection = connection;
             _connection.PublishReceivedAsync += HandleReceivedMqttPublish;
+            _connection.ConnectionAbandoned += HandleConnectionAbandoned;
 
             // Fold this client's subscriptions into the device presence flow so they are re-established upon reconnecting
             (_connection as AbstractConnectionClient)?.AddDevicePresenceSubscriptionSource(this);
@@ -368,7 +421,9 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
         /// <b>A deliberate disconnection by the application.</b> If <see cref="AbstractConnectionClient.DisconnectAsync"/>
         /// has been called before this method sends the SUBSCRIBE (including while this method waits for an earlier
         /// subscribe or unsubscribe on this client to finish), this method throws a <see cref="NotSupportedException"/>
-        /// without sending anything. If it interrupts a SUBSCRIBE awaiting its SUBACK, or is called while this method
+        /// without sending anything. If the application has connected the connection client again by then, this method
+        /// instead throws an <see cref="OperationCanceledException"/> without sending anything, rather than changing the
+        /// subscriptions of the new connection. If it interrupts a SUBSCRIBE awaiting its SUBACK, or is called while this method
         /// waits for a lost connection to be re-established, this method throws an <see cref="OperationCanceledException"/>.
         /// In every case where this method throws, this request leaves <see cref="GetSubscribedTopics"/> as it was.
         /// </description></item>
@@ -399,27 +454,25 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
             cancellationToken.ThrowIfCancellationRequested();
             EnsureConnected();
 
+            long connectionAbandonedCountWhenQueued = Interlocked.Read(ref _connectionAbandonedCount);
             await _subscriptionOperationLock.WaitAsync(cancellationToken);
             try
             {
-                // This client may have been disposed, or the connection client disconnected, while waiting for a prior operation to finish
-                ObjectDisposedException.ThrowIf(_isDisposed, this);
-                EnsureConnected();
-
                 // Track the requested topics before sending the SUBSCRIBE. The service may deliver publishes on a topic as soon
                 // as it grants the subscription, which can be before this client processes the SUBACK. Those publishes must
                 // still be delivered to the user (and acknowledged) rather than dropped.
-                UpdateSubscribedTopics((builder, qosBuilder) =>
-                {
-                    foreach (var topicFilter in subscribe.TopicFilters)
+                await AdmitSubscriptionOperationAsync(
+                    connectionAbandonedCountWhenQueued,
+                    () =>
                     {
-                        builder.Add(topicFilter.Topic);
-
-                        // An in-flight topic may need to be re-subscribed to before its SUBACK arrives. An already tracked
-                        // topic keeps its current QoS until this request is granted.
-                        qosBuilder.TryAdd(topicFilter.Topic, topicFilter.QualityOfServiceLevel);
-                    }
-                });
+                        foreach (var topicFilter in subscribe.TopicFilters)
+                        {
+                            TrackedTopic trackedTopic = GetOrAddTrackedTopic(topicFilter.Topic, topicFilter.QualityOfServiceLevel);
+                            trackedTopic.PendingSubscribes++;
+                            trackedTopic.RequestedQos = topicFilter.QualityOfServiceLevel;
+                        }
+                    },
+                    cancellationToken);
 
                 MqttSubscribeAck suback;
                 try
@@ -428,65 +481,39 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                 }
                 catch
                 {
-                    UpdateSubscribedTopics((builder, _) =>
-                    {
-                        foreach (var topicFilter in subscribe.TopicFilters)
-                        {
-                            builder.Remove(topicFilter.Topic);
-                        }
-                    });
-
+                    // Settle the request. A topic that IoT hub granted upon re-subscribing in the meantime stays tracked.
+                    UpdateTrackedTopics(() => SettlePendingSubscribes(subscribe));
                     throw;
                 }
 
-                // Roll back only the topics the service did not grant. Remove a single instance so that a pre-existing
-                // subscription to the same topic stays tracked.
-                UpdateSubscribedTopics((builder, qosBuilder) =>
+                UpdateTrackedTopics(() =>
                 {
+                    SettlePendingSubscribes(subscribe);
+
                     List<string> requestedTopics = subscribe.TopicFilters.Select(topicFilter => topicFilter.Topic).ToList();
                     int index = 0;
                     foreach (var subackItem in suback.Items)
                     {
-                        string trackedTopic = GetTrackedTopic(requestedTopics, suback.Items.Count, index, subackItem.TopicFilter.Topic);
+                        // A topic that was not granted is no longer tracked unless IoT hub already held a subscription to it,
+                        // which a rejected SUBSCRIBE does not remove.
                         if (IsGranted(subackItem.ReasonCode))
                         {
+                            string trackedTopic = GetTrackedTopic(requestedTopics, suback.Items.Count, index, subackItem.TopicFilter.Topic);
                             MqttTopicFilter? requestedFilter = subscribe.TopicFilters.Count == suback.Items.Count
                                 ? subscribe.TopicFilters[index]
                                 : subscribe.TopicFilters.FirstOrDefault(topicFilter => topicFilter.Topic == trackedTopic);
                             if (requestedFilter != null)
                             {
-                                // Re-subscribing upon reconnecting may have rejected this topic while this SUBSCRIBE was in
-                                // flight and stopped tracking it. The SUBSCRIBE was then re-sent and granted, so track it again.
-                                if (!builder.Contains(trackedTopic))
-                                {
-                                    builder.Add(trackedTopic);
-                                }
-
-                                qosBuilder[trackedTopic] = requestedFilter.QualityOfServiceLevel;
+                                // Newer than any re-subscription upon reconnecting that is still in flight, whose result
+                                // must then no longer change this topic's tracking.
+                                TrackedTopic granted = GetOrAddTrackedTopic(trackedTopic, requestedFilter.QualityOfServiceLevel);
+                                granted.IsConfirmed = true;
+                                granted.Qos = requestedFilter.QualityOfServiceLevel;
+                                granted.GrantVersion = ++_lastGrantVersion;
                             }
-                        }
-                        else
-                        {
-                            builder.Remove(trackedTopic);
                         }
 
                         index++;
-                    }
-
-                    // MQTT replaces an existing subscription to the same topic filter, so keep tracking each topic only
-                    // once. Duplicates are only kept while a SUBSCRIBE is in flight, so that rolling it back leaves a
-                    // pre-existing subscription to the same topic tracked.
-                    HashSet<string> seenTopics = new(StringComparer.Ordinal);
-                    for (int i = 0; i < builder.Count;)
-                    {
-                        if (seenTopics.Add(builder[i]))
-                        {
-                            i++;
-                        }
-                        else
-                        {
-                            builder.RemoveAt(i);
-                        }
                     }
                 });
 
@@ -571,14 +598,19 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
         /// the UNSUBSCRIBE is not retried. Check the reason code of each item in <see cref="MqttUnsubscribeAck.Items"/> to
         /// find out which topics IoT hub unsubscribed this device from. Topics whose reason code is
         /// <see cref="MqttClientUnsubscribeReasonCode.Success"/> or
-        /// <see cref="MqttClientUnsubscribeReasonCode.NoSubscriptionExisted"/> stop being tracked as subscribed. Any other
+        /// <see cref="MqttClientUnsubscribeReasonCode.NoSubscriptionExisted"/> stop being tracked as subscribed, along with
+        /// any other tracked topic that is the same topic filter once its <see cref="IConnectionClient.DeviceIdPlaceholder"/>
+        /// is replaced (for example, both "foo/{deviceId}" and "foo/" followed by this device's ID), since IoT hub holds a
+        /// single subscription for them. Any other
         /// topic stays tracked, so it keeps being delivered and is re-subscribed to when the connection is re-established.
         /// </description></item>
         /// <item><description>
         /// <b>A deliberate disconnection by the application.</b> If <see cref="AbstractConnectionClient.DisconnectAsync"/>
         /// has been called before this method sends the UNSUBSCRIBE (including while this method waits for an earlier
         /// subscribe or unsubscribe on this client to finish), this method throws a <see cref="NotSupportedException"/>
-        /// without sending anything, and the topics stay tracked as subscribed. If it is called while the UNSUBSCRIBE is
+        /// without sending anything, and the topics stay tracked as subscribed. If the application has connected the
+        /// connection client again by then, this method instead throws an <see cref="OperationCanceledException"/>
+        /// without sending anything, rather than changing the subscriptions of the new connection. If it is called while the UNSUBSCRIBE is
         /// awaiting its UNSUBACK, or while this method waits for a lost connection to be re-established, this method
         /// throws an <see cref="OperationCanceledException"/>.
         /// </description></item>
@@ -607,20 +639,17 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
             cancellationToken.ThrowIfCancellationRequested();
             EnsureConnected();
 
+            long connectionAbandonedCountWhenQueued = Interlocked.Read(ref _connectionAbandonedCount);
             await _subscriptionOperationLock.WaitAsync(cancellationToken);
             try
             {
-                // This client may have been disposed, or the connection client disconnected, while waiting for a prior operation to finish
-                ObjectDisposedException.ThrowIf(_isDisposed, this);
-                EnsureConnected();
-
                 // Keep tracking the topics until the UNSUBACK so publishes the service sends before then are still delivered.
                 // Meanwhile, a reconnection must not re-subscribe to them, or this UNSUBSCRIBE could be undone.
                 PendingUnsubscribe pendingUnsubscribe = new(unsubscribe.TopicFilters);
-                lock (_subscribedCustomTopicsLock)
-                {
-                    _pendingUnsubscribe = pendingUnsubscribe;
-                }
+                await AdmitSubscriptionOperationAsync(
+                    connectionAbandonedCountWhenQueued,
+                    () => _pendingUnsubscribe = pendingUnsubscribe,
+                    cancellationToken);
 
                 MqttUnsubscribeAck? unsuback = null;
                 try
@@ -633,13 +662,17 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                     // cannot re-subscribe to a topic that this UNSUBSCRIBE removed and then stop tracking it.
                     lock (_subscribedCustomTopicsLock)
                     {
-                        UpdateSubscribedTopics((builder, _) =>
+                        UpdateTrackedTopics(() =>
                         {
+                            // Topics are matched as IoT hub sees them, with any placeholder replaced, since a different
+                            // tracked topic may stand for the same subscription.
+                            string? deviceId = _connection.GetCurrentConnectionContext()?.DeviceId;
+
                             // A reconnection without a resumed session that skipped these topics left them unsubscribed on
                             // the service, whatever the outcome of this UNSUBSCRIBE, so stop tracking them.
                             if (pendingUnsubscribe.WasSkippedByResubscription)
                             {
-                                builder.RemoveAll(pendingUnsubscribe.Topics.Contains);
+                                StopTrackingTopicsMatching(pendingUnsubscribe.Topics, deviceId);
                             }
 
                             if (unsuback == null)
@@ -647,18 +680,24 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                                 return;
                             }
 
+                            HashSet<string> unsubscribedTopics = new(StringComparer.Ordinal);
                             int index = 0;
                             foreach (var unsubackItem in unsuback.Items)
                             {
                                 // NoSubscriptionExisted means the service no longer considers this client subscribed, so stop tracking it too
                                 if (unsubackItem.ReasonCode == MqttClientUnsubscribeReasonCode.Success || unsubackItem.ReasonCode == MqttClientUnsubscribeReasonCode.NoSubscriptionExisted)
                                 {
-                                    string trackedTopic = GetTrackedTopic(unsubscribe.TopicFilters, unsuback.Items.Count, index, unsubackItem.TopicFilter);
-                                    builder.RemoveAll(subscribedTopic => subscribedTopic == trackedTopic);
+                                    unsubscribedTopics.Add(GetTrackedTopic(unsubscribe.TopicFilters, unsuback.Items.Count, index, unsubackItem.TopicFilter));
+                                    if (!string.IsNullOrEmpty(unsubackItem.TopicFilter))
+                                    {
+                                        unsubscribedTopics.Add(unsubackItem.TopicFilter);
+                                    }
                                 }
 
                                 index++;
                             }
+
+                            StopTrackingTopicsMatching(unsubscribedTopics, deviceId);
                         });
 
                         _pendingUnsubscribe = null;
@@ -703,7 +742,124 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                 || reasonCode == MqttClientSubscribeReasonCode.GrantedQoS2;
         }
 
-        private void UpdateSubscribedTopics(Action<ImmutableList<string>.Builder, ImmutableDictionary<string, MqttQualityOfServiceLevel>.Builder> update)
+        // Waits for any re-subscription upon reconnecting that is in flight to be acknowledged, so that it cannot reach IoT
+        // hub after this operation and undo it, then admits this operation by running admit within UpdateTrackedTopics.
+        // Throws if this client was disposed, or the connection client disconnected or gave up on its connection, since
+        // this operation was queued.
+        private async Task AdmitSubscriptionOperationAsync(long connectionAbandonedCountWhenQueued, Action admit, CancellationToken cancellationToken)
+        {
+            while (true)
+            {
+                Task presenceSubscribesSettled;
+                lock (_subscribedCustomTopicsLock)
+                {
+                    // This client may have been disposed, or the connection client disconnected, while waiting for a prior operation to finish
+                    ObjectDisposedException.ThrowIf(_isDisposed, this);
+                    EnsureConnected();
+
+                    // An operation queued for a connection that the application has since disconnected (and possibly
+                    // reconnected) must not change the subscriptions of a later connection.
+                    if (Interlocked.Read(ref _connectionAbandonedCount) != connectionAbandonedCountWhenQueued)
+                    {
+                        // Like operations that were waiting for the connection, carry the fault (if any) that ended it
+                        throw new OperationCanceledException(
+                            "The connection client was disconnected, or gave up on its connection, while this operation was queued.",
+                            _lastConnectionAbandonedReason?.InnerException);
+                    }
+
+                    if (_inFlightPresenceSubscribes.Count == 0)
+                    {
+                        UpdateTrackedTopics(admit);
+                        return;
+                    }
+
+                    presenceSubscribesSettled = _presenceSubscribesSettled.Task;
+                }
+
+                await presenceSubscribesSettled.WaitAsync(cancellationToken);
+            }
+        }
+
+        private void HandleConnectionAbandoned(Exception reason)
+        {
+            _lastConnectionAbandonedReason = reason;
+            Interlocked.Increment(ref _connectionAbandonedCount);
+        }
+
+        private static TaskCompletionSource CreateCompletedSource()
+        {
+            TaskCompletionSource source = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            source.SetResult();
+            return source;
+        }
+
+        // Must be called under _subscribedCustomTopicsLock, from within UpdateTrackedTopics
+        private TrackedTopic GetOrAddTrackedTopic(string topic, MqttQualityOfServiceLevel qos)
+        {
+            if (!_trackedTopics.TryGetValue(topic, out TrackedTopic? trackedTopic))
+            {
+                trackedTopic = new TrackedTopic { Qos = qos, RequestedQos = qos };
+                _trackedTopics.Add(topic, trackedTopic);
+                _trackedTopicOrder.Add(topic);
+            }
+
+            return trackedTopic;
+        }
+
+        // Must be called under _subscribedCustomTopicsLock, from within UpdateTrackedTopics
+        private void SettlePendingSubscribes(MqttSubscribe subscribe)
+        {
+            foreach (var topicFilter in subscribe.TopicFilters)
+            {
+                if (_trackedTopics.TryGetValue(topicFilter.Topic, out TrackedTopic? trackedTopic) && trackedTopic.PendingSubscribes > 0)
+                {
+                    trackedTopic.PendingSubscribes--;
+                }
+            }
+        }
+
+        // Must be called under _subscribedCustomTopicsLock, from within UpdateTrackedTopics. Stops tracking as subscribed
+        // every topic that is, or resolves with this device's ID to the same topic filter as, one of the given topics.
+        private void StopTrackingTopicsMatching(IEnumerable<string> topics, string? deviceId)
+        {
+            foreach (string topic in topics)
+            {
+                string resolvedTopic = ResolveTopic(topic, deviceId);
+                foreach (var trackedTopic in _trackedTopics)
+                {
+                    if (trackedTopic.Key == topic || ResolveTopic(trackedTopic.Key, deviceId) == resolvedTopic)
+                    {
+                        trackedTopic.Value.IsConfirmed = false;
+                    }
+                }
+            }
+        }
+
+        // Must be called under _subscribedCustomTopicsLock
+        private bool IsPendingUnsubscribe(string topic, string? deviceId)
+        {
+            if (_pendingUnsubscribe == null)
+            {
+                return false;
+            }
+
+            if (_pendingUnsubscribe.Topics.Contains(topic))
+            {
+                return true;
+            }
+
+            string resolvedTopic = ResolveTopic(topic, deviceId);
+            return _pendingUnsubscribe.Topics.Any(pendingTopic => ResolveTopic(pendingTopic, deviceId) == resolvedTopic);
+        }
+
+        private static string ResolveTopic(string topic, string? deviceId)
+        {
+            return deviceId == null
+                ? topic
+                : topic.Replace(IConnectionClient.DeviceIdPlaceholder, deviceId, StringComparison.Ordinal);
+        }
+
+        private void UpdateTrackedTopics(Action update)
         {
             lock (_subscribedCustomTopicsLock)
             {
@@ -713,16 +869,37 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                     return;
                 }
 
-                var builder = _subscribedCustomTopics.ToBuilder();
-                var qosBuilder = _subscribedCustomTopicQos.ToBuilder();
-                update(builder, qosBuilder);
+                update();
 
-                // Forget the QoS of topics that are no longer tracked at all
-                HashSet<string> trackedTopics = new(builder, StringComparer.Ordinal);
-                qosBuilder.RemoveRange(qosBuilder.Keys.Where(topic => !trackedTopics.Contains(topic)).ToList());
+                // Forget topics that are neither subscribed to nor being subscribed to
+                for (int i = 0; i < _trackedTopicOrder.Count;)
+                {
+                    if (_trackedTopics[_trackedTopicOrder[i]].IsTracked)
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        _trackedTopics.Remove(_trackedTopicOrder[i]);
+                        _trackedTopicOrder.RemoveAt(i);
+                    }
+                }
 
-                _subscribedCustomTopics = builder.ToImmutable();
-                _subscribedCustomTopicQos = qosBuilder.ToImmutable();
+                _subscribedCustomTopics = _trackedTopicOrder.ToImmutableList();
+            }
+        }
+
+        // Must be called under _subscribedCustomTopicsLock
+        private void SettlePresenceSubscribe(IReadOnlyList<MqttTopicFilter> topicFilters, out long[]? grantVersions)
+        {
+            if (!_inFlightPresenceSubscribes.Remove(topicFilters, out grantVersions))
+            {
+                return;
+            }
+
+            if (_inFlightPresenceSubscribes.Count == 0)
+            {
+                _presenceSubscribesSettled.TrySetResult();
             }
         }
 
@@ -735,28 +912,39 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                     return Array.Empty<MqttTopicFilter>();
                 }
 
+                string? deviceId = _connection.GetCurrentConnectionContext()?.DeviceId;
                 List<MqttTopicFilter> topicFilters = new();
-                HashSet<string> addedTopics = new(StringComparer.Ordinal);
-                foreach (string topic in _subscribedCustomTopics)
+                List<long> grantVersions = new();
+                foreach (string topic in _trackedTopicOrder)
                 {
-                    if (_pendingUnsubscribe != null && _pendingUnsubscribe.Topics.Contains(topic))
+                    if (IsPendingUnsubscribe(topic, deviceId))
                     {
                         // A resumed session still holds this subscription, so only the UNSUBACK may stop it being tracked.
                         if (!isSessionPresent)
                         {
-                            _pendingUnsubscribe.WasSkippedByResubscription = true;
+                            _pendingUnsubscribe!.WasSkippedByResubscription = true;
                         }
 
                         continue;
                     }
 
-                    if (addedTopics.Add(topic))
+                    // A topic whose SUBSCRIBE is in flight is re-subscribed to with the QoS it requests, since that
+                    // SUBSCRIBE may have been lost with the connection.
+                    TrackedTopic trackedTopic = _trackedTopics[topic];
+                    MqttQualityOfServiceLevel qos = trackedTopic.PendingSubscribes > 0 ? trackedTopic.RequestedQos : trackedTopic.Qos;
+                    topicFilters.Add(new MqttTopicFilter(topic, qos));
+                    grantVersions.Add(trackedTopic.GrantVersion);
+                }
+
+                if (topicFilters.Count > 0)
+                {
+                    // Subscribe and unsubscribe operations wait until this is acknowledged (or abandoned)
+                    if (_inFlightPresenceSubscribes.Count == 0)
                     {
-                        MqttQualityOfServiceLevel qos = _subscribedCustomTopicQos.TryGetValue(topic, out MqttQualityOfServiceLevel trackedQos)
-                            ? trackedQos
-                            : MqttQualityOfServiceLevel.AtLeastOnce;
-                        topicFilters.Add(new MqttTopicFilter(topic, qos));
+                        _presenceSubscribesSettled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     }
+
+                    _inFlightPresenceSubscribes[topicFilters] = grantVersions.ToArray();
                 }
 
                 return topicFilters;
@@ -765,28 +953,94 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
 
         void IDevicePresenceSubscriptionSource.OnDevicePresenceSubscribeCompleted(IReadOnlyList<MqttTopicFilter> topicFilters, IReadOnlyList<MqttSubscribeAckItem> results, bool isSessionPresent)
         {
-            List<string> rejectedTopics = new();
-            for (int i = 0; i < topicFilters.Count; i++)
+            lock (_subscribedCustomTopicsLock)
             {
-                if (!IsGranted(results[i].ReasonCode))
+                SettlePresenceSubscribe(topicFilters, out long[]? grantVersions);
+                if (grantVersions == null)
                 {
-                    // A rejected replacement SUBSCRIBE does not remove the subscription a resumed session still holds,
-                    // so keep tracking the topic to keep delivering and acknowledging its messages.
-                    if (isSessionPresent)
-                    {
-                        Trace.TraceWarning("IoT hub rejected re-subscribing to custom topic {0} upon reconnecting with reason code {1}. The resumed session's existing subscription to it is kept.", topicFilters[i].Topic, results[i].ReasonCode);
-                        continue;
-                    }
-
-                    Trace.TraceWarning("IoT hub rejected re-subscribing to custom topic {0} upon reconnecting with reason code {1}. It is no longer subscribed to.", topicFilters[i].Topic, results[i].ReasonCode);
-                    rejectedTopics.Add(topicFilters[i].Topic);
+                    // Not collected by this client, or this client has since been disposed
+                    return;
                 }
-            }
 
-            if (rejectedTopics.Count > 0)
-            {
-                UpdateSubscribedTopics((builder, _) => builder.RemoveAll(rejectedTopics.Contains));
+                UpdateTrackedTopics(() =>
+                {
+                    for (int i = 0; i < topicFilters.Count && i < results.Count; i++)
+                    {
+                        string topic = topicFilters[i].Topic;
+                        _trackedTopics.TryGetValue(topic, out TrackedTopic? trackedTopic);
+
+                        // A subscribe to this topic that was granted after this re-subscription was collected is newer, so
+                        // this result must not change the topic's tracking.
+                        bool isSuperseded = trackedTopic != null && trackedTopic.GrantVersion != grantVersions[i];
+
+                        if (IsGranted(results[i].ReasonCode))
+                        {
+                            if (!isSuperseded)
+                            {
+                                // Recorded independently of any subscribe to this topic still in flight, which then stays
+                                // tracked even if that subscribe fails.
+                                trackedTopic ??= GetOrAddTrackedTopic(topic, topicFilters[i].QualityOfServiceLevel);
+                                trackedTopic.IsConfirmed = true;
+                                trackedTopic.Qos = topicFilters[i].QualityOfServiceLevel;
+                            }
+
+                            continue;
+                        }
+
+                        // A rejected replacement SUBSCRIBE does not remove the subscription a resumed session still holds,
+                        // so keep tracking the topic to keep delivering and acknowledging its messages.
+                        if (isSessionPresent)
+                        {
+                            Trace.TraceWarning("IoT hub rejected re-subscribing to custom topic {0} upon reconnecting with reason code {1}. The resumed session's existing subscription to it is kept.", topic, results[i].ReasonCode);
+                            continue;
+                        }
+
+                        if (trackedTopic == null)
+                        {
+                            Trace.TraceWarning("IoT hub rejected re-subscribing to custom topic {0} upon reconnecting with reason code {1}. It is no longer subscribed to.", topic, results[i].ReasonCode);
+                            continue;
+                        }
+
+                        if (isSuperseded)
+                        {
+                            Trace.TraceWarning("IoT hub rejected re-subscribing to custom topic {0} upon reconnecting with reason code {1}. A later subscribe to it was already granted, so it stays subscribed to.", topic, results[i].ReasonCode);
+                            continue;
+                        }
+
+                        Trace.TraceWarning("IoT hub rejected re-subscribing to custom topic {0} upon reconnecting with reason code {1}. It is no longer subscribed to unless a subscribe to it in flight is granted.", topic, results[i].ReasonCode);
+                        trackedTopic.IsConfirmed = false;
+                    }
+                });
             }
+        }
+
+        void IDevicePresenceSubscriptionSource.OnDevicePresenceSubscribeAbandoned(IReadOnlyList<MqttTopicFilter> topicFilters)
+        {
+            lock (_subscribedCustomTopicsLock)
+            {
+                SettlePresenceSubscribe(topicFilters, out _);
+            }
+        }
+
+        // The subscription state of a topic this client tracks. Guarded by _subscribedCustomTopicsLock.
+        private sealed class TrackedTopic
+        {
+            // The number of subscribe operations to this topic in flight
+            public int PendingSubscribes { get; set; }
+
+            // Whether IoT hub has granted a subscription to this topic that has not been removed since
+            public bool IsConfirmed { get; set; }
+
+            // The QoS that IoT hub most recently granted this topic with, or that it was first requested with
+            public MqttQualityOfServiceLevel Qos { get; set; }
+
+            // The QoS that the latest subscribe operation to this topic requested
+            public MqttQualityOfServiceLevel RequestedQos { get; set; }
+
+            // Increases every time a subscribe operation to this topic is granted
+            public long GrantVersion { get; set; }
+
+            public bool IsTracked => PendingSubscribes > 0 || IsConfirmed;
         }
 
         // The topics of the unsubscribe currently in flight, and whether a reconnection has skipped re-subscribing to them
@@ -811,7 +1065,10 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
         /// Safe to call multiple times and concurrently with other operations on this client. Once this returns, no new
         /// <see cref="CustomTopicPublishReceivedAsync"/> invocations will start, but invocations already in progress are not
         /// waited on. Subscribe/unsubscribe operations already in flight will complete, but will no longer update
-        /// <see cref="GetSubscribedTopics"/>.
+        /// <see cref="GetSubscribedTopics"/>. When <paramref name="disposing"/> is false, the connection client stays open,
+        /// so received publishes this client had not finished delivering are acknowledged without being delivered (once
+        /// any handler already running on them finishes) rather than being left unacknowledged. When it is true, they are
+        /// not acknowledged. See <see cref="CustomTopicPublishReceivedAsync"/>.
         /// </remarks>
         public void Dispose(bool disposing)
         {
@@ -824,13 +1081,20 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
 
                 // Mark disposed before touching the connection so the publish received handler stops delivering to the user
                 // (and stops acknowledging on a connection that is about to be disposed)
+                _isConnectionDisposed = disposing;
                 _isDisposed = true;
+                _trackedTopics.Clear();
+                _trackedTopicOrder.Clear();
                 _subscribedCustomTopics = ImmutableList<string>.Empty;
-                _subscribedCustomTopicQos = ImmutableDictionary<string, MqttQualityOfServiceLevel>.Empty;
+
+                // Operations waiting on a re-subscription fail as disposed rather than wait for it
+                _inFlightPresenceSubscribes.Clear();
+                _presenceSubscribesSettled.TrySetResult();
             }
 
             (_connection as AbstractConnectionClient)?.RemoveDevicePresenceSubscriptionSource(this);
             _connection.PublishReceivedAsync -= HandleReceivedMqttPublish;
+            _connection.ConnectionAbandoned -= HandleConnectionAbandoned;
 
             if (disposing)
             {
@@ -889,9 +1153,19 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                     // Not awaited: the underlying MQTT client reports a lost connection, and so reconnects, only once received
                     // publish handlers return, so a handler waiting here for a reconnection would wait forever. Acknowledged
                     // by the connection layer only once delivered.
-                    Func<Task> acknowledgeAsync = args.DeferAcknowledgement();
                     lock (_publishDeliveryLock)
                     {
+                        // IoT hub does not hold back QoS 0 publishes for a slow receiver, so bound the queue by dropping
+                        // them. QoS 1 publishes are bounded by IoT hub's limit on unacknowledged publishes.
+                        if (args.Publish.QualityOfServiceLevel == MqttQualityOfServiceLevel.AtMostOnce
+                            && Volatile.Read(ref _queuedPublishDeliveryCount) >= MaxQueuedPublishDeliveries)
+                        {
+                            Trace.TraceWarning("Dropped a QoS 0 publish on custom topic {0} because {1} publishes are already queued for delivery to CustomTopicPublishReceivedAsync.", args.Publish.Topic, MaxQueuedPublishDeliveries);
+                            return Task.CompletedTask;
+                        }
+
+                        Interlocked.Increment(ref _queuedPublishDeliveryCount);
+                        Func<Task> acknowledgeAsync = args.DeferAcknowledgement();
                         _lastPublishDelivery = DeliverPublishAfterAsync(_lastPublishDelivery, args, acknowledgeAsync);
                     }
 
@@ -905,37 +1179,55 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
 
         // Delivers a publish once the previous delivery finishes, so that publishes reach the handlers one at a time and in
         // the order they were received, off the underlying MQTT client's receive path, then releases its acknowledgement.
-        // Skipped, and not acknowledged, once this client is disposed. Never faults.
+        // Skipped once this client is disposed, and then acknowledged only if the connection was not disposed with it. Never faults.
         private async Task DeliverPublishAfterAsync(Task previousDelivery, MqttPublishReceivedEventArgs args, Func<Task> acknowledgeAsync)
         {
             await previousDelivery;
 
             try
             {
-                await Task.Run(() =>
+                try
                 {
-                    lock (_subscribedCustomTopicsLock)
+                    await Task.Run(() =>
                     {
-                        // Read and invoke the event under the disposal lock so disposal cannot return between the check and callback start.
-                        return _isDisposed ? Task.CompletedTask : _customTopicPublishReceived.InvokeAsync(args, InvokePublishHandlerUnlessDisposedAsync);
+                        lock (_subscribedCustomTopicsLock)
+                        {
+                            // Read and invoke the event under the disposal lock so disposal cannot return between the check and callback start.
+                            return _isDisposed ? Task.CompletedTask : _customTopicPublishReceived.InvokeAsync(args, InvokePublishHandlerUnlessDisposedAsync);
+                        }
+                    });
+                }
+                catch (Exception e)
+                {
+                    Trace.TraceError("A custom topic publish handler threw an exception. {0}", e);
+                }
+
+                // The user's handlers may have run long enough for this client (and possibly the connection) to be disposed
+                if (_isDisposed)
+                {
+                    if (_isConnectionDisposed)
+                    {
+                        Trace.TraceWarning("Did not acknowledge a custom topic publish because the custom topics client was disposed. IoT hub delivers it again on a later connection.");
+                        return;
                     }
-                });
+
+                    // The connection stays open, so release the acknowledgement rather than leave the publish occupying
+                    // IoT hub's window of unacknowledged publishes for the rest of the connection.
+                    Trace.TraceWarning("Acknowledged a custom topic publish that may not have been delivered to every handler because the custom topics client was disposed.");
+                }
+
+                // Acknowledged even if a handler threw: a device cannot reject a publish over MQTT, so withholding the
+                // acknowledgement would only make IoT hub deliver it again.
+                await acknowledgeAsync();
             }
             catch (Exception e)
             {
-                Trace.TraceError("A custom topic publish handler threw an exception. {0}", e);
+                Trace.TraceError("Failed to acknowledge a custom topic publish. {0}", e);
             }
-
-            // The user's handlers may have run long enough for this client (and possibly the connection) to be disposed
-            if (_isDisposed)
+            finally
             {
-                Trace.TraceWarning("Did not acknowledge a custom topic publish because the custom topics client was disposed. IoT hub delivers it again on a later connection.");
-                return;
+                Interlocked.Decrement(ref _queuedPublishDeliveryCount);
             }
-
-            // Acknowledged even if a handler threw: a device cannot reject a publish over MQTT, so withholding the
-            // acknowledgement would only make IoT hub deliver it again.
-            await acknowledgeAsync();
         }
 
         private Task InvokePublishHandlerUnlessDisposedAsync(Func<Task> handler)

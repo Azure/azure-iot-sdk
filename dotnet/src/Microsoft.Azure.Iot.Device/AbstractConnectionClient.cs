@@ -267,6 +267,25 @@ namespace Microsoft.Azure.Iot.Device
             }
         }
 
+        /// <summary>
+        /// Tell each source that the SUBSCRIBE carrying its topic filters will not be acknowledged.
+        /// </summary>
+        /// <param name="requests">The requests whose filters were collected but whose results will not be reported.</param>
+        internal static void ReportDevicePresenceSubscriptionsAbandoned(IReadOnlyList<DevicePresenceSubscriptionRequest> requests)
+        {
+            foreach (DevicePresenceSubscriptionRequest request in requests)
+            {
+                try
+                {
+                    request.Source.OnDevicePresenceSubscribeAbandoned(request.TopicFilters);
+                }
+                catch (Exception e)
+                {
+                    Trace.TraceError("A feature client failed to process an abandoned re-subscription to its topics. {0}", e);
+                }
+            }
+        }
+
         internal bool _isDisposed = false;
         private bool _isUserSuppliedMqttClient = false;
 

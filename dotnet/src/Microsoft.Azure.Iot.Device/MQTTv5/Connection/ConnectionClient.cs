@@ -267,12 +267,15 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
             // Subscribe-elide: skip the SUBSCRIBE only when the resumed session is known to still hold the subscriptions.
             if (!elideSubscribe)
             {
+                // Feature clients' subscriptions (such as custom topics) were lost with the session, so they are
+                // re-established in the same SUBSCRIBE as the devicebound topic. They are collected only once the
+                // SUBSCRIBE is about to be sent, so that it reflects every subscribe/unsubscribe made before then.
+                // Their sources are always told how it ended, so that they can hold back their own subscription
+                // operations until then.
+                IReadOnlyList<DevicePresenceSubscriptionRequest> featureSubscriptions = Array.Empty<DevicePresenceSubscriptionRequest>();
+                bool featureSubscriptionResultsReported = false;
                 try
                 {
-                    // Feature clients' subscriptions (such as custom topics) were lost with the session, so they are
-                    // re-established in the same SUBSCRIBE as the devicebound topic. They are collected only once the
-                    // SUBSCRIBE is about to be sent, so that it reflects every subscribe/unsubscribe made before then.
-                    IReadOnlyList<DevicePresenceSubscriptionRequest> featureSubscriptions = Array.Empty<DevicePresenceSubscriptionRequest>();
                     int sentTopicFilterCount = 0;
                     var suback = await connection.BuildAndSubscribeAsync(
                         ConnectionEndpoint.IotHub,
@@ -324,6 +327,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
                     }
 
                     subscriptionSourceOwner.MarkDevicePresenceSubscribed();
+                    featureSubscriptionResultsReported = true;
                     ReportDevicePresenceSubscriptionResults(featureSubscriptions, suback.Items.Skip(1).ToList(), connack.IsSessionPresent);
                 }
                 catch (Exception e) when (!cancellationToken.IsCancellationRequested)
@@ -331,6 +335,13 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
                     Trace.TraceWarning("Exception thrown while subscribing to devicebound topic. Attempting connection again... {0}", e);
                     await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
                     return;
+                }
+                finally
+                {
+                    if (!featureSubscriptionResultsReported)
+                    {
+                        ReportDevicePresenceSubscriptionsAbandoned(featureSubscriptions);
+                    }
                 }
             }
 

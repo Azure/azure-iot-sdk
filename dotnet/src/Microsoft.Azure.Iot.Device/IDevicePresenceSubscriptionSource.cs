@@ -40,6 +40,15 @@ namespace Microsoft.Azure.Iot.Device
         /// may still be in place.
         /// </param>
         void OnDevicePresenceSubscribeCompleted(IReadOnlyList<MqttTopicFilter> topicFilters, IReadOnlyList<MqttSubscribeAckItem> results, bool isSessionPresent);
+
+        /// <summary>
+        /// Called instead of <see cref="OnDevicePresenceSubscribeCompleted"/> when the SUBSCRIBE that carried the filters
+        /// returned by <see cref="GetDevicePresenceTopicFilters"/> will not be acknowledged (for example, because the
+        /// connection was lost or the presence flow was canceled). Exactly one of the two is called for every non-empty
+        /// list of filters that <see cref="GetDevicePresenceTopicFilters"/> returns.
+        /// </summary>
+        /// <param name="topicFilters">The filters as returned by <see cref="GetDevicePresenceTopicFilters"/>.</param>
+        void OnDevicePresenceSubscribeAbandoned(IReadOnlyList<MqttTopicFilter> topicFilters);
     }
 
     /// <summary>
