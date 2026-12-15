@@ -16,7 +16,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         /// <summary>
         /// The MQTT 5 protocol version that this SDK implements, sent as the "api-version" key of the CONNECT user name.
         /// </summary>
-        // TODO: The service has not decided the protocol 2.0 api-version value yet. Replace this placeholder once it has.
+        // TODO: The service has not decided the protocol 2.0 api-version value yet. This is a tentative value
         internal const string ProtocolApiVersion = "2027-01-01";
 
         /// <summary>
