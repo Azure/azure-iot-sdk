@@ -453,7 +453,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
         /// reports through <see cref="AbstractConnectionClient.ConnectionFaultedAsync"/>) while this method waits for the
         /// connection, this method stops waiting. It throws an <see cref="OperationCanceledException"/> whose
         /// <see cref="Exception.InnerException"/> is the <see cref="DeviceException"/>         that describes the fault, and this
-                /// request leaves <see cref="GetSubscribedTopics"/> as it was. Calls made after such a fault fail without waiting, until the
+        /// request leaves <see cref="GetSubscribedTopics"/> as it was. Calls made after such a fault fail without waiting, until the
         /// application connects the connection client again.
         /// </description></item>
         /// <item><description>
