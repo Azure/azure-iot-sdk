@@ -271,7 +271,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
             }
         }
 
-        [Fact(Timeout = 2 * Setup.TestTimeoutMilliseconds)]
+        [Fact(Timeout = Setup.TestTimeoutMilliseconds + Setup.DeviceConnectionTimeoutMilliseconds)]
         public async Task TestReconnectAfterMissingDesiredUpdateDeliversNewerSnapshot()
         {
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -301,7 +301,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
             }
         }
 
-        [Fact(Timeout = 2 * Setup.TestTimeoutMilliseconds)]
+        [Fact(Timeout = Setup.TestTimeoutMilliseconds + Setup.DeviceConnectionTimeoutMilliseconds)]
         public async Task TestReconnectWithUnchangedDesiredPropertiesRaisesNoSnapshot()
         {
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -364,7 +364,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
             }
         }
 
-        [Fact(Timeout = 2 * Setup.TestTimeoutMilliseconds)]
+        [Fact(Timeout = Setup.TestTimeoutMilliseconds + Setup.DeviceConnectionTimeoutMilliseconds)]
         public async Task TestPullModeGetsNoDesiredPropertiesOnConnectAndReceivesNoPatches()
         {
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;

@@ -617,6 +617,37 @@ static void oversized_step_details_are_refused(void** state)
   assert_int_equal(len, 0);
 }
 
+/* extendedResultCodes must be comma-separated unsigned hex int32 without a
+ * "0x" prefix: an empty or otherwise malformed value is kept off the wire. */
+static void extended_result_codes_must_be_comma_separated_hex(void** state)
+{
+  (void)state;
+  uint8_t buf[512];
+  az_iot_su_report report = { 0 };
+  report.workflow_id = "wf-1";
+  report.outcome = AZ_IOT_SU_OUTCOME_FAILED;
+  report.failure_origin = AZ_IOT_SU_FAILURE_ORIGIN_AGENT_CORE;
+  report.result_code = -1;
+
+  static const char* const rejected[]
+      = { "", "0x80000001", "123456789", ",0", "0,", "0,,1", "0 ", "g" };
+  for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); ++i)
+  {
+    report.extended_result_codes = rejected[i];
+    size_t len = 1;
+    assert_int_equal(
+        az_iot_su__build_report_request(&report, buf, sizeof(buf), &len), AZ_IOT_ERR_INVALID_ARG);
+    assert_int_equal(len, 0);
+  }
+
+  static const char* const accepted[] = { "0", "80000001", "FFFFFFFF", "80000001,0,aBc" };
+  for (size_t i = 0; i < sizeof(accepted) / sizeof(accepted[0]); ++i)
+  {
+    report.extended_result_codes = accepted[i];
+    assert_int_equal(az_iot_su__build_report_request(&report, buf, sizeof(buf), NULL), AZ_IOT_OK);
+  }
+}
+
 static void report_without_a_workflow_id_is_rejected(void** state)
 {
   (void)state;
@@ -1621,6 +1652,7 @@ int main(void)
     cmocka_unit_test(report_drops_installed_update_id_when_absent),
     cmocka_unit_test(outcome_and_failure_origin_must_agree),
     cmocka_unit_test(report_without_a_workflow_id_is_rejected),
+    cmocka_unit_test(extended_result_codes_must_be_comma_separated_hex),
     cmocka_unit_test(oversized_step_details_are_refused),
     cmocka_unit_test(an_offered_update_is_captured_verbatim),
     cmocka_unit_test(no_update_is_success_whether_absent_or_null),

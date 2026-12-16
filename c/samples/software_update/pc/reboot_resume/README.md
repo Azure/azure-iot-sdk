@@ -100,6 +100,15 @@ builds the same sample in `az_mqtt/` next to that binary ([adapters](../../../RE
 Size the storage behind `persist_workflow_state_fn` for `AZ_IOT_SU_STATE_BLOB_MAX_SIZE(max_update_size,
 result_details_size, max_related_files)` bytes.
 
+## Verified in CI
+
+The pipeline `ci-c-e2e-adu` runs this sample on Linux and Windows with each MQTT adapter against
+a regular-route offer, deployed to its device once it has registered; a second run resumes the workflow after the simulated reboot, and requires that the service record the update as succeeded for the device: see
+[Software updates samples](../../../../docs/eng/end-to-end-tests.md#software-updates-samples). That
+build has the pipeline hooks (`AZ_IOT_BUILD_SAMPLES_WITH_PIPELINE_HOOKS=ON`), so the sample stops once
+the update's final report is settled; in a build without them it runs as
+described above.
+
 ## Where to look in `main.c`
 
 | What | Where |
