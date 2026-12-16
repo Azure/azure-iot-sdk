@@ -187,6 +187,24 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         Task<MqttSubscribeAck> SubscribeAsync(MqttSubscribe subscribe, CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Identifies the connection that an operation sent now is sent over, or null if it is not known. It increases each
+        /// time a connection is lost, so an operation sent over an earlier connection has a lower value.
+        /// </summary>
+        internal long? ConnectionGeneration => null;
+
+        /// <summary>
+        /// Like <see cref="SubscribeAsync(MqttSubscribe, CancellationToken)"/>, but just before each attempt is sent,
+        /// <paramref name="onSending"/> is passed the <see cref="ConnectionGeneration"/> of the connection it is sent over.
+        /// </summary>
+        /// <remarks>
+        /// Connection clients that do not know the connection an attempt is sent over never call <paramref name="onSending"/>.
+        /// </remarks>
+        internal Task<MqttSubscribeAck> SubscribeAsync(MqttSubscribe subscribe, Action<long> onSending, CancellationToken cancellationToken)
+        {
+            return SubscribeAsync(subscribe, cancellationToken);
+        }
+
+        /// <summary>
         /// Send an UNSUBSCRIBE to IoT hub. Any <see cref="DeviceIdPlaceholder"/> in a topic filter is replaced with the
         /// device's current ID when it is sent.
         /// </summary>
@@ -201,6 +219,18 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         /// reason code(s) to see whether IoT hub accepted the request.
         /// </returns>
         Task<MqttUnsubscribeAck> UnsubscribeAsync(MqttUnsubscribe unsubscribe, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Like <see cref="UnsubscribeAsync(MqttUnsubscribe, CancellationToken)"/>, but just before each attempt is sent,
+        /// <paramref name="onSending"/> is passed the <see cref="ConnectionGeneration"/> of the connection it is sent over.
+        /// </summary>
+        /// <remarks>
+        /// Connection clients that do not know the connection an attempt is sent over never call <paramref name="onSending"/>.
+        /// </remarks>
+        internal Task<MqttUnsubscribeAck> UnsubscribeAsync(MqttUnsubscribe unsubscribe, Action<long> onSending, CancellationToken cancellationToken)
+        {
+            return UnsubscribeAsync(unsubscribe, cancellationToken);
+        }
 
         /// <remarks>
         /// Every handler is invoked and awaited in the order it was added, even if an earlier one throws.
