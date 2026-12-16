@@ -98,6 +98,9 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
         // Writers must hold _subscribedCustomTopicsLock.
         private volatile ImmutableList<string> _subscribedCustomTopics = ImmutableList<string>.Empty;
 
+        // Includes in-flight presence filters even if their original subscribe has stopped tracking them.
+        private volatile ImmutableList<string> _receiveMatchingTopics = ImmutableList<string>.Empty;
+
         private readonly object _subscribedCustomTopicsLock = new();
 
         // Guards admitting publish handlers to start, and disposing, so that no handler starts once disposal returns. Never
@@ -136,10 +139,13 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
         // _subscribedCustomTopicsLock.
         private long _sessionNumber;
 
+        // Incremented when the hub identity changes, independently of whether its MQTT session is resumed.
+        private long _identityGeneration;
+
         // The device presence SUBSCRIBEs carrying this client's topics that are in flight, each with the grant version of
         // each topic when it was collected, the connection generation if it was collected for a fresh session, and the
-        // session number of the session it was sent to. Guarded by _subscribedCustomTopicsLock.
-        private readonly Dictionary<IReadOnlyList<MqttTopicFilter>, (long[] GrantVersions, long? FreshSessionGeneration, long SessionNumber)> _inFlightPresenceSubscribes = new(ReferenceEqualityComparer.Instance);
+        // session number and hub identity generation it was sent to. Guarded by _subscribedCustomTopicsLock.
+        private readonly Dictionary<IReadOnlyList<MqttTopicFilter>, (long[] GrantVersions, long? FreshSessionGeneration, long SessionNumber, long IdentityGeneration)> _inFlightPresenceSubscribes = new(ReferenceEqualityComparer.Instance);
 
         // Completed whenever _inFlightPresenceSubscribes becomes empty. Guarded by _subscribedCustomTopicsLock.
         private TaskCompletionSource _presenceSubscribesSettled = CreateCompletedSource();
@@ -219,6 +225,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
             _connection = connection;
             _connection.PublishReceivedAsync += HandleReceivedMqttPublish;
             _connection.ConnectionAbandoned += HandleConnectionAbandoned;
+            _connection.HubIdentityChanged += HandleHubIdentityChanged;
 
             // Fold this client's subscriptions into the device presence flow so they are re-established upon reconnecting
             (_connection as AbstractConnectionClient)?.AddDevicePresenceSubscriptionSource(this);
@@ -510,10 +517,12 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                 // Track the requested topics before sending the SUBSCRIBE. The service may deliver publishes on a topic as soon
                 // as it grants the subscription, which can be before this client processes the SUBACK. Those publishes must
                 // still be delivered to the user (and acknowledged) rather than dropped.
+                long attemptIdentityGeneration = 0;
                 await AdmitSubscriptionOperationAsync(
                     connectionAbandonedCountWhenQueued,
                     () =>
                     {
+                        attemptIdentityGeneration = _identityGeneration;
                         foreach (var topicFilter in subscribe.TopicFilters)
                         {
                             TrackedTopic trackedTopic = GetOrAddTrackedTopic(topicFilter.Topic, topicFilter.QualityOfServiceLevel);
@@ -528,7 +537,14 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                 long? attemptGeneration = null;
                 try
                 {
-                    suback = await _connection.SubscribeAsync(subscribe, generation => attemptGeneration = generation, cancellationToken);
+                    suback = await _connection.SubscribeAsync(subscribe, generation =>
+                    {
+                        lock (_subscribedCustomTopicsLock)
+                        {
+                            attemptGeneration = generation;
+                            attemptIdentityGeneration = _identityGeneration;
+                        }
+                    }, cancellationToken);
                 }
                 catch
                 {
@@ -540,6 +556,11 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                 UpdateTrackedTopics(() =>
                 {
                     SettlePendingSubscribes(subscribe);
+
+                    if (attemptIdentityGeneration != _identityGeneration)
+                    {
+                        return;
+                    }
 
                     // A SUBSCRIBE sent on a connection older than the latest fresh session was granted by a session that no
                     // longer exists. Whether that fresh session holds the subscription is decided by re-subscribing upon
@@ -715,16 +736,34 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                 // Keep tracking the topics until the UNSUBACK so publishes the service sends before then are still delivered.
                 // Meanwhile, a reconnection must not re-subscribe to them, or this UNSUBSCRIBE could be undone.
                 PendingUnsubscribe pendingUnsubscribe = new(unsubscribe.TopicFilters);
+                long attemptIdentityGeneration = 0;
                 await AdmitSubscriptionOperationAsync(
                     connectionAbandonedCountWhenQueued,
-                    () => _pendingUnsubscribe = pendingUnsubscribe,
+                    () =>
+                    {
+                        _pendingUnsubscribe = pendingUnsubscribe;
+                        attemptIdentityGeneration = _identityGeneration;
+                    },
                     cancellationToken);
 
                 MqttUnsubscribeAck? unsuback = null;
                 long? attemptGeneration = null;
                 try
                 {
-                    unsuback = await _connection.UnsubscribeAsync(unsubscribe, generation => attemptGeneration = generation, cancellationToken);
+                    unsuback = await _connection.UnsubscribeAsync(unsubscribe, generation =>
+                    {
+                        lock (_subscribedCustomTopicsLock)
+                        {
+                            if (attemptIdentityGeneration != _identityGeneration)
+                            {
+                                pendingUnsubscribe.WasSkippedByResubscription = false;
+                                _pendingUnsubscribe = pendingUnsubscribe;
+                            }
+
+                            attemptGeneration = generation;
+                            attemptIdentityGeneration = _identityGeneration;
+                        }
+                    }, cancellationToken);
                 }
                 finally
                 {
@@ -734,6 +773,11 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                     {
                         UpdateTrackedTopics(() =>
                         {
+                            if (attemptIdentityGeneration != _identityGeneration)
+                            {
+                                return;
+                            }
+
                             // Topics are matched as IoT hub sees them, with any placeholder replaced, since a different
                             // tracked topic may stand for the same subscription.
                             string? deviceId = _connection.GetCurrentConnectionContext()?.DeviceId;
@@ -966,21 +1010,45 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                 }
 
                 _subscribedCustomTopics = _trackedTopicOrder.ToImmutableList();
+                UpdateReceiveMatchingTopics();
+            }
+        }
+
+        // Must be called under _subscribedCustomTopicsLock.
+        private void UpdateReceiveMatchingTopics()
+        {
+            _receiveMatchingTopics = _trackedTopicOrder
+                .Concat(_inFlightPresenceSubscribes
+                    .Where(entry => entry.Value.IdentityGeneration == _identityGeneration)
+                    .SelectMany(entry => entry.Key.Select(filter => filter.Topic)))
+                .Distinct(StringComparer.Ordinal)
+                .ToImmutableList();
+        }
+
+        private void HandleHubIdentityChanged()
+        {
+            lock (_subscribedCustomTopicsLock)
+            {
+                _identityGeneration++;
+                _sessionNumber++;
+                _pendingUnsubscribe = null;
+                UpdateReceiveMatchingTopics();
             }
         }
 
         // Must be called under _subscribedCustomTopicsLock
-        private void SettlePresenceSubscribe(IReadOnlyList<MqttTopicFilter> topicFilters, out long[]? grantVersions, out long? freshSessionGeneration, out long sessionNumber)
+        private void SettlePresenceSubscribe(IReadOnlyList<MqttTopicFilter> topicFilters, out long[]? grantVersions, out long? freshSessionGeneration, out long sessionNumber, out long identityGeneration)
         {
             if (!_inFlightPresenceSubscribes.Remove(topicFilters, out var presenceSubscribe))
             {
                 grantVersions = null;
                 freshSessionGeneration = null;
                 sessionNumber = 0;
+                identityGeneration = 0;
                 return;
             }
 
-            (grantVersions, freshSessionGeneration, sessionNumber) = presenceSubscribe;
+            (grantVersions, freshSessionGeneration, sessionNumber, identityGeneration) = presenceSubscribe;
 
             if (_inFlightPresenceSubscribes.Count == 0)
             {
@@ -1059,7 +1127,8 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                         _presenceSubscribesSettled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     }
 
-                    _inFlightPresenceSubscribes[topicFilters] = (grantVersions.ToArray(), freshSessionGeneration, _sessionNumber);
+                    _inFlightPresenceSubscribes[topicFilters] = (grantVersions.ToArray(), freshSessionGeneration, _sessionNumber, _identityGeneration);
+                    UpdateReceiveMatchingTopics();
                 }
 
                 return topicFilters;
@@ -1070,10 +1139,16 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
         {
             lock (_subscribedCustomTopicsLock)
             {
-                SettlePresenceSubscribe(topicFilters, out long[]? grantVersions, out long? freshSessionGeneration, out long sessionNumber);
+                SettlePresenceSubscribe(topicFilters, out long[]? grantVersions, out long? freshSessionGeneration, out long sessionNumber, out long identityGeneration);
                 if (grantVersions == null)
                 {
                     // Not collected by this client, or this client has since been disposed
+                    return;
+                }
+
+                if (identityGeneration != _identityGeneration)
+                {
+                    UpdateReceiveMatchingTopics();
                     return;
                 }
 
@@ -1145,7 +1220,8 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
         {
             lock (_subscribedCustomTopicsLock)
             {
-                SettlePresenceSubscribe(topicFilters, out _, out _, out _);
+                SettlePresenceSubscribe(topicFilters, out _, out _, out _, out _);
+                UpdateReceiveMatchingTopics();
             }
         }
 
@@ -1236,6 +1312,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
                         _trackedTopics.Clear();
                         _trackedTopicOrder.Clear();
                         _subscribedCustomTopics = ImmutableList<string>.Empty;
+                        _receiveMatchingTopics = ImmutableList<string>.Empty;
 
                         // Operations waiting on a re-subscription fail as disposed rather than wait for it
                         _inFlightPresenceSubscribes.Clear();
@@ -1262,6 +1339,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
             (_connection as AbstractConnectionClient)?.RemoveDevicePresenceSubscriptionSource(this);
             _connection.PublishReceivedAsync -= HandleReceivedMqttPublish;
             _connection.ConnectionAbandoned -= HandleConnectionAbandoned;
+            _connection.HubIdentityChanged -= HandleHubIdentityChanged;
 
             if (disposing)
             {
@@ -1294,7 +1372,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.CustomTopics
 
             // Need matching logic since subscribed topics may include wildcard but the actual sent publish will expand from that wildcard
             // Enumerating the immutable snapshot is safe even if a subscribe/unsubscribe replaces the list concurrently
-            foreach (string subscribedCustomTopic in _subscribedCustomTopics)
+            foreach (string subscribedCustomTopic in _receiveMatchingTopics)
             {
                 string subscribedCustomTopicFilter = subscribedCustomTopic;
                 if (subscribedCustomTopic.Contains(IConnectionClient.DeviceIdPlaceholder, StringComparison.Ordinal))
