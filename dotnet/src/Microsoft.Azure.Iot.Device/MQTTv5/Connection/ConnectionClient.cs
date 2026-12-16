@@ -54,6 +54,9 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         Task<MqttSubscribeAck> IConnectionClient.SubscribeAsync(MqttSubscribe subscribe, Action<long> onSending, CancellationToken cancellationToken)
             => SubscribeAsync(subscribe, onSending, cancellationToken);
 
+        Task<MqttUnsubscribeAck> IConnectionClient.UnsubscribeAsync(MqttUnsubscribe unsubscribe, Action<long> onSending, CancellationToken cancellationToken)
+            => UnsubscribeAsync(unsubscribe, onSending, cancellationToken);
+
         event Action? IConnectionClient.ConnectionLost
         {
             add => HubConnectionLost += value;
@@ -279,10 +282,12 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
                 // Their sources are always told how it ended, so that they can hold back their own subscription
                 // operations until then.
                 IReadOnlyList<DevicePresenceSubscriptionRequest> featureSubscriptions = Array.Empty<DevicePresenceSubscriptionRequest>();
-                bool featureSubscriptionResultsReported = false;
+                DevicePresenceSubscribePlan? collectedPlan = null;
+
+                // The SUBACK items of each SUBSCRIBE in the plan that has been acknowledged, in order
+                List<IReadOnlyCollection<MqttSubscribeAckItem>> subackItems = new();
                 try
                 {
-                    DevicePresenceSubscribePlan? collectedPlan = null;
                     var suback = await connection.BuildAndSubscribeAsync(
                         ConnectionEndpoint.IotHub,
                         () =>
@@ -320,6 +325,8 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
                         return;
                     }
 
+                    subackItems.Add(suback.Items);
+
                     // Any granted QoS means the subscription exists, so the birth may be sent. Rejecting a downgraded grant
                     // would only make the device reconnect forever to a broker that always grants the same QoS.
                     if (presenceSuback.ReasonCode is not (MqttClientSubscribeReasonCode.GrantedQoS0
@@ -338,7 +345,6 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
 
                     // Feature subscriptions that do not fit in the first SUBSCRIBE are restored in further SUBSCRIBEs, each
                     // within the largest packet IoT hub accepts, before this device's presence is announced.
-                    List<IReadOnlyCollection<MqttSubscribeAckItem>> subackItems = new() { suback.Items };
                     for (int i = 1; i < plan.Subscribes.Count; i++)
                     {
                         MqttSubscribe additionalSubscribe = plan.Subscribes[i];
@@ -361,8 +367,6 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
                     }
 
                     subscriptionSourceOwner.MarkDevicePresenceSubscribed();
-                    featureSubscriptionResultsReported = true;
-                    ReportDevicePresenceSubscriptionResults(featureSubscriptions, plan.GetFeatureSubscriptionResults(subackItems), connack.IsSessionPresent);
                 }
                 catch (Exception e) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -372,7 +376,14 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
                 }
                 finally
                 {
-                    if (!featureSubscriptionResultsReported)
+                    // Reported only once every SUBSCRIBE has been acknowledged or has failed, so that the sources hold back
+                    // their own subscription operations until then. The SUBSCRIBEs that were acknowledged are reported even
+                    // if a later one failed, since their subscriptions are in place for as long as the session lasts.
+                    if (collectedPlan != null && subackItems.Count > 0)
+                    {
+                        ReportDevicePresenceSubscriptionResults(featureSubscriptions, collectedPlan.GetFeatureSubscriptionResults(subackItems), connack.IsSessionPresent);
+                    }
+                    else
                     {
                         ReportDevicePresenceSubscriptionsAbandoned(featureSubscriptions);
                     }

@@ -91,15 +91,18 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         /// <summary>
         /// Get the result for each feature topic filter, in the order they were given to <see cref="Create"/>.
         /// </summary>
-        /// <param name="subackItems">The SUBACK items for each packet in <see cref="Subscribes"/>, in order.</param>
-        internal IReadOnlyList<MqttSubscribeAckItem> GetFeatureSubscriptionResults(IReadOnlyList<IReadOnlyCollection<MqttSubscribeAckItem>> subackItems)
+        /// <param name="subackItems">
+        /// The SUBACK items for each packet in <see cref="Subscribes"/> that was acknowledged, in order. If a packet was not
+        /// acknowledged, the packets after it are not either, so the result for each topic filter they carry is null.
+        /// </param>
+        internal IReadOnlyList<MqttSubscribeAckItem?> GetFeatureSubscriptionResults(IReadOnlyList<IReadOnlyCollection<MqttSubscribeAckItem>> subackItems)
         {
             List<List<MqttSubscribeAckItem>> items = subackItems.Select(packetItems => packetItems.ToList()).ToList();
-            List<MqttSubscribeAckItem> results = new(_featureTopicFilters.Count);
+            List<MqttSubscribeAckItem?> results = new(_featureTopicFilters.Count);
             for (int i = 0; i < _featureTopicFilters.Count; i++)
             {
                 results.Add(_placements[i] is (int packet, int index)
-                    ? items[packet][index]
+                    ? packet < items.Count ? items[packet][index] : null
                     : new MqttSubscribeAckItem
                     {
                         ReasonCode = MqttClientSubscribeReasonCode.UnspecifiedError,

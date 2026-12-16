@@ -220,6 +220,18 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         /// </returns>
         Task<MqttUnsubscribeAck> UnsubscribeAsync(MqttUnsubscribe unsubscribe, CancellationToken cancellationToken = default);
 
+        /// <summary>
+        /// Like <see cref="UnsubscribeAsync(MqttUnsubscribe, CancellationToken)"/>, but just before each attempt is sent,
+        /// <paramref name="onSending"/> is passed the <see cref="ConnectionGeneration"/> of the connection it is sent over.
+        /// </summary>
+        /// <remarks>
+        /// Connection clients that do not know the connection an attempt is sent over never call <paramref name="onSending"/>.
+        /// </remarks>
+        internal Task<MqttUnsubscribeAck> UnsubscribeAsync(MqttUnsubscribe unsubscribe, Action<long> onSending, CancellationToken cancellationToken)
+        {
+            return UnsubscribeAsync(unsubscribe, cancellationToken);
+        }
+
         /// <remarks>
         /// Every handler is invoked and awaited in the order it was added, even if an earlier one throws.
         /// </remarks>

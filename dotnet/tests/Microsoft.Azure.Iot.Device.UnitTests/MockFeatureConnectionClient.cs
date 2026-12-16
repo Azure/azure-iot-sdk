@@ -348,6 +348,16 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
             return SubscribeAsync(subscribe, cancellationToken);
         }
 
+        Task<MqttUnsubscribeAck> global::Microsoft.Azure.Iot.Device.MQTTv5.Connection.IConnectionClient.UnsubscribeAsync(MqttUnsubscribe unsubscribe, Action<long> onSending, CancellationToken cancellationToken)
+        {
+            if (ConnectionGeneration is long generation)
+            {
+                onSending(generation);
+            }
+
+            return UnsubscribeAsync(unsubscribe, cancellationToken);
+        }
+
         public async Task<MqttUnsubscribeAck> UnsubscribeAsync(MqttUnsubscribe unsubscribe, CancellationToken cancellationToken = default)
         {
             UnsubscribedMessages.Add(unsubscribe);

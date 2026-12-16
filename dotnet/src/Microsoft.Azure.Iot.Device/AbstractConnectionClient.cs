@@ -239,22 +239,34 @@ namespace Microsoft.Azure.Iot.Device
         /// <summary>
         /// Hand each source the SUBACK items for the topic filters it provided.
         /// </summary>
+        /// <remarks>
+        /// A source none of whose filters was acknowledged is told that its re-subscription was abandoned instead.
+        /// </remarks>
         /// <param name="requests">The requests whose filters were sent, in the order they were sent.</param>
-        /// <param name="subackItems">The SUBACK items for exactly those filters, in the same order.</param>
+        /// <param name="subackItems">
+        /// The SUBACK items for exactly those filters, in the same order, with null for each filter whose SUBSCRIBE will not
+        /// be acknowledged.
+        /// </param>
         /// <param name="isSessionPresent">Whether the broker resumed the previous MQTT session on this connection.</param>
-        internal static void ReportDevicePresenceSubscriptionResults(IReadOnlyList<DevicePresenceSubscriptionRequest> requests, IReadOnlyList<MqttSubscribeAckItem> subackItems, bool isSessionPresent)
+        internal static void ReportDevicePresenceSubscriptionResults(IReadOnlyList<DevicePresenceSubscriptionRequest> requests, IReadOnlyList<MqttSubscribeAckItem?> subackItems, bool isSessionPresent)
         {
             int offset = 0;
             foreach (DevicePresenceSubscriptionRequest request in requests)
             {
                 int count = request.TopicFilters.Count;
-                List<MqttSubscribeAckItem> results = new(count);
+                List<MqttSubscribeAckItem?> results = new(count);
                 for (int i = 0; i < count; i++)
                 {
                     results.Add(subackItems[offset + i]);
                 }
 
                 offset += count;
+
+                if (results.All(result => result == null))
+                {
+                    ReportDevicePresenceSubscriptionsAbandoned([request]);
+                    continue;
+                }
 
                 try
                 {
@@ -708,7 +720,13 @@ namespace Microsoft.Azure.Iot.Device
         }
 
         /// <inheritdoc cref="Unified.Connection.IConnectionClient.UnsubscribeAsync(MqttUnsubscribe, CancellationToken)"/>
-        public async Task<MqttUnsubscribeAck> UnsubscribeAsync(MqttUnsubscribe unsubscribe, CancellationToken cancellationToken = default)
+        public Task<MqttUnsubscribeAck> UnsubscribeAsync(MqttUnsubscribe unsubscribe, CancellationToken cancellationToken = default)
+        {
+            return UnsubscribeAsync(unsubscribe, onSending: null, cancellationToken);
+        }
+
+        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.UnsubscribeAsync(MqttUnsubscribe, Action{long}, CancellationToken)"/>
+        internal async Task<MqttUnsubscribeAck> UnsubscribeAsync(MqttUnsubscribe unsubscribe, Action<long>? onSending, CancellationToken cancellationToken)
         {
             // See PublishAsync for why the device ID is resolved on every attempt, and only once it has been admitted.
             Func<CancellationToken, Task<MqttUnsubscribeAck>> funcToRetry = async (args) =>
@@ -717,6 +735,7 @@ namespace Microsoft.Azure.Iot.Device
                     ConnectionEndpoint.IotHub,
                     () =>
                     {
+                        onSending?.Invoke(ManagedMqttConnection.ConnectionGeneration);
                         if (!unsubscribe.TopicFilters.Any(ContainsDeviceIdPlaceholder))
                         {
                             return unsubscribe;

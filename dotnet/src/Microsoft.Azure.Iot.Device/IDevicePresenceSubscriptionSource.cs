@@ -31,19 +31,23 @@ namespace Microsoft.Azure.Iot.Device
 
         /// <summary>
         /// Called with the SUBACK result of each filter returned by <see cref="GetDevicePresenceTopicFilters"/>, in the
-        /// same order, once the SUBSCRIBE that carried them has been acknowledged.
+        /// same order, once the SUBSCRIBEs that carried them have been acknowledged or have failed, if at least one of
+        /// those filters was acknowledged.
         /// </summary>
         /// <param name="topicFilters">The filters as returned by <see cref="GetDevicePresenceTopicFilters"/> (placeholders not replaced).</param>
-        /// <param name="results">The SUBACK item for each filter in <paramref name="topicFilters"/>.</param>
+        /// <param name="results">
+        /// The SUBACK item for each filter in <paramref name="topicFilters"/>, or null for a filter whose SUBSCRIBE will not
+        /// be acknowledged (as for every filter passed to <see cref="OnDevicePresenceSubscribeAbandoned"/>).
+        /// </param>
         /// <param name="isSessionPresent">
         /// Whether the broker resumed the previous MQTT session, in which case a rejected filter's previous subscription
         /// may still be in place.
         /// </param>
-        void OnDevicePresenceSubscribeCompleted(IReadOnlyList<MqttTopicFilter> topicFilters, IReadOnlyList<MqttSubscribeAckItem> results, bool isSessionPresent);
+        void OnDevicePresenceSubscribeCompleted(IReadOnlyList<MqttTopicFilter> topicFilters, IReadOnlyList<MqttSubscribeAckItem?> results, bool isSessionPresent);
 
         /// <summary>
-        /// Called instead of <see cref="OnDevicePresenceSubscribeCompleted"/> when the SUBSCRIBE that carried the filters
-        /// returned by <see cref="GetDevicePresenceTopicFilters"/> will not be acknowledged (for example, because the
+        /// Called instead of <see cref="OnDevicePresenceSubscribeCompleted"/> when none of the SUBSCRIBEs that carried the
+        /// filters returned by <see cref="GetDevicePresenceTopicFilters"/> will be acknowledged (for example, because the
         /// connection was lost or the presence flow was canceled). Exactly one of the two is called for every non-empty
         /// list of filters that <see cref="GetDevicePresenceTopicFilters"/> returns.
         /// </summary>
