@@ -81,7 +81,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [Fact]
         public async Task SendTelemetryAsync_ThrowsAfterDisconnect()
         {
-            using MockConnectionMqttClient mqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mqttClient = new();
             using ConnectionClient connection = new(new() { MqttClient = mqttClient });
             await connection.ConnectToHubAsync(
                 MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),

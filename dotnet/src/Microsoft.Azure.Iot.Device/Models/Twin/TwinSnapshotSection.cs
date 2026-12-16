@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 
 namespace Microsoft.Azure.Iot.Device.Models.Twin
 {
-    public class TwinPushSection
+    public class TwinSnapshotSection
     {
         public required JsonObject Properties { get; set; }
 

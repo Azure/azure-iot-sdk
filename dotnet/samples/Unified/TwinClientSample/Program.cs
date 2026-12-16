@@ -56,7 +56,6 @@ internal class Program
         using ConnectionClient connectionClient = new ConnectionClient(new ConnectionClientOptions()
         {
             ReceiveDesiredPropertyUpdates = true,
-            ReceiveReportedPropertiesUponConnect = true,
         });
 
         // Starting from the persisted twin means the SDK only raises the sections that changed while the device was offline,
@@ -86,7 +85,7 @@ internal class Program
         };
 
         // The SDK only raises this for the next version of the desired properties that this device holds. If it misses an
-        // update, it fetches the full desired properties and raises TwinPushReceived with them instead.
+        // update, it fetches the full desired properties and raises TwinSnapshotReceived with them instead.
         twinClient.DesiredPatchReceived += args =>
         {
             Console.WriteLine($"Received desired properties patch {args.DesiredProperties.ToJsonString()} (desired version {args.DesiredPropertiesVersion})");
@@ -101,7 +100,7 @@ internal class Program
         // Raised with the full desired and/or reported properties upon connecting if this device's versions are out of date.
         // On an MQTTv3 IoT hub, the SDK gets the twin upon each connection to find out. The SDK also raises this with the full
         // desired properties when it resynchronizes them.
-        twinClient.TwinPushReceived += args =>
+        twinClient.TwinSnapshotReceived += args =>
         {
             if (args.Reported != null)
             {

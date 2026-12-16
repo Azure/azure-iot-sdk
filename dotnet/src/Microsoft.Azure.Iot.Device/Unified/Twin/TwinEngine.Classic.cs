@@ -19,13 +19,13 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
     // Support for MQTTv3 IoT hubs, which use different topics and payloads, and lack several features that this engine relies
     // on for MQTTv5 IoT hubs:
     //
-    // - There is no birth ack or twin push. Instead, once the device presence flow completes on each connection, this client
-    //   GETs the full twin (the "connect sync"), raises TwinPushReceived with the sections that changed, and only then sends
-    //   reported properties patches. The connect sync is a desired properties resync, so desired patches received meanwhile
-    //   are buffered and applied after it.
+    // - Once the device presence flow completes on each connection, this client GETs the full twin (the "connect sync"),
+    //   raises TwinSnapshotReceived with the sections that changed, and only then sends reported properties patches. The connect
+    //   sync is a desired properties resync, so desired patches received meanwhile are buffered and applied after it. (For
+    //   MQTTv5 IoT hubs, the connect sync only GETs the desired properties, and only if desired properties updates are enabled.)
     // - Reported properties patches can't be conditional (there is no if-match), so a patch whose response is lost is applied
     //   again when it is resent. Patches are therefore applied at least once, rather than at most once.
-    // - There is no connection nonce on the wire, so the connection client identifies each connection with a local one.
+    // - There is no connection correlation ID on the wire, so the connection client identifies each connection with a local one.
     // - GET requests can't select sections or be conditional, so this client filters the full twin that IoT hub returns.
     // - Responses carry HTTP-like status codes, which this client maps onto the MQTTv5 results.
     internal sealed partial class TwinEngine
@@ -42,34 +42,43 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         private static readonly Regex s_classicResponseTopicRegex = new(@"^\$iothub/twin/res/(\d+)/\?(.*)$", RegexOptions.Compiled);
 
         // Guarded by _desiredStateLock. The connection on which this client last started a connect sync.
-        private Guid? _classicConnectSyncConnectionNonce;
+        private Guid? _classicConnectSyncConnectionCorrelationId;
 
         private bool IsClassicConnection()
         {
             return _connection.GetCurrentConnectionContext()?.ConnectionProfile == IotHubConnectionType.Mqttv3;
         }
 
-        private void HandleClassicDevicePresenceEstablished()
+        // Starts this client's features on a new connection, once the connection client's device presence flow completes (for
+        // MQTTv5 IoT hubs, once it subscribed, or skipped subscribing, after the CONNACK).
+        private void HandleDevicePresenceEstablished()
         {
             if (_isDisposed)
             {
                 return;
             }
 
-            Guid? connectionNonce = _connection.ConnectionNonce;
+            if (!IsClassicConnection() && !_connection.IsDesiredUpdatesEnabled)
+            {
+                // There is no connect sync (twin protocol §4.1), so the unacknowledged reported patch (if any) is sent again now.
+                StartReportedPatchesOnConnection(_connection.ConnectionCorrelationId);
+                return;
+            }
+
+            Guid? connectionCorrelationId = _connection.ConnectionCorrelationId;
             lock (_desiredStateLock)
             {
-                if (_isDisposed || (connectionNonce != null && _classicConnectSyncConnectionNonce == connectionNonce))
+                if (_isDisposed || (connectionCorrelationId != null && _classicConnectSyncConnectionCorrelationId == connectionCorrelationId))
                 {
                     // This client already started the connect sync for this connection.
                     return;
                 }
 
-                _classicConnectSyncConnectionNonce = connectionNonce;
-                DiscardDesiredResyncFromPreviousConnection(connectionNonce);
+                _classicConnectSyncConnectionCorrelationId = connectionCorrelationId;
+                DiscardDesiredResyncFromPreviousConnection(connectionCorrelationId);
                 if (_desiredResync == null)
                 {
-                    _desiredResync = new DesiredResync(connectionNonce);
+                    _desiredResync = new DesiredResync(connectionCorrelationId);
                 }
 
                 _desiredResync.IsConnectSync = true;
@@ -87,7 +96,17 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 RequestDesiredResyncGet(_desiredResync, isNewAttemptRequired: true);
             }
 
-            Trace.TraceInformation("Connected to an MQTTv3 IoT hub, so getting the twin before sending any reported properties patches.");
+            if (IsClassicConnection())
+            {
+                Trace.TraceInformation("Connected to an MQTTv3 IoT hub, so getting the twin before sending any reported properties patches.");
+            }
+            else
+            {
+                // MQTTv5 IoT hubs support conditional patches, so the unacknowledged reported patch (if any) is sent again now
+                // (twin protocol §4.7), alongside the desired GET (twin protocol §4.2).
+                Trace.TraceInformation("Connected to an MQTTv5 IoT hub with desired properties updates enabled, so getting the desired properties.");
+                StartReportedPatchesOnConnection(connectionCorrelationId);
+            }
         }
 
         // Must be called while holding _desiredStateLock. IoT hub's versions never decrease, so if this device held a newer version
@@ -110,14 +129,12 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                     _localDesiredVersion = 0;
                     _isTwinStateChanged = true;
                 }
-
-                _connection.ReplaceDesiredPropertiesVersion(0);
             }
         }
 
         // Adopts the reported section of the connect sync's response, if it differs from this device's copy. The connect sync's
-        // twin push (if raised) carries the adopted section. Reported properties patches are sent once its events are raised.
-        private void CompleteClassicConnectSync(DesiredResync connectSync, TwinGetResponse response, TwinPushReceivedEventArgs push, DesiredStateOutcome outcome)
+        // twin snapshot (if raised) carries the adopted section. Reported properties patches are sent once its events are raised.
+        private void CompleteClassicConnectSync(DesiredResync connectSync, TwinGetResponse response, TwinSnapshotReceivedEventArgs twinSnapshot, DesiredStateOutcome outcome)
         {
             if (response.HasReportedPayload)
             {
@@ -137,22 +154,21 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                         // As for the desired properties, this device's copy is not valid (see ResetLocalDesiredVersionIfInvalid).
                         Trace.TraceWarning("This device held version {0} of the reported properties, which doesn't match IoT hub's version {1}. Adopting version {1}.", _localReportedVersion, response.ReportedVersion);
                         SetLocalReportedState(response.ReportedVersion, reportedProperties);
-                        _connection.ReplaceReportedPropertiesVersion(response.ReportedVersion);
                         isAdopted = true;
                     }
                 }
 
                 if (isAdopted)
                 {
-                    push.Reported = new TwinPushSection()
+                    twinSnapshot.Reported = new TwinSnapshotSection()
                     {
                         Properties = reportedProperties,
                         PropertiesVersion = response.ReportedVersion,
                     };
 
-                    if (push.Desired == null)
+                    if (twinSnapshot.Desired == null)
                     {
-                        outcome.Deliveries.Insert(0, push);
+                        outcome.Deliveries.Insert(0, twinSnapshot);
                     }
                 }
             }
@@ -163,12 +179,18 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
         // IoT hub's version of the reported properties is now known, and this device's copy is up to date, so patches can be sent.
         private void StartSendingReportedPatchesAfterConnectSync(DesiredResync connectSync)
         {
+            StartReportedPatchesOnConnection(connectSync.ConnectionCorrelationId);
+        }
+
+        // Starts sending reported properties patches on this connection (if it is still the current one).
+        private void StartReportedPatchesOnConnection(Guid? connectionCorrelationId)
+        {
             ReportedPatchAttempt? nextAttempt = null;
             lock (_reportedPatchLock)
             {
-                if (connectSync.ConnectionNonce == _connection.ConnectionNonce)
+                if (connectionCorrelationId == _connection.ConnectionCorrelationId)
                 {
-                    _birthAckConnectionNonce = connectSync.ConnectionNonce;
+                    _featuresStartedConnectionCorrelationId = connectionCorrelationId;
                     nextAttempt = TryStartReportedPatchAttempt();
                 }
             }
@@ -196,7 +218,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             };
         }
 
-        private async Task HandleReceivedClassicPublishAsync(MqttPublish publish, Guid? receivedConnectionNonce)
+        private async Task HandleReceivedClassicPublishAsync(MqttPublish publish, Guid? receivedConnectionCorrelationId)
         {
             if (!IsClassicConnection())
             {
@@ -205,7 +227,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
 
             if (publish.Topic.StartsWith(ClassicTwinResponseTopic, StringComparison.Ordinal))
             {
-                await HandleReceivedClassicResponseAsync(publish, receivedConnectionNonce);
+                await HandleReceivedClassicResponseAsync(publish, receivedConnectionCorrelationId);
             }
             else if (publish.Topic.StartsWith(ClassicTwinDesiredPropertiesPatchTopic, StringComparison.Ordinal))
             {
@@ -213,7 +235,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             }
         }
 
-        private async Task HandleReceivedClassicResponseAsync(MqttPublish publish, Guid? receivedConnectionNonce)
+        private async Task HandleReceivedClassicResponseAsync(MqttPublish publish, Guid? receivedConnectionCorrelationId)
         {
             Match match = s_classicResponseTopicRegex.Match(publish.Topic);
             if (!match.Success
@@ -238,7 +260,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
 
             if (isGetResponse)
             {
-                await HandleClassicGetTwinResponseAsync(requestId, status, publish, receivedConnectionNonce);
+                await HandleClassicGetTwinResponseAsync(requestId, status, publish, receivedConnectionCorrelationId);
                 return;
             }
 
@@ -263,7 +285,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
             Trace.TraceInformation("Dropping a twin response that does not match any outstanding twin request.");
         }
 
-        private async Task HandleClassicGetTwinResponseAsync(Guid requestId, int status, MqttPublish publish, Guid? receivedConnectionNonce)
+        private async Task HandleClassicGetTwinResponseAsync(Guid requestId, int status, MqttPublish publish, Guid? receivedConnectionCorrelationId)
         {
             if (!IsClassicSuccessStatus(status))
             {
@@ -286,7 +308,7 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 return;
             }
 
-            await HandleGetTwinResponseAsync(requestId, response, isClassic: true, receivedConnectionNonce);
+            await HandleGetTwinResponseAsync(requestId, response, isClassic: true, receivedConnectionCorrelationId);
         }
 
         private async Task HandleReceivedClassicDesiredPatchAsync(MqttPublish publish)
@@ -317,14 +339,14 @@ namespace Microsoft.Azure.Iot.Device.Unified.Twin
                 Payload = ByteString.CopyFrom(JsonSerializer.SerializeToUtf8Bytes(patch)),
             };
 
-            Guid? connectionNonce = _connection.ConnectionNonce;
-            RecordAuthoritativeVersions(connectionNonce, version, 0);
+            Guid? connectionCorrelationId = _connection.ConnectionCorrelationId;
+            RecordAuthoritativeVersions(connectionCorrelationId, version, 0);
 
             DesiredStateOutcome outcome = new();
             lock (_desiredStateLock)
             {
-                DiscardDesiredResyncFromPreviousConnection(connectionNonce);
-                ProcessDesiredPatch(desiredPatch, connectionNonce, outcome);
+                DiscardDesiredResyncFromPreviousConnection(connectionCorrelationId);
+                ProcessDesiredPatch(desiredPatch, connectionCorrelationId, outcome);
             }
 
             await CompleteAsync(outcome);
