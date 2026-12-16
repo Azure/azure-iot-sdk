@@ -53,7 +53,7 @@ These are the same as in the [MQTTv5 twin sample](../../MQTTv5/TwinClientSample/
   only fetches changed desired properties upon connecting). This sample sets it to true. IoT hubs that use MQTTv3
   always send them.
 - **Rely on the SDK for ordering.** `DesiredPatchReceived` is only raised for the next desired version. If the SDK
-  detects a missed update, it fetches the desired properties and raises `TwinPushReceived` instead.
+  detects a missed update, it fetches the desired properties and raises `TwinSnapshotReceived` instead.
 - **Don't block event handlers.** Handlers call `EnqueueReportedPropertiesUpdate` rather than awaiting
   `UpdateReportedPropertiesAsync`, and outcomes are logged from `ReportedPatchCompleted`.
 - **Update reported properties whether or not the device is connected.** The SDK holds patches, in order, and sends
@@ -65,8 +65,8 @@ These are the same as in the [MQTTv5 twin sample](../../MQTTv5/TwinClientSample/
 
 MQTTv3 IoT Hubs lack some of the twin features that MQTTv5 IoT Hubs have, so the SDK makes up for them on the device:
 
-- **The SDK gets the twin upon each connection.** MQTTv3 IoT Hubs don't push the twin upon connecting or say which
-  versions they hold, so the SDK gets the full twin each time the device connects, and raises `TwinPushReceived` with
+- **The SDK gets the full twin upon each connection.** MQTTv3 IoT Hubs can't make reported properties patches
+  conditional on their version, so the SDK gets the full twin each time the device connects, and raises `TwinSnapshotReceived` with
   the sections whose versions differ from the device's. Reported properties patches wait for that response, which
   adds a round trip before they are sent, and the whole twin is transferred on each connection.
 - **Reported properties patches are at-least-once.** MQTTv3 IoT Hubs can't apply a patch conditionally, so if the

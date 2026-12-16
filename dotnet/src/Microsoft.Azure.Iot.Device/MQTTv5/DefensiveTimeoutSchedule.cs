@@ -5,7 +5,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5
 {
     /// <summary>
     /// The escalating, jittered schedule of defensive timeouts that IoT hub prescribes for exchanges that should complete
-    /// on a healthy connection (for example, an expected twin push).
+    /// on a healthy connection (for example, a get twin response).
     /// </summary>
     internal static class DefensiveTimeoutSchedule
     {

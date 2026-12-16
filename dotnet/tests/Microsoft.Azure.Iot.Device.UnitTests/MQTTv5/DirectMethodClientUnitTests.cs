@@ -23,6 +23,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         private const string IncomingMethodsTopic = "ih/someDeviceId/dev/methods";
         // The device ID is left for the connection client to fill in when it actually sends the publish.
         private const string OutgoingMethodsTopic = "ih/" + IConnectionClient.DeviceIdPlaceholder + "/srv";
+        private const int MaxPayloadSize = 128 * 1024;
 
         [Fact]
         public void DirectMethodInvokedAsync_RejectsMultipleHandlers()
@@ -41,228 +42,219 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         }
 
         [Fact]
-        public void DirectMethodProbeReceivedAsync_RejectsMultipleHandlers()
+        public void Constructor_RejectsInvalidOptions()
         {
             MockFeatureConnectionClient connection = new();
-            using DirectMethodClient directMethodClient = new(connection);
-            Func<DirectMethodRequestProbeReceivedEventArgs, Task<DirectMethodProbeAck>> handler =
-                _ => Task.FromResult(DirectMethodProbeAck.Accepted());
 
-            Assert.Throws<InvalidOperationException>(() => directMethodClient.DirectMethodProbeReceivedAsync += handler + handler);
-            directMethodClient.DirectMethodProbeReceivedAsync += handler;
-            Assert.Throws<InvalidOperationException>(() => directMethodClient.DirectMethodProbeReceivedAsync += handler);
-
-            directMethodClient.DirectMethodProbeReceivedAsync -= handler;
-            directMethodClient.DirectMethodProbeReceivedAsync += handler;
+            Assert.Throws<ArgumentOutOfRangeException>(() => new DirectMethodClient(connection, new DirectMethodClientOptions() { MaxConcurrentDirectMethods = 0 }));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new DirectMethodClient(connection, new DirectMethodClientOptions() { SafetyMargin = TimeSpan.FromTicks(-1) }));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new DirectMethodClient(connection, new DirectMethodClientOptions() { MinimumResponseTimeout = TimeSpan.FromTicks(-1) }));
+            Assert.Throws<ArgumentNullException>(() => new DirectMethodClient(connection, null!));
         }
 
         [Fact]
-        public async Task ProbeThenExec_InvokesHandlerAndPublishesResult()
+        public async Task Request_InvokesHandlerAndPublishesExecutedResult()
         {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
+            MockFeatureConnectionClient connection = CreateConnection();
             using DirectMethodClient directMethodClient = new(connection);
 
-            byte[] responseBody = Encoding.UTF8.GetBytes("done");
-            DirectMethodRequestReceivedEventArgs? invokedArgs = null;
-
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
-            directMethodClient.DirectMethodInvokedAsync += (args) =>
+            DirectMethodRequestReceivedEventArgs? received = null;
+            directMethodClient.DirectMethodInvokedAsync += args =>
             {
-                invokedArgs = args;
-                return Task.FromResult(new DirectMethodResponse() { Status = 200, Payload = responseBody });
+                received = args;
+                return Task.FromResult(new DirectMethodResponse() { Status = 201, Payload = Encoding.UTF8.GetBytes("{\"ok\":true}") });
             };
 
             byte[] correlationData = Guid.NewGuid().ToByteArray();
+            MockMqttPublishReceivedEventArgs args = await ReceiveAsync(connection, directMethodClient, CreateRequest("reboot", correlationData, payload: "{\"delay\":5}"));
 
-            // 1. Deliver the probe and assert the client acknowledges readiness.
-            var probe = new Probe() { MethodName = "reboot", ResponseTimeoutSeconds = 30 };
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("probe:1", correlationData, probe.ToByteArray()));
+            Assert.NotNull(received);
+            Assert.Equal("reboot", received.MethodName);
+            Assert.Equal("{\"delay\":5}", Encoding.UTF8.GetString(received.Payload!));
 
-            MqttPublish probeAckPublish = Assert.Single(connection.PublishedMessages);
-            Assert.Equal(OutgoingMethodsTopic, probeAckPublish.Topic);
-            Assert.Equal("probe-ack:1", GetType(probeAckPublish));
+            MqttPublish resultPublish = Assert.Single(connection.PublishedMessages);
+            MethodResult result = AssertResult(resultPublish, correlationData, Outcome.Executed);
+            Assert.Equal(201, result.Status);
+            Assert.Equal("{\"ok\":true}", result.Payload.ToStringUtf8());
+        }
 
-            ProbeAck sentProbeAck = ProbeAck.Parser.ParseFrom(probeAckPublish.Payload);
-            Assert.NotNull(sentProbeAck.Ready);
-            ByteString readyId = sentProbeAck.Ready.ReadyId;
+        [Fact]
+        public async Task Request_WithoutHandler_IsAnsweredWithMethodNotFound()
+        {
+            MockFeatureConnectionClient connection = CreateConnection();
+            using DirectMethodClient directMethodClient = new(connection);
 
-            // 2. Deliver the exec that references the ready id, and assert the result is published.
-            var exec = new Exec() { ReadyId = readyId, Params = ByteString.CopyFromUtf8("{\"delaySeconds\":0}") };
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, exec.ToByteArray()));
+            byte[] correlationData = Guid.NewGuid().ToByteArray();
+            await ReceiveAsync(connection, directMethodClient, CreateRequest("reboot", correlationData));
 
-            Assert.Equal(2, connection.PublishedMessages.Count);
-            MqttPublish resultPublish = connection.PublishedMessages[1];
-            Assert.Equal(OutgoingMethodsTopic, resultPublish.Topic);
-            Assert.Equal("result:1", GetType(resultPublish));
+            MethodResult result = AssertResult(Assert.Single(connection.PublishedMessages), correlationData, Outcome.MethodNotFound);
+            Assert.Equal(0, result.Status);
+            Assert.True(result.Payload.IsEmpty);
+        }
 
-            Result result = Result.Parser.ParseFrom(resultPublish.Payload);
-            Assert.Equal(200, result.Status);
-            Assert.Equal(responseBody, result.Body.ToByteArray());
+        // The unified direct method client's handler returns null when the application added no handler of its own.
+        [Fact]
+        public async Task Request_WhoseHandlerReturnsNull_IsAnsweredWithMethodNotFound()
+        {
+            MockFeatureConnectionClient connection = CreateConnection();
+            using DirectMethodClient directMethodClient = new(connection);
+            directMethodClient.DirectMethodInvokedAsync += _ => Task.FromResult<DirectMethodResponse>(null!);
 
-            Assert.NotNull(invokedArgs);
-            Assert.Equal("reboot", invokedArgs!.MethodName);
-            Assert.Equal("{\"delaySeconds\":0}", Encoding.UTF8.GetString(invokedArgs.Payload!));
-            Assert.True(invokedArgs.CancellationToken.CanBeCanceled);
-            Assert.False(invokedArgs.CancellationToken.IsCancellationRequested);
+            byte[] correlationData = Guid.NewGuid().ToByteArray();
+            await ReceiveAsync(connection, directMethodClient, CreateRequest("reboot", correlationData));
+
+            AssertResult(Assert.Single(connection.PublishedMessages), correlationData, Outcome.MethodNotFound);
+        }
+
+        [Theory]
+        [InlineData(9u, false)]
+        [InlineData(10u, true)]
+        [InlineData(300u, true)]
+        public async Task Request_WithResponseTimeoutBelowTheMinimum_IsAnsweredWithInsufficientTime(uint responseTimeoutSeconds, bool expectExecuted)
+        {
+            MockFeatureConnectionClient connection = CreateConnection();
+            using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions() { MinimumResponseTimeout = TimeSpan.FromSeconds(10) });
+
+            bool invoked = false;
+            directMethodClient.DirectMethodInvokedAsync += _ =>
+            {
+                invoked = true;
+                return Task.FromResult(new DirectMethodResponse() { Status = 200 });
+            };
+
+            byte[] correlationData = Guid.NewGuid().ToByteArray();
+            await ReceiveAsync(connection, directMethodClient, CreateRequest("reboot", correlationData, responseTimeoutSeconds));
+
+            Assert.Equal(expectExecuted, invoked);
+            AssertResult(Assert.Single(connection.PublishedMessages), correlationData, expectExecuted ? Outcome.Executed : Outcome.InsufficientTime);
+        }
+
+        [Fact]
+        public async Task Request_AtCapacity_IsAnsweredWithDeviceBusyUntilARunningHandlerReturns()
+        {
+            MockFeatureConnectionClient connection = CreateConnection();
+            using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions() { MaxConcurrentDirectMethods = 2 });
+
+            int started = 0;
+            TaskCompletionSource bothStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource handlersCanFinish = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            directMethodClient.DirectMethodInvokedAsync += async _ =>
+            {
+                if (Interlocked.Increment(ref started) == 2)
+                {
+                    bothStarted.TrySetResult();
+                }
+
+                await handlersCanFinish.Task;
+                return new DirectMethodResponse() { Status = 200 };
+            };
+
+            // Running handlers don't hold up the connection's receive path, so later requests are still answered.
+            await connection.SimulateReceiveAsync(CreateRequest("first", Guid.NewGuid().ToByteArray()));
+            await connection.SimulateReceiveAsync(CreateRequest("second", Guid.NewGuid().ToByteArray()));
+            await bothStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+            byte[] busyRequest = Guid.NewGuid().ToByteArray();
+            await connection.SimulateReceiveAsync(CreateRequest("third", busyRequest));
+            AssertResult(await connection.WaitForPublishedMessagesAsync(1), busyRequest, Outcome.DeviceBusy);
+
+            // Running handlers stop counting once they return.
+            handlersCanFinish.SetResult();
+            await directMethodClient.WhenIdleAsync();
+            Assert.Equal(3, connection.PublishedMessages.Count);
+
+            byte[] laterRequest = Guid.NewGuid().ToByteArray();
+            await ReceiveAsync(connection, directMethodClient, CreateRequest("fourth", laterRequest));
+            AssertResult(connection.PublishedMessages[^1], laterRequest, Outcome.Executed);
         }
 
         [Theory]
         [InlineData(null, 200)]
-        [InlineData(0, 0)]
-        [InlineData(128 * 1024, int.MinValue)]
-        [InlineData(128 * 1024, int.MaxValue)]
-        public async Task Exec_ResponseWithinLimits_PublishesResult(int? payloadSize, int status)
+        [InlineData(0, 200)]
+        [InlineData(MaxPayloadSize, 400)]
+        public async Task Response_WithinLimits_IsPublished(int? payloadSize, int status)
         {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
+            MockFeatureConnectionClient connection = CreateConnection();
             using DirectMethodClient directMethodClient = new(connection);
-
-            byte[]? payload = payloadSize.HasValue ? new byte[payloadSize.Value] : null;
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
-            directMethodClient.DirectMethodInvokedAsync += (_) => Task.FromResult(new DirectMethodResponse() { Status = status, Payload = payload });
-
-            byte[] correlationData = Guid.NewGuid().ToByteArray();
-            ByteString readyId = await AssertProbeAcceptedAsync(connection, correlationData);
-            var exec = new Exec() { ReadyId = readyId };
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, exec.ToByteArray()));
-
-            Assert.Equal(2, connection.PublishedMessages.Count);
-            MqttPublish resultPublish = connection.PublishedMessages[1];
-            Assert.Equal("result:1", GetType(resultPublish));
-            Result result = Result.Parser.ParseFrom(resultPublish.Payload);
-            Assert.Equal(status, result.Status);
-            Assert.Equal(payload ?? Array.Empty<byte>(), result.Body.ToByteArray());
-        }
-
-        [Fact]
-        public async Task Exec_ResponsePayloadExceedsLimit_DoesNotPublishResult()
-        {
-            MockFeatureConnectionClient connection = new()
+            directMethodClient.DirectMethodInvokedAsync += _ => Task.FromResult(new DirectMethodResponse()
             {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            using DirectMethodClient directMethodClient = new(connection);
-
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
-            directMethodClient.DirectMethodInvokedAsync += (_) => Task.FromResult(new DirectMethodResponse()
-            {
-                Status = 200,
-                Payload = new byte[128 * 1024 + 1],
+                Status = status,
+                Payload = payloadSize == null ? null : new byte[payloadSize.Value],
             });
 
             byte[] correlationData = Guid.NewGuid().ToByteArray();
-            ByteString readyId = await AssertProbeAcceptedAsync(connection, correlationData);
-            var exec = new Exec() { ReadyId = readyId };
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, exec.ToByteArray()));
+            await ReceiveAsync(connection, directMethodClient, CreateRequest("reboot", correlationData));
 
-            Assert.Single(connection.PublishedMessages);
-        }
-
-        [Theory]
-        [InlineData(false, false)]
-        [InlineData(true, false)]
-        [InlineData(false, true)]
-        public async Task Probe_WithoutBothHandlers_RejectsAsMethodNotFound(bool registerProbeHandler, bool registerMethodHandler)
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            using DirectMethodClient directMethodClient = new(connection);
-
-            bool probeHandlerInvoked = false;
-            if (registerProbeHandler)
-            {
-                directMethodClient.DirectMethodProbeReceivedAsync += (_) =>
-                {
-                    probeHandlerInvoked = true;
-                    return Task.FromResult(DirectMethodProbeAck.Accepted());
-                };
-            }
-
-            if (registerMethodHandler)
-            {
-                directMethodClient.DirectMethodInvokedAsync += (_) => Task.FromResult(new DirectMethodResponse() { Status = 200 });
-            }
-
-            byte[] correlationData = Guid.NewGuid().ToByteArray();
-            var probe = new Probe() { MethodName = "reboot", ResponseTimeoutSeconds = 30 };
-            MockMqttPublishReceivedEventArgs args = await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("probe:1", correlationData, probe.ToByteArray()));
-
-            Assert.Equal(0, args.AcknowledgeCount);
-            Assert.False(probeHandlerInvoked);
-
-            MqttPublish probeAckPublish = Assert.Single(connection.PublishedMessages);
-            Assert.Equal(OutgoingMethodsTopic, probeAckPublish.Topic);
-            Assert.Equal("probe-ack:1", GetType(probeAckPublish));
-            Assert.Equal(correlationData, probeAckPublish.CorrelationData);
-
-            ProbeAck sentProbeAck = ProbeAck.Parser.ParseFrom(probeAckPublish.Payload);
-            Assert.Equal(ProbeAck.ResultOneofCase.Rejected, sentProbeAck.ResultCase);
-            Assert.Equal(RejectedReason.MethodNotFound, sentProbeAck.Rejected.Reason);
+            MethodResult result = AssertResult(Assert.Single(connection.PublishedMessages), correlationData, Outcome.Executed);
+            Assert.Equal(status, result.Status);
+            Assert.Equal(payloadSize ?? 0, result.Payload.Length);
         }
 
         [Fact]
-        public async Task DirectMethodTrafficIsAcknowledgedByTheConnectionManager()
+        public async Task Response_WhosePayloadExceedsTheLimit_IsNotPublished()
         {
-            using MockConnectionMqttClient mqttClient = new() { AutoRespondToBirth = true };
+            MockFeatureConnectionClient connection = CreateConnection();
+            using DirectMethodClient directMethodClient = new(connection);
+            directMethodClient.DirectMethodInvokedAsync += _ => Task.FromResult(new DirectMethodResponse()
+            {
+                Status = 200,
+                Payload = new byte[MaxPayloadSize + 1],
+            });
+
+            await ReceiveAsync(connection, directMethodClient, CreateRequest("reboot", Guid.NewGuid().ToByteArray()));
+
+            Assert.Empty(connection.PublishedMessages);
+        }
+
+        [Fact]
+        public async Task Request_WhoseHandlerThrows_GetsNoResult()
+        {
+            MockFeatureConnectionClient connection = CreateConnection();
+            using DirectMethodClient directMethodClient = new(connection);
+            directMethodClient.DirectMethodInvokedAsync += _ => throw new InvalidOperationException("mock handler failure");
+
+            await ReceiveAsync(connection, directMethodClient, CreateRequest("reboot", Guid.NewGuid().ToByteArray()));
+
+            Assert.Empty(connection.PublishedMessages);
+        }
+
+        [Fact]
+        public async Task DirectMethodTrafficFlowsThroughTheConnectionManager()
+        {
+            using MockConnectionMqttClient mqttClient = new();
             using UnifiedConnectionClient connectionClient = new(new() { MqttClient = mqttClient });
             UnifiedDirectMethodClient directMethodClient = new(connectionClient);
             try
             {
-                TaskCompletionSource methodInvoked = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                directMethodClient.DirectMethodInvokedAsync += _ =>
-                {
-                    methodInvoked.TrySetResult();
-                    return Task.FromResult(new DirectMethodResponse() { Status = 200 });
-                };
+                directMethodClient.DirectMethodInvokedAsync += _ => Task.FromResult(new DirectMethodResponse() { Status = 200 });
 
                 await connectionClient.ConnectToHubAsync(
                     MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
                     TestContext.Current.CancellationToken);
 
                 byte[] correlationData = Guid.NewGuid().ToByteArray();
-                var probe = new Probe() { MethodName = "reboot", ResponseTimeoutSeconds = 30 };
-                MockMqttPublishReceivedEventArgs probeArgs = new()
+                MockMqttPublishReceivedEventArgs requestArgs = new()
                 {
                     RejectRepeatedAcknowledgements = true,
-                    Publish = CreateInboundMethodPublish("probe:1", correlationData, probe.ToByteArray()),
+                    Publish = CreateRequest("reboot", correlationData),
                 };
-                await mqttClient.SimulatePublishReceivedEventAsync(probeArgs);
-                Assert.Equal(1, probeArgs.AcknowledgeCount);
+                await mqttClient.SimulatePublishReceivedEventAsync(requestArgs);
 
-                // The probe ack is sent in the background.
-                MqttPublish? probeAckPublish = null;
+                // Requests are sent with QoS 0, so there is nothing to acknowledge.
+                Assert.Equal(0, requestArgs.AcknowledgeCount);
+
+                // The result is sent in the background, to this device's ID.
+                MqttPublish? resultPublish = null;
                 await WaitUntilAsync(() =>
                 {
-                    lock (mqttClient.SentMqttTrafficInOrder)
-                    {
-                        probeAckPublish = mqttClient.SentMqttTrafficInOrder
-                            .Select(traffic => traffic.Publish!)
-                            .Where(publish => publish?.Topic == "ih/" + DeviceId + "/srv"
-                                && GetType(publish) == "probe-ack:1")
-                            .SingleOrDefault();
-                    }
-
-                    return probeAckPublish != null;
+                    resultPublish = mqttClient.SentMqttTrafficInOrder
+                        .Select(traffic => traffic.Publish)
+                        .OfType<MqttPublish>()
+                        .SingleOrDefault(publish => publish.Topic == "ih/" + DeviceId + "/srv");
+                    return resultPublish != null;
                 });
-                ByteString readyId = ProbeAck.Parser.ParseFrom(probeAckPublish!.Payload).Ready.ReadyId;
-
-                var exec = new Exec() { ReadyId = readyId };
-                MockMqttPublishReceivedEventArgs execArgs = new()
-                {
-                    RejectRepeatedAcknowledgements = true,
-                    Publish = CreateInboundMethodPublish("exec:1", correlationData, exec.ToByteArray()),
-                };
-                await mqttClient.SimulatePublishReceivedEventAsync(execArgs);
-                Assert.Equal(1, execArgs.AcknowledgeCount);
-
-                await methodInvoked.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                Assert.Equal("method-result:1", GetType(resultPublish!));
+                Assert.Equal(Outcome.Executed, MethodResult.Parser.ParseFrom(resultPublish!.Payload).Outcome);
             }
             finally
             {
@@ -271,121 +263,80 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         }
 
         [Fact]
-        public async Task Exec_WithUnknownRequestId_IsIgnored()
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            using DirectMethodClient directMethodClient = new(connection);
-
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
-            directMethodClient.DirectMethodInvokedAsync += (_) => Task.FromResult(new DirectMethodResponse() { Status = 200 });
-
-            // Exec arrives without a preceding probe, so there is no correlated ready id and no result should be sent.
-            var exec = new Exec() { ReadyId = ByteString.CopyFrom(Guid.NewGuid().ToByteArray()) };
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", Guid.NewGuid().ToByteArray(), exec.ToByteArray()));
-
-            Assert.Empty(connection.PublishedMessages);
-        }
-
-        [Fact]
         public async Task HandleReceivedMqttPublish_IgnoresUnrelatedTopics()
         {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
+            MockFeatureConnectionClient connection = CreateConnection();
             using DirectMethodClient directMethodClient = new(connection);
 
             bool invoked = false;
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
             directMethodClient.DirectMethodInvokedAsync += (_) =>
             {
                 invoked = true;
                 return Task.FromResult(new DirectMethodResponse() { Status = 200 });
             };
 
-            await ReceiveAsync(connection, directMethodClient, new MqttPublish()
+            MqttPublish otherTopic = CreateRequest("reboot", Guid.NewGuid().ToByteArray());
+            otherTopic.Topic = "ih/someDeviceId/dev/twin";
+            await ReceiveAsync(connection, directMethodClient, otherTopic);
+
+            MqttPublish otherDevice = CreateRequest("reboot", Guid.NewGuid().ToByteArray());
+            otherDevice.Topic = "ih/someOtherDeviceId/dev/methods";
+            await ReceiveAsync(connection, directMethodClient, otherDevice);
+
+            Assert.False(invoked);
+            Assert.Empty(connection.PublishedMessages);
+        }
+
+        // Only method-request:1 is understood. Other types, including the 1.0 protocol's probe and exec, are ignored.
+        [Theory]
+        [InlineData("method-request:2")]
+        [InlineData("method-request")]
+        [InlineData("probe:1")]
+        [InlineData("exec:1")]
+        public async Task Request_OfAnUnsupportedType_IsIgnored(string type)
+        {
+            MockFeatureConnectionClient connection = CreateConnection();
+            using DirectMethodClient directMethodClient = new(connection);
+
+            bool invoked = false;
+            directMethodClient.DirectMethodInvokedAsync += (_) =>
             {
-                Topic = "ih/someDeviceId/dev/twin",
-                Payload = Encoding.UTF8.GetBytes("irrelevant"),
-            });
+                invoked = true;
+                return Task.FromResult(new DirectMethodResponse() { Status = 200 });
+            };
+
+            await ReceiveAsync(connection, directMethodClient, CreateRequest("reboot", Guid.NewGuid().ToByteArray(), type: type));
 
             Assert.False(invoked);
             Assert.Empty(connection.PublishedMessages);
         }
 
         [Fact]
-        public async Task Probe_WithMalformedPayload_IsLoggedAndIgnored()
+        public async Task Request_WithMalformedPayload_IsLoggedAndIgnored()
         {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions() { MaxConcurrentDirectMethods = 1 });
-
-            bool probeHandlerInvoked = false;
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) =>
-            {
-                probeHandlerInvoked = true;
-                return Task.FromResult(DirectMethodProbeAck.Accepted());
-            };
-            directMethodClient.DirectMethodInvokedAsync += (_) => Task.FromResult(new DirectMethodResponse() { Status = 200 });
-
-            Guid requestId = Guid.NewGuid();
-            byte[] correlationData = requestId.ToByteArray(bigEndian: true);
-
-            using var listener = new CapturingTraceListener(requestId.ToString());
-            Trace.Listeners.Add(listener);
-            try
-            {
-                // Field 1 (method_name) declares 5 bytes of data, but none follow, so this is a truncated protobuf message.
-                byte[] malformedProbePayload = [0x0A, 0x05];
-                await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("probe:1", correlationData, malformedProbePayload));
-            }
-            finally
-            {
-                Trace.Listeners.Remove(listener);
-            }
-
-            Assert.Contains(listener.Messages, m => m.Contains("malformed payload", StringComparison.Ordinal));
-            Assert.False(probeHandlerInvoked);
-            Assert.Empty(connection.PublishedMessages);
-
-            // Nothing was held for the malformed probe, so a well-formed redelivery is answered.
-            await AssertProbeAcceptedAsync(connection, correlationData);
-        }
-
-        [Fact]
-        public async Task Exec_WithMalformedPayload_LogsErrorAndKeepsRequestPending()
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
+            MockFeatureConnectionClient connection = CreateConnection();
             using DirectMethodClient directMethodClient = new(connection);
 
-            bool methodInvoked = false;
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
+            bool invoked = false;
             directMethodClient.DirectMethodInvokedAsync += (_) =>
             {
-                methodInvoked = true;
+                invoked = true;
                 return Task.FromResult(new DirectMethodResponse() { Status = 200 });
             };
 
             Guid requestId = Guid.NewGuid();
             // Request Ids are encoded big-endian on the wire.
             byte[] correlationData = requestId.ToByteArray(bigEndian: true);
-            ByteString readyId = await AssertProbeAcceptedAsync(connection, correlationData);
+            MqttPublish request = CreateRequest("reboot", correlationData);
+
+            // Field 1 (method_name) declares 5 bytes of data, but none follow, so this is a truncated protobuf message.
+            request.Payload = [0x0A, 0x05];
 
             using var listener = new CapturingTraceListener(requestId.ToString());
             Trace.Listeners.Add(listener);
             try
             {
-                // Field 1 (ready_id) declares 5 bytes of data, but none follow, so this is a truncated protobuf message.
-                byte[] malformedExecPayload = [0x0A, 0x05];
-                await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, malformedExecPayload));
+                await ReceiveAsync(connection, directMethodClient, request);
             }
             finally
             {
@@ -393,539 +344,118 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             }
 
             Assert.Contains(listener.Messages, m => m.Contains("malformed payload", StringComparison.Ordinal));
-            Assert.False(methodInvoked);
-            Assert.Single(connection.PublishedMessages);
-
-            // The request is still pending, so a well-formed exec for it afterwards is handled.
-            var exec = new Exec() { ReadyId = readyId };
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, exec.ToByteArray()));
-
-            Assert.True(methodInvoked);
-            Assert.Equal(2, connection.PublishedMessages.Count);
-            Assert.Equal("result:1", GetType(connection.PublishedMessages[1]));
+            Assert.False(invoked);
+            Assert.Empty(connection.PublishedMessages);
         }
 
-        [Fact]
-        public async Task Exec_WithMismatchedReadyId_IsIgnoredAndKeepsRequestReady()
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            using DirectMethodClient directMethodClient = new(connection);
-
-            int methodInvocations = 0;
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
-            directMethodClient.DirectMethodInvokedAsync += (_) =>
-            {
-                Interlocked.Increment(ref methodInvocations);
-                return Task.FromResult(new DirectMethodResponse() { Status = 200 });
-            };
-
-            byte[] correlationData = Guid.NewGuid().ToByteArray();
-            ByteString readyId = await AssertProbeAcceptedAsync(connection, correlationData);
-
-            var staleExec = new Exec() { ReadyId = ByteString.CopyFrom(Guid.NewGuid().ToByteArray()) };
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, staleExec.ToByteArray()));
-
-            Assert.Equal(0, methodInvocations);
-            Assert.Single(connection.PublishedMessages);
-
-            var exec = new Exec() { ReadyId = readyId };
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, exec.ToByteArray()));
-
-            Assert.Equal(1, methodInvocations);
-            Assert.Equal("result:1", GetType(connection.PublishedMessages[^1]));
-        }
-
-        [Fact]
-        public async Task Probe_RedeliveredWhileReadyOrAfterExecution_IsIgnored()
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            using DirectMethodClient directMethodClient = new(connection);
-
-            int probeHandlerInvocations = 0;
-            int methodInvocations = 0;
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) =>
-            {
-                Interlocked.Increment(ref probeHandlerInvocations);
-                return Task.FromResult(DirectMethodProbeAck.Accepted());
-            };
-            directMethodClient.DirectMethodInvokedAsync += (_) =>
-            {
-                Interlocked.Increment(ref methodInvocations);
-                return Task.FromResult(new DirectMethodResponse() { Status = 200 });
-            };
-
-            byte[] correlationData = Guid.NewGuid().ToByteArray();
-            byte[] probe = new Probe() { MethodName = "reboot", ResponseTimeoutSeconds = 30 }.ToByteArray();
-            ByteString readyId = await AssertProbeAcceptedAsync(connection, correlationData);
-
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("probe:1", correlationData, probe));
-            Assert.Single(connection.PublishedMessages);
-
-            var exec = new Exec() { ReadyId = readyId };
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, exec.ToByteArray()));
-            Assert.Equal(2, connection.PublishedMessages.Count);
-
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("probe:1", correlationData, probe));
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, exec.ToByteArray()));
-
-            Assert.Equal(1, probeHandlerInvocations);
-            Assert.Equal(1, methodInvocations);
-            Assert.Equal(2, connection.PublishedMessages.Count);
-        }
-
+        // The handler's token is cancelled at the response timeout less the safety margin (by default, 10% of the response
+        // timeout, clamped to between 1 and 10 seconds), measured from when the request arrived.
         [Theory]
-        // Response timeout 30 s leaves 27 s after the default 3 s safety margin.
-        [InlineData(27_000, RejectedReason.InsufficientTime)]
-        [InlineData(26_999, null)]
-        public async Task Probe_AcceptedWithAMinimumExecutionTime_IsRejectedIfTheResponseTimeoutCannotCoverIt(int minimumExecutionTimeMilliseconds, RejectedReason? expected)
+        [InlineData(10u, null, 9.0)]
+        [InlineData(60u, null, 54.0)]
+        [InlineData(300u, null, 290.0)]
+        [InlineData(60u, 20.0, 40.0)]
+        public async Task HandlerToken_IsCancelledAtTheResponseTimeoutLessTheSafetyMargin(uint responseTimeoutSeconds, double? safetyMarginSeconds, double expectedDeadlineSeconds)
         {
-            MockFeatureConnectionClient connection = new()
+            MockFeatureConnectionClient connection = CreateConnection();
+            ManualTimeProvider timeProvider = new();
+            DirectMethodClientOptions options = new()
             {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
+                SafetyMargin = safetyMarginSeconds == null ? null : TimeSpan.FromSeconds(safetyMarginSeconds.Value),
             };
-            using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions() { MaxConcurrentDirectMethods = 1 });
+            using DirectMethodClient directMethodClient = new(connection, options, timeProvider);
 
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) =>
-                Task.FromResult(DirectMethodProbeAck.Accepted(TimeSpan.FromMilliseconds(minimumExecutionTimeMilliseconds)));
-            directMethodClient.DirectMethodInvokedAsync += (_) => Task.FromResult(new DirectMethodResponse() { Status = 200 });
-
-            Assert.Equal(expected, await SendProbeAsync(connection, Guid.NewGuid().ToByteArray(), responseTimeoutSeconds: 30));
-        }
-
-        [Fact]
-        public void ProbeAck_RejectsANegativeMinimumExecutionTime()
-        {
-            Assert.Throws<ArgumentOutOfRangeException>(() => DirectMethodProbeAck.Accepted(TimeSpan.FromTicks(-1)));
-        }
-
-        [Fact]
-        public async Task Exec_CancelsHandlerTokenAtTheExecutionDeadline()
-        {
-            MockFeatureConnectionClient connection = new()
+            TaskCompletionSource<CancellationToken> handlerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            directMethodClient.DirectMethodInvokedAsync += async args =>
             {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            using DirectMethodClient directMethodClient = new(connection);
-
-            CancellationToken handlerToken = default;
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
-            directMethodClient.DirectMethodInvokedAsync += async (args) =>
-            {
-                handlerToken = args.CancellationToken;
+                handlerStarted.SetResult(args.CancellationToken);
                 await Task.Delay(Timeout.Infinite, args.CancellationToken);
                 return new DirectMethodResponse() { Status = 200 };
             };
 
-            byte[] correlationData = Guid.NewGuid().ToByteArray();
-            ByteString readyId = await AssertProbeAcceptedAsync(connection, correlationData, responseTimeoutSeconds: 10);
+            await connection.SimulateReceiveAsync(CreateRequest("reboot", Guid.NewGuid().ToByteArray(), responseTimeoutSeconds));
+            CancellationToken handlerToken = await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
-            // 2 s of exec budget less the 1 s safety margin leaves the handler 1 s.
-            var exec = new Exec() { ReadyId = readyId };
-            Task receiveTask = ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, exec.ToByteArray(), messageExpiryInterval: 2));
+            ManualTimer deadline = Assert.Single(timeProvider.Timers);
+            Assert.Equal(TimeSpan.FromSeconds(expectedDeadlineSeconds), deadline.DueTime);
+            Assert.False(handlerToken.IsCancellationRequested);
 
-            Assert.Same(receiveTask, await Task.WhenAny(receiveTask, Task.Delay(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken)));
-            await receiveTask;
-
-            Assert.True(handlerToken.IsCancellationRequested);
-            Assert.Single(connection.PublishedMessages);
-        }
-
-        [Theory]
-        // Exec budget 3 s less the 3 s safety margin leaves nothing.
-        [InlineData(0, 3u)]
-        // Exec budget 8 s less the 3 s safety margin leaves exactly the 5 s minimum execution time, which is not enough.
-        [InlineData(5, 8u)]
-        public async Task Exec_WithTooLittleBudgetLeft_AbandonsWithoutInvokingTheHandler(int minimumExecutionTimeSeconds, uint execBudgetSeconds)
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions() { MaxConcurrentDirectMethods = 1 });
-
-            bool methodInvoked = false;
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) =>
-                Task.FromResult(DirectMethodProbeAck.Accepted(TimeSpan.FromSeconds(minimumExecutionTimeSeconds)));
-            directMethodClient.DirectMethodInvokedAsync += (_) =>
-            {
-                methodInvoked = true;
-                return Task.FromResult(new DirectMethodResponse() { Status = 200 });
-            };
-
-            byte[] correlationData = Guid.NewGuid().ToByteArray();
-            ByteString readyId = await AssertProbeAcceptedAsync(connection, correlationData);
-
-            var exec = new Exec() { ReadyId = readyId };
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, exec.ToByteArray(), messageExpiryInterval: execBudgetSeconds));
-
-            Assert.False(methodInvoked);
-            Assert.Equal(2, connection.PublishedMessages.Count);
-            AssertAbandon(connection.PublishedMessages[1], correlationData, readyId, AbandonReason.InsufficientTime, expectedExpirySeconds: 30);
-
-            // The abandoned invocation released its capacity and can't be executed by a redelivered exec.
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, exec.ToByteArray()));
-            Assert.False(methodInvoked);
-            await AssertProbeAcceptedAsync(connection, Guid.NewGuid().ToByteArray());
-        }
-
-        [Fact]
-        public async Task Exec_WhoseBudgetRunsOutBeforeTheHandlerCanStart_AbandonsWithoutInvokingTheHandler()
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            ManualTimeProvider timeProvider = new();
-            using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions() { MaxConcurrentDirectMethods = 1 }, timeProvider);
-
-            bool methodInvoked = false;
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
-            directMethodClient.DirectMethodInvokedAsync += (_) =>
-            {
-                methodInvoked = true;
-                return Task.FromResult(new DirectMethodResponse() { Status = 200 });
-            };
-
-            byte[] correlationData = Guid.NewGuid().ToByteArray();
-            ByteString readyId = await AssertProbeAcceptedAsync(connection, correlationData);
-
-            // The 30 s exec budget less the 3 s safety margin is enough on arrival, but 28 s pass before the worker gets to run it.
-            timeProvider.AfterNextTimestamp = () => timeProvider.Advance(TimeSpan.FromSeconds(28));
-            var exec = new Exec() { ReadyId = readyId };
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, exec.ToByteArray(), messageExpiryInterval: 30));
-
-            Assert.False(methodInvoked);
-            Assert.Equal(2, connection.PublishedMessages.Count);
-            AssertAbandon(connection.PublishedMessages[1], correlationData, readyId, AbandonReason.InsufficientTime, expectedExpirySeconds: 30);
-            await AssertProbeAcceptedAsync(connection, Guid.NewGuid().ToByteArray());
-        }
-
-        [Fact]
-        public async Task Probe_WithLessThanASecondOfConnectBudgetLeft_IsStillAnswered()
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            ManualTimeProvider timeProvider = new();
-            using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions(), timeProvider);
-
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) =>
-            {
-                timeProvider.Advance(TimeSpan.FromMilliseconds(500));
-                return Task.FromResult(DirectMethodProbeAck.Accepted());
-            };
-            directMethodClient.DirectMethodInvokedAsync += (_) => Task.FromResult(new DirectMethodResponse() { Status = 200 });
-
-            byte[] probe = new Probe() { MethodName = "reboot", ResponseTimeoutSeconds = 30 }.ToByteArray();
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("probe:1", Guid.NewGuid().ToByteArray(), probe, messageExpiryInterval: 1));
-
-            MqttPublish probeAckPublish = Assert.Single(connection.PublishedMessages);
-            Assert.Equal(ProbeAck.ResultOneofCase.Ready, ProbeAck.Parser.ParseFrom(probeAckPublish.Payload).ResultCase);
-            Assert.Equal(1u, probeAckPublish.MessageExpiryInterval);
-        }
-
-        [Fact]
-        public async Task ReadyToken_IsKeptWhenItsProbeAckDeliveryIsUnconfirmed()
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions() { MaxConcurrentDirectMethods = 1 });
-
-            bool methodInvoked = false;
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
-            directMethodClient.DirectMethodInvokedAsync += (_) =>
-            {
-                methodInvoked = true;
-                return Task.FromResult(new DirectMethodResponse() { Status = 200 });
-            };
-
-            // The PUBACK for the probe ack is lost, but the broker may still have forwarded the ready token to the service.
-            connection.OnPublish = _ => throw new OperationCanceledException("connection lost");
-            byte[] correlationData = Guid.NewGuid().ToByteArray();
-            ByteString readyId = await AssertProbeAcceptedAsync(connection, correlationData);
+            deadline.Fire();
             await directMethodClient.WhenIdleAsync();
-            connection.OnPublish = null;
 
-            // The ready token still holds its capacity slot...
-            Assert.Equal(RejectedReason.DeviceBusy, await SendProbeAsync(connection, Guid.NewGuid().ToByteArray()));
-
-            // ...and the matching exec still runs.
-            var exec = new Exec() { ReadyId = readyId };
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, exec.ToByteArray()));
-            Assert.True(methodInvoked);
-            Assert.Equal("result:1", GetType(connection.PublishedMessages[^1]));
+            // The handler gave up with the token, so it has no response to send.
+            Assert.True(handlerToken.IsCancellationRequested);
+            Assert.Empty(connection.PublishedMessages);
         }
 
-        [Theory]
-        // Exec budget 30 s less the 3 s safety margin is a 27 s execution deadline. The result keeps the rest of the exec budget.
-        [InlineData(26_500, 4u)]
-        [InlineData(27_000, null)]
-        [InlineData(40_000, null)]
-        public async Task Exec_HandlerReturningAtOrAfterTheExecutionDeadline_DoesNotPublishResult(int handlerDurationMilliseconds, uint? expectedResultExpirySeconds)
+        // The deadline only advises the handler. A handler that ignores it still has its response sent, since IoT hub may
+        // still be waiting for it.
+        [Fact]
+        public async Task Response_ReturnedAfterTheHandlerDeadline_IsStillPublished()
         {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
+            MockFeatureConnectionClient connection = CreateConnection();
             ManualTimeProvider timeProvider = new();
             using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions(), timeProvider);
 
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
-            directMethodClient.DirectMethodInvokedAsync += (_) =>
-            {
-                // A handler that ignores its cancellation token.
-                timeProvider.Advance(TimeSpan.FromMilliseconds(handlerDurationMilliseconds));
-                return Task.FromResult(new DirectMethodResponse() { Status = 200 });
-            };
-
-            byte[] correlationData = Guid.NewGuid().ToByteArray();
-            ByteString readyId = await AssertProbeAcceptedAsync(connection, correlationData);
-
-            var exec = new Exec() { ReadyId = readyId };
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("exec:1", correlationData, exec.ToByteArray(), messageExpiryInterval: 30));
-
-            if (expectedResultExpirySeconds.HasValue)
-            {
-                Assert.Equal(2, connection.PublishedMessages.Count);
-                Assert.Equal("result:1", GetType(connection.PublishedMessages[1]));
-                Assert.Equal(expectedResultExpirySeconds.Value, connection.PublishedMessages[1].MessageExpiryInterval);
-            }
-            else
-            {
-                Assert.Single(connection.PublishedMessages);
-            }
-        }
-
-        [Fact]
-        public void Constructor_RejectsInvalidOptions()
-        {
-            MockFeatureConnectionClient connection = new();
-
-            Assert.Throws<ArgumentOutOfRangeException>(() => new DirectMethodClient(connection, new DirectMethodClientOptions() { MaxConcurrentDirectMethods = 0 }));
-            Assert.Throws<ArgumentOutOfRangeException>(() => new DirectMethodClient(connection, new DirectMethodClientOptions() { SafetyMargin = TimeSpan.FromTicks(-1) }));
-            Assert.Throws<ArgumentNullException>(() => new DirectMethodClient(connection, null!));
-        }
-
-        [Fact]
-        public async Task Probe_AtCapacity_IsRejectedAsDeviceBusyUntilAnExecutingHandlerReturns()
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions() { MaxConcurrentDirectMethods = 2 });
-
-            TaskCompletionSource handlerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<CancellationToken> handlerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource handlerCanFinish = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
-            directMethodClient.DirectMethodInvokedAsync += async (_) =>
+            directMethodClient.DirectMethodInvokedAsync += async args =>
             {
-                handlerStarted.SetResult();
+                handlerStarted.SetResult(args.CancellationToken);
                 await handlerCanFinish.Task;
                 return new DirectMethodResponse() { Status = 200 };
             };
 
-            // Fill the limit with one executing invocation and one ready token.
-            byte[] executingRequest = Guid.NewGuid().ToByteArray();
-            ByteString executingReadyId = await AssertProbeAcceptedAsync(connection, executingRequest);
+            byte[] correlationData = Guid.NewGuid().ToByteArray();
+            await connection.SimulateReceiveAsync(CreateRequest("reboot", correlationData, responseTimeoutSeconds: 30));
+            CancellationToken handlerToken = await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
-            // The running handler doesn't hold up the connection's receive path, so later probes are still answered.
-            await connection.SimulateReceiveAsync(
-                CreateInboundMethodPublish("exec:1", executingRequest, new Exec() { ReadyId = executingReadyId }.ToByteArray()));
-            await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
-            await AssertProbeAcceptedAsync(connection, Guid.NewGuid().ToByteArray());
+            timeProvider.Advance(TimeSpan.FromSeconds(28));
+            Assert.Single(timeProvider.Timers).Fire();
+            Assert.True(handlerToken.IsCancellationRequested);
 
-            byte[] busyRequest = Guid.NewGuid().ToByteArray();
-            Assert.Equal(RejectedReason.DeviceBusy, await SendProbeAsync(connection, busyRequest));
-            // A rejection creates no ready token, so a redelivered probe for it is evaluated again rather than ignored as a duplicate.
-            Assert.Equal(RejectedReason.DeviceBusy, await SendProbeAsync(connection, busyRequest));
-
-            // The executing invocation stops counting once its handler returns.
             handlerCanFinish.SetResult();
             await directMethodClient.WhenIdleAsync();
-            await AssertProbeAcceptedAsync(connection, busyRequest);
+
+            AssertResult(Assert.Single(connection.PublishedMessages), correlationData, Outcome.Executed);
         }
 
+        // IoT hub discards a result that arrives after the request's response timeout, so the client stops trying to send it then.
         [Fact]
-        public async Task ReadyToken_IsAbandonedAndReleasesCapacityWhenItsReadyWaitExpires()
+        public async Task Result_WaitingForReconnection_IsDroppedAtTheResponseTimeout()
         {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            ManualTimeProvider timeProvider = new();
-            using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions() { MaxConcurrentDirectMethods = 1 }, timeProvider);
+            MockFeatureConnectionClient connection = CreateConnection();
+            using DirectMethodClient directMethodClient = new(connection);
 
-            bool methodInvoked = false;
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
-            directMethodClient.DirectMethodInvokedAsync += (_) =>
-            {
-                methodInvoked = true;
-                return Task.FromResult(new DirectMethodResponse() { Status = 200 });
-            };
+            connection.SimulateConnectionLost();
+            await connection.SimulateReceiveAsync(CreateRequest("reboot", Guid.NewGuid().ToByteArray(), responseTimeoutSeconds: 1));
 
-            byte[] expiringRequest = Guid.NewGuid().ToByteArray();
-            ByteString expiringReadyId = await AssertProbeAcceptedAsync(connection, expiringRequest, responseTimeoutSeconds: 40);
+            await directMethodClient.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            connection.SimulateDevicePresenceEstablished();
 
-            // Remaining connect budget (30 s) + response timeout (40 s) + safety margin (4 s).
-            ManualTimer readyWaitTimer = Assert.Single(timeProvider.Timers);
-            Assert.Equal(TimeSpan.FromSeconds(74), readyWaitTimer.DueTime);
-            Assert.Equal(RejectedReason.DeviceBusy, await SendProbeAsync(connection, Guid.NewGuid().ToByteArray()));
-
-            readyWaitTimer.Fire();
-            await directMethodClient.WhenIdleAsync();
-
-            AssertAbandon(connection.PublishedMessages[^1], expiringRequest, expiringReadyId, AbandonReason.ReadyWaitTimeout, expectedExpirySeconds: 40);
-
-            await AssertProbeAcceptedAsync(connection, Guid.NewGuid().ToByteArray());
-
-            // The abandoned token can no longer be executed.
-            int publishedBeforeExec = connection.PublishedMessages.Count;
-            await ReceiveAsync(
-                connection,
-                directMethodClient,
-                CreateInboundMethodPublish("exec:1", expiringRequest, new Exec() { ReadyId = expiringReadyId }.ToByteArray()));
-            Assert.False(methodInvoked);
-            Assert.Equal(publishedBeforeExec, connection.PublishedMessages.Count);
-        }
-
-        [Fact]
-        public async Task ReadyWait_UsesTheConfiguredSafetyMargin()
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            ManualTimeProvider timeProvider = new();
-            using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions() { SafetyMargin = TimeSpan.FromMilliseconds(2500) }, timeProvider);
-
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
-            directMethodClient.DirectMethodInvokedAsync += (_) => Task.FromResult(new DirectMethodResponse() { Status = 200 });
-
-            await AssertProbeAcceptedAsync(connection, Guid.NewGuid().ToByteArray(), responseTimeoutSeconds: 40);
-
-            // Remaining connect budget (30 s) + response timeout (40 s) + configured safety margin (2.5 s).
-            Assert.Equal(TimeSpan.FromSeconds(72.5), Assert.Single(timeProvider.Timers).DueTime);
-        }
-
-        [Fact]
-        public async Task ReadyToken_ReleasesCapacityWhenTheBrokerRejectsItsProbeAck()
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions() { MaxConcurrentDirectMethods = 1 });
-            directMethodClient.DirectMethodProbeReceivedAsync += (_) => Task.FromResult(DirectMethodProbeAck.Accepted());
-            directMethodClient.DirectMethodInvokedAsync += (_) => Task.FromResult(new DirectMethodResponse() { Status = 200 });
-
-            connection.OnPublish = _ => Task.FromResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.UnspecifiedError });
-            await SendProbeAsync(connection, Guid.NewGuid().ToByteArray());
-            await directMethodClient.WhenIdleAsync();
-
-            connection.OnPublish = null;
-            await AssertProbeAcceptedAsync(connection, Guid.NewGuid().ToByteArray());
-        }
-
-        [Fact]
-        public async Task Probe_OverlappingRedeliveries_AreAnsweredOnce()
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions() { MaxConcurrentDirectMethods = 1 });
-
-            int probeHandlerInvocations = 0;
-            TaskCompletionSource probeHandlerCanFinish = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            directMethodClient.DirectMethodProbeReceivedAsync += async (_) =>
-            {
-                Interlocked.Increment(ref probeHandlerInvocations);
-                await probeHandlerCanFinish.Task;
-                return DirectMethodProbeAck.Accepted();
-            };
-            directMethodClient.DirectMethodInvokedAsync += (_) => Task.FromResult(new DirectMethodResponse() { Status = 200 });
-
-            byte[] request = Guid.NewGuid().ToByteArray();
-            byte[] probe = new Probe() { MethodName = "reboot", ResponseTimeoutSeconds = 30 }.ToByteArray();
-            await connection.SimulateReceiveAsync(CreateInboundMethodPublish("probe:1", request, probe));
-            await connection.SimulateReceiveAsync(CreateInboundMethodPublish("probe:1", request, probe));
-
-            probeHandlerCanFinish.SetResult();
-            await directMethodClient.WhenIdleAsync();
-
-            Assert.Equal(1, probeHandlerInvocations);
-            MqttPublish probeAckPublish = Assert.Single(connection.PublishedMessages);
-            Assert.Equal(ProbeAck.ResultOneofCase.Ready, ProbeAck.Parser.ParseFrom(probeAckPublish.Payload).ResultCase);
-        }
-
-        [Fact]
-        public async Task Probe_WhoseHandlerOutlivesTheConnectBudget_IsDroppedWithoutHoldingCapacity()
-        {
-            MockFeatureConnectionClient connection = new()
-            {
-                CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
-            };
-            using DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions() { MaxConcurrentDirectMethods = 1 });
-
-            TimeSpan probeHandlerDelay = TimeSpan.Zero;
-            directMethodClient.DirectMethodProbeReceivedAsync += async (_) =>
-            {
-                await Task.Delay(probeHandlerDelay);
-                return DirectMethodProbeAck.Accepted();
-            };
-            directMethodClient.DirectMethodInvokedAsync += (_) => Task.FromResult(new DirectMethodResponse() { Status = 200 });
-
-            // The probe handler takes longer than the 2 s budget, which used to wrap the unsigned remaining budget.
-            probeHandlerDelay = TimeSpan.FromSeconds(2.2);
-            byte[] probe = new Probe() { MethodName = "reboot", ResponseTimeoutSeconds = 30 }.ToByteArray();
-            await ReceiveAsync(connection, directMethodClient, CreateInboundMethodPublish("probe:1", Guid.NewGuid().ToByteArray(), probe, messageExpiryInterval: 2));
             Assert.Empty(connection.PublishedMessages);
-
-            probeHandlerDelay = TimeSpan.Zero;
-            await AssertProbeAcceptedAsync(connection, Guid.NewGuid().ToByteArray());
         }
 
         [Fact]
-        public async Task Probe_AcceptedAfterTheClientIsDisposed_LeavesNoReadyStateBehind()
+        public async Task Dispose_DetachesFromTheConnection()
         {
-            MockFeatureConnectionClient connection = new()
+            MockFeatureConnectionClient connection = CreateConnection();
+            DirectMethodClient directMethodClient = new(connection);
+            directMethodClient.Dispose(false);
+
+            await connection.SimulateReceiveAsync(CreateRequest("reboot", Guid.NewGuid().ToByteArray()));
+            await directMethodClient.WhenIdleAsync();
+
+            Assert.Empty(connection.PublishedMessages);
+            Assert.False(connection.IsDisposed);
+        }
+
+        private static MockFeatureConnectionClient CreateConnection()
+        {
+            return new()
             {
                 CurrentConnectionContext = MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
             };
-            ManualTimeProvider timeProvider = new();
-            DirectMethodClient directMethodClient = new(connection, new DirectMethodClientOptions(), timeProvider);
-
-            TaskCompletionSource probeHandlerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            TaskCompletionSource probeHandlerCanFinish = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            directMethodClient.DirectMethodProbeReceivedAsync += async (_) =>
-            {
-                probeHandlerStarted.SetResult();
-                await probeHandlerCanFinish.Task;
-                return DirectMethodProbeAck.Accepted();
-            };
-            directMethodClient.DirectMethodInvokedAsync += (_) => Task.FromResult(new DirectMethodResponse() { Status = 200 });
-
-            byte[] probe = new Probe() { MethodName = "reboot", ResponseTimeoutSeconds = 30 }.ToByteArray();
-            await connection.SimulateReceiveAsync(CreateInboundMethodPublish("probe:1", Guid.NewGuid().ToByteArray(), probe));
-            await probeHandlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
-
-            // The probe callback accepts only after disposal has already released every tracked invocation.
-            directMethodClient.Dispose();
-            probeHandlerCanFinish.SetResult();
-            await directMethodClient.WhenIdleAsync();
-
-            Assert.True(Assert.Single(timeProvider.Timers).IsDisposed);
-            Assert.Empty(connection.PublishedMessages);
         }
 
         // Delivers a publish and waits for all the work the client started for it in the background.
@@ -936,45 +466,38 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             return args;
         }
 
-        // Sends a probe and returns its rejection reason, or null if it was accepted.
-        private static async Task<RejectedReason?> SendProbeAsync(MockFeatureConnectionClient connection, byte[] correlationData, uint responseTimeoutSeconds = 30)
-        {
-            int publishedBefore;
-            lock (connection.PublishedMessages)
-            {
-                publishedBefore = connection.PublishedMessages.Count;
-            }
-
-            var probe = new Probe() { MethodName = "reboot", ResponseTimeoutSeconds = responseTimeoutSeconds };
-            await connection.SimulateReceiveAsync(CreateInboundMethodPublish("probe:1", correlationData, probe.ToByteArray()));
-
-            // The probe ack is sent in the background.
-            MqttPublish probeAckPublish = await connection.WaitForPublishedMessagesAsync(publishedBefore + 1);
-            Assert.Equal("probe-ack:1", GetType(probeAckPublish));
-            Assert.Equal(correlationData, probeAckPublish.CorrelationData);
-            ProbeAck probeAck = ProbeAck.Parser.ParseFrom(probeAckPublish.Payload);
-            return probeAck.ResultCase == ProbeAck.ResultOneofCase.Rejected ? probeAck.Rejected.Reason : null;
-        }
-
-        private static async Task<ByteString> AssertProbeAcceptedAsync(MockFeatureConnectionClient connection, byte[] correlationData, uint responseTimeoutSeconds = 30)
-        {
-            Assert.Null(await SendProbeAsync(connection, correlationData, responseTimeoutSeconds));
-            return ProbeAck.Parser.ParseFrom(connection.PublishedMessages[^1].Payload).Ready.ReadyId;
-        }
-
-        private static void AssertAbandon(MqttPublish publish, byte[] correlationData, ByteString readyId, AbandonReason reason, uint expectedExpirySeconds)
+        private static MethodResult AssertResult(MqttPublish publish, byte[] correlationData, Outcome expectedOutcome)
         {
             Assert.Equal(OutgoingMethodsTopic, publish.Topic);
-            Assert.Equal("abandon:1", GetType(publish));
+            Assert.Equal("method-result:1", GetType(publish));
             Assert.Equal("application/protobuf", publish.ContentType);
+            Assert.Equal(MqttQualityOfServiceLevel.AtMostOnce, publish.QualityOfServiceLevel);
             Assert.Equal(correlationData, publish.CorrelationData);
-            Assert.Equal(expectedExpirySeconds, publish.MessageExpiryInterval);
 
-            Abandon abandon = Abandon.Parser.ParseFrom(publish.Payload);
-            Assert.Equal(readyId, abandon.ReadyId);
-            Assert.Equal(reason, abandon.Reason);
+            MethodResult result = MethodResult.Parser.ParseFrom(publish.Payload);
+            Assert.Equal(expectedOutcome, result.Outcome);
+            return result;
         }
 
+        private static MqttPublish CreateRequest(string methodName, byte[] correlationData, uint responseTimeoutSeconds = 30, string payload = "{}", string type = "method-request:1")
+        {
+            MethodRequest request = new()
+            {
+                MethodName = methodName,
+                Payload = ByteString.CopyFromUtf8(payload),
+                ResponseTimeoutSeconds = responseTimeoutSeconds,
+            };
+
+            var publish = new MqttPublish()
+            {
+                Topic = IncomingMethodsTopic,
+                Payload = request.ToByteArray(),
+                CorrelationData = correlationData,
+                QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce,
+            };
+            publish.UserProperties.Add(new("type", Encoding.UTF8.GetBytes(type)));
+            return publish;
+        }
         private static async Task WaitUntilAsync(Func<bool> condition)
         {
             using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -983,20 +506,6 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             {
                 await Task.Delay(10, timeout.Token);
             }
-        }
-
-        private static MqttPublish CreateInboundMethodPublish(string type, byte[] correlationData, byte[] payload, uint messageExpiryInterval = 30)
-        {
-            var publish = new MqttPublish()
-            {
-                Topic = IncomingMethodsTopic,
-                Payload = payload,
-                CorrelationData = correlationData,
-                MessageExpiryInterval = messageExpiryInterval,
-                QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce,
-            };
-            publish.UserProperties.Add(new("type", Encoding.UTF8.GetBytes(type)));
-            return publish;
         }
 
         private static string GetType(MqttPublish publish)

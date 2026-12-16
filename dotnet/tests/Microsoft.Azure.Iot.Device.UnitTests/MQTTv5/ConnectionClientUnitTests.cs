@@ -17,11 +17,6 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 {
     public class ConnectionClientUnitTests
     {
-        private static readonly bool[] s_expectedTwoResumedSessionFlags = { false, false };
-        private static readonly bool[] s_expectedThreeResumedSessionFlags = { false, false, false };
-        private static readonly int[] s_expectedTimeoutsAfterReset = { 0, 1, 2, 0 };
-        private static readonly int[] s_expectedTwoInitialTimeouts = { 0, 0 };
-        private static readonly int[] s_expectedEscalatingTimeouts = { 0, 1, 2 };
 
         private static ConnectionContext GetMockConnectionContext()
         {
@@ -41,7 +36,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [InlineData(true)]
         public async Task PresenceAnnouncementAwaitsEveryCompletionHandlerEvenWhenOneThrows(bool useUnifiedClient)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             ConnectionClientOptions options = new() { MqttClient = mockMqttClient };
             AbstractConnectionClient connectionClient = useUnifiedClient
                 ? new Device.Unified.Connection.ConnectionClient(options)
@@ -87,7 +82,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [Fact]
         public async Task ConnectSendsAuthenticationProviderPassword()
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             using ConnectionClient connectionClient = new(new() { MqttClient = mockMqttClient });
 
             byte[]? sentPassword = null;
@@ -120,7 +115,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             CertificateRequest request = new("CN=someDeviceId", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             using X509Certificate2 primaryCertificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
             using X509Certificate2 secondaryCertificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             AbstractConnectionClient connectionClient = useUnifiedClient
                 ? new Device.Unified.Connection.ConnectionClient(new() { MqttClient = mockMqttClient })
                 : new ConnectionClient(new() { MqttClient = mockMqttClient });
@@ -165,15 +160,17 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             Assert.All(connectAttempts, attempt => Assert.Equal(MqttProtocolVersion.V500, attempt.ProtocolVersion));
             Assert.All(connectAttempts, attempt => Assert.StartsWith("correlationId=", attempt.Username));
             Assert.Equal(3, connectAttempts.Select(attempt => attempt.Username).Distinct().Count());
+            // Each connection establishes device presence by subscribing; there is no birth publish.
             Assert.Equal(2, mockMqttClient.SentMqttTrafficInOrder.Count(traffic =>
-                traffic.Publish?.Topic == "ih/someDeviceId/srv"));
+                traffic.Subscribe?.TopicFilters.Any(filter => filter.Topic == "ih/someDeviceId/dev/#") == true));
+            Assert.DoesNotContain(mockMqttClient.SentMqttTrafficInOrder, traffic => traffic.Publish != null);
         }
 
         // Matches the C SDK: the MQTTv5 hub serves MQTT over WebSockets at "/mqtt" on port 443.
         [Fact]
         public async Task ConnectUsesMqttV5HubWebSocketUri()
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             using ConnectionClient connectionClient = new(new() { MqttClient = mockMqttClient });
 
             string? sentWebSocketUri = null;
@@ -199,7 +196,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [InlineData(true, false, uint.MaxValue)]
         public async Task ReconnectUsesSnapshottedSessionSettings(bool useUnifiedClient, bool useCleanSession, uint sessionExpiryInterval)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             MqttV5ConnectionClientOptions options = new()
             {
                 MqttClient = mockMqttClient,
@@ -255,7 +252,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             Assert.Equal(new[] { (useCleanSession, sessionExpiryInterval), (useCleanSession, sessionExpiryInterval) }, connectSettings);
             Assert.Equal(useCleanSession || sessionExpiryInterval == 0 ? 2 : 1,
                 mockMqttClient.SentMqttTrafficInOrder.Count(traffic => traffic.Subscribe != null));
-            Assert.Equal(2, mockMqttClient.SentMqttTrafficInOrder.Count(traffic => traffic.Publish?.Topic.EndsWith("/srv", StringComparison.Ordinal) == true));
+            Assert.DoesNotContain(mockMqttClient.SentMqttTrafficInOrder, traffic => traffic.Publish != null);
         }
 
         [Theory]
@@ -263,7 +260,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [InlineData(true)]
         public async Task DisconnectWithoutOptionsKeepsTheConfiguredSessionExpiryInterval(bool useUnifiedClient)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             AbstractConnectionClient connectionClient = useUnifiedClient
                 ? new Device.Unified.Connection.ConnectionClient(new() { MqttClient = mockMqttClient, SessionExpiryInterval = 120 })
                 : new ConnectionClient(new MqttV5ConnectionClientOptions() { MqttClient = mockMqttClient, SessionExpiryInterval = 120 });
@@ -280,7 +277,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [InlineData(true)]
         public async Task FailedConnectAttemptForcesResubscribeOnResumedSession(bool useUnifiedClient)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             MqttV5ConnectionClientOptions options = new()
             {
                 MqttClient = mockMqttClient,
@@ -329,65 +326,12 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             Assert.Equal(2, mockMqttClient.SentMqttTrafficInOrder.Count(traffic => traffic.Subscribe != null));
         }
 
-        [Theory]
-        [InlineData(false)]
-        [InlineData(true)]
-        public async Task ConnectionLostBeforeBirthAckResumesSessionWithoutResubscribing(bool useUnifiedClient)
-        {
-            using MockConnectionMqttClient mockMqttClient = new();
-            MqttV5ConnectionClientOptions options = new()
-            {
-                MqttClient = mockMqttClient,
-                ConnectionRetryPolicy = new ExponentialBackoffRetryPolicy(uint.MaxValue, TimeSpan.Zero, useJitter: false),
-            };
-            AbstractConnectionClient connectionClient = useUnifiedClient
-                ? new Device.Unified.Connection.ConnectionClient(new()
-                {
-                    MqttClient = mockMqttClient,
-                    ConnectionRetryPolicy = options.ConnectionRetryPolicy,
-                })
-                : new ConnectionClient(options);
-            using IDisposable connectionClientLifetime = (IDisposable)connectionClient;
-
-            List<bool> cleanStartFlags = new();
-            mockMqttClient.OnConnect = connect =>
-            {
-                lock (cleanStartFlags)
-                {
-                    cleanStartFlags.Add(connect.CleanStart);
-                }
-
-                return Task.FromResult(new MqttConnectAck() { IsSessionPresent = !connect.CleanStart, ResultCode = MqttConnectReasonCode.Success });
-            };
-            TaskCompletionSource birthPublished = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            mockMqttClient.OnPublish = _ =>
-            {
-                birthPublished.TrySetResult();
-                return Task.FromResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success });
-            };
-
-            Task connecting = connectionClient.ConnectToHubAsync(GetMockConnectionContext(), TestContext.Current.CancellationToken);
-            await birthPublished.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-            Assert.False(connecting.IsCompleted);
-
-            mockMqttClient.AutoRespondToBirth = true;
-            await mockMqttClient.SimulateServerDisconnectAsync(MqttDisconnectReason.ServerBusy)
-                .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-            await connecting.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-
-            // The SUBACK was observed on the session before the connection dropped, so the resumed session still holds
-            // the subscriptions and only the birth is sent again.
-            Assert.Equal(s_expectedTwoResumedSessionFlags, cleanStartFlags);
-            Assert.Equal(1, mockMqttClient.SentMqttTrafficInOrder.Count(traffic => traffic.Subscribe != null));
-            Assert.Equal(2, mockMqttClient.SentMqttTrafficInOrder.Count(traffic => traffic.Publish?.Topic.EndsWith("/srv", StringComparison.Ordinal) == true));
-        }
-
-        // A publish attempt that fails only after the reconnect and its birth flow have already completed must still be
+        // A publish attempt that fails only after the reconnect and its presence flow have already completed must still be
         // retried, rather than waiting for a connection-restored wakeup that already happened.
         [Fact]
         public async Task PublishRetriesWhenPresenceCompletesBeforeFailedAttemptReturns()
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             using ConnectionClient connectionClient = new(new()
             {
                 MqttClient = mockMqttClient,
@@ -428,7 +372,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             {
                 await firstPublishAttemptStarted.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 
-                // The reconnect and its birth flow must finish while the original publish attempt is still pending.
+                // The reconnect and its presence flow must finish while the original publish attempt is still pending.
                 await mockMqttClient.SimulateServerDisconnectAsync(MqttDisconnectReason.ImplementationSpecificError, new Exception("mock exception"))
                     .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
                 await reconnectPresenceCompleted.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
@@ -448,9 +392,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
-        public async Task ConnectionClientReannouncesBirthBeforeContinuingPublish(bool isSessionResumed)
+        public async Task ConnectionClientReestablishesPresenceBeforeContinuingPublish(bool isSessionResumed)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             ConnectionClient connectionClient = new(new()
             {
                 MqttClient = mockMqttClient
@@ -480,15 +424,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
 
             await telemetryClient.SendTelemetryAsync(new Models.Telemetry.DeviceToCloudTelemetry(), TestContext.Current.CancellationToken);
 
-            if (isSessionResumed)
-            {
-                // With session resumed, the birth flow doesn't need to send the subscribe on the presence topic again
-                Assert.Equal(4, mockMqttClient.SentMqttTrafficInOrder.Count);
-            }
-            else
-            {
-                Assert.Equal(5, mockMqttClient.SentMqttTrafficInOrder.Count);
-            }
+            // The initial presence flow's SUBSCRIBE, then the reconnect's (unless the session that still holds the device
+            // topic subscription was resumed), then the retried operation.
+            Assert.Equal(isSessionResumed ? 2 : 3, mockMqttClient.SentMqttTrafficInOrder.Count);
 
             var lastTraffic = mockMqttClient.SentMqttTrafficInOrder[^1];
 
@@ -501,9 +439,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
-        public async Task ConnectionClientReannouncesBirthBeforeContinuingSubscribe(bool isSessionResumed)
+        public async Task ConnectionClientReestablishesPresenceBeforeContinuingSubscribe(bool isSessionResumed)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             ConnectionClient connectionClient = new(new()
             {
                 MqttClient = mockMqttClient
@@ -535,15 +473,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             MqttSubscribe featureClientLevelSubscribeRequest = new(expectedTopicString, MqttQualityOfServiceLevel.AtLeastOnce);
             await connectionClient.SubscribeAsync(featureClientLevelSubscribeRequest, TestContext.Current.CancellationToken);
 
-            if (isSessionResumed)
-            {
-                // With session resumed, the birth flow doesn't need to send the subscribe on the presence topic again
-                Assert.Equal(4, mockMqttClient.SentMqttTrafficInOrder.Count);
-            }
-            else
-            {
-                Assert.Equal(5, mockMqttClient.SentMqttTrafficInOrder.Count);
-            }
+            // The initial presence flow's SUBSCRIBE, then the reconnect's (unless the session that still holds the device
+            // topic subscription was resumed), then the retried operation.
+            Assert.Equal(isSessionResumed ? 2 : 3, mockMqttClient.SentMqttTrafficInOrder.Count);
 
             var lastTraffic = mockMqttClient.SentMqttTrafficInOrder[^1];
 
@@ -556,9 +488,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
-        public async Task ConnectionClientReannouncesBirthBeforeContinuingUnsubscribe(bool isSessionResumed)
+        public async Task ConnectionClientReestablishesPresenceBeforeContinuingUnsubscribe(bool isSessionResumed)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             ConnectionClient connectionClient = new(new()
             {
                 MqttClient = mockMqttClient
@@ -590,15 +522,9 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             MqttUnsubscribe featureClientLevelUnsubscribeRequest = new(expectedTopicString);
             await connectionClient.UnsubscribeAsync(featureClientLevelUnsubscribeRequest, TestContext.Current.CancellationToken);
 
-            if (isSessionResumed)
-            {
-                // With session resumed, the birth flow doesn't need to send the subscribe on the presence topic again
-                Assert.Equal(4, mockMqttClient.SentMqttTrafficInOrder.Count);
-            }
-            else
-            {
-                Assert.Equal(5, mockMqttClient.SentMqttTrafficInOrder.Count);
-            }
+            // The initial presence flow's SUBSCRIBE, then the reconnect's (unless the session that still holds the device
+            // topic subscription was resumed), then the retried operation.
+            Assert.Equal(isSessionResumed ? 2 : 3, mockMqttClient.SentMqttTrafficInOrder.Count);
 
             var lastTraffic = mockMqttClient.SentMqttTrafficInOrder[^1];
 
@@ -608,18 +534,12 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             Assert.Equal(expectedTopicString, lastTraffic.Unsubscribe.TopicFilters.FirstOrDefault());
         }
 
-        // The auth webhook only accepts a correlationId of 32 lowercase hex characters, and it must be the same nonce
-        // that rides the birth as its Correlation Data.
-        [Theory]
-        [InlineData(false)]
-        [InlineData(true)]
-        public async Task ConnectNonceIsLowercaseHexOfBirthCorrelationDataAndBirthIsProtobuf(bool useUnifiedClient)
+        // The auth webhook only accepts a correlationId of 32 lowercase hex characters, and it must be the connection's correlation ID.
+        [Fact]
+        public async Task ConnectUsernameCarriesCorrelationIdApiVersionAndClientVersion()
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
-            AbstractConnectionClient connectionClient = useUnifiedClient
-                ? new Device.Unified.Connection.ConnectionClient(new ConnectionClientOptions() { MqttClient = mockMqttClient })
-                : new ConnectionClient(new() { MqttClient = mockMqttClient });
-            using IDisposable connectionClientLifetime = (IDisposable)connectionClient;
+            using MockConnectionMqttClient mockMqttClient = new();
+            using ConnectionClient connectionClient = new(new() { MqttClient = mockMqttClient });
 
             string? sentUsername = null;
             mockMqttClient.OnConnect = connect =>
@@ -631,92 +551,34 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
             await connectionClient.ConnectToHubAsync(GetMockConnectionContext(), TestContext.Current.CancellationToken)
                 .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 
-            MqttPublish birth = Assert.Single(mockMqttClient.SentMqttTrafficInOrder
-                .Select(traffic => traffic.Publish).OfType<MqttPublish>());
-            Assert.Equal("application/protobuf", birth.ContentType);
-            Assert.NotNull(birth.CorrelationData);
-            Assert.Equal(16, birth.CorrelationData.Length);
             Assert.NotNull(sentUsername);
-            Assert.StartsWith($"correlationId={Convert.ToHexStringLower(birth.CorrelationData)}&clientVersion=", sentUsername);
+            Assert.NotNull(connectionClient.CurrentConnectionCorrelationId);
+            string connectionCorrelationId = Convert.ToHexStringLower(connectionClient.CurrentConnectionCorrelationId.Value.ToByteArray(bigEndian: true));
+            Assert.StartsWith($"correlationId={connectionCorrelationId}&api-version={ConnectionClient.ProtocolApiVersion}&clientVersion=", sentUsername);
         }
 
-        [Theory]
-        [InlineData(0, 0.0, 5.0)]
-        [InlineData(0, 1.0, 10.0)]
-        [InlineData(1, 0.0, 6.0)]
-        [InlineData(2, 0.5, 10.5)]
-        [InlineData(3, 0.0, 10.0)]
-        [InlineData(50, 1.0, 15.0)]
-        public void BirthAckTimeoutFollowsSpecSchedule(int consecutiveTimeouts, double jitterFraction, double expectedMinutes)
-        {
-            Assert.Equal(TimeSpan.FromMinutes(expectedMinutes), ConnectionClient.GetBirthAckTimeout(consecutiveTimeouts, jitterFraction));
-        }
-
-        // Each consecutive birth-ack timeout moves to the next row of the schedule, and a received birth-ack starts the
-        // next connection back at the first row.
+        // There is no birth: the presence flow only subscribes to the device topic, and IoT hub sends nothing until asked.
         [Fact]
-        public async Task BirthAckTimeoutEscalatesOnConsecutiveTimeoutsAndResetsAfterBirthAck()
+        public async Task PresenceFlowSendsOnlyTheDeviceTopicSubscribe()
         {
             using MockConnectionMqttClient mockMqttClient = new();
-            using ConnectionClient connectionClient = new(new()
-            {
-                MqttClient = mockMqttClient,
-                ConnectionRetryPolicy = new ExponentialBackoffRetryPolicy(uint.MaxValue, TimeSpan.Zero, useJitter: false),
-            });
-
-            List<int> requestedTimeouts = new();
-            connectionClient.BirthAckTimeoutProvider = consecutiveTimeouts =>
-            {
-                lock (requestedTimeouts)
-                {
-                    requestedTimeouts.Add(consecutiveTimeouts);
-                }
-
-                return TimeSpan.FromMilliseconds(100);
-            };
-
-            // Leave the first two births unanswered so that they time out, then answer every birth after that.
-            int birthCount = 0;
-            mockMqttClient.OnPublish = publish =>
-            {
-                if (publish.Topic == "ih/someDeviceId/srv" && Interlocked.Increment(ref birthCount) > 2)
-                {
-                    MqttPublish birthAck = new()
-                    {
-                        Topic = "ih/someDeviceId/dev/presence",
-                        Payload = Array.Empty<byte>(),
-                        CorrelationData = publish.CorrelationData,
-                    };
-                    birthAck.UserProperties.Add(new("type", System.Text.Encoding.UTF8.GetBytes("birth-ack:1")));
-                    _ = Task.Run(() => mockMqttClient.SimulatePublishReceivedAsync(birthAck));
-                }
-
-                return Task.FromResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success });
-            };
+            using ConnectionClient connectionClient = new(new() { MqttClient = mockMqttClient });
 
             await connectionClient.ConnectToHubAsync(GetMockConnectionContext(), TestContext.Current.CancellationToken)
                 .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 
-            TaskCompletionSource reconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            connectionClient.DevicePresenceFlowCompletedAsync += _ =>
-            {
-                reconnected.TrySetResult();
-                return Task.CompletedTask;
-            };
-            await mockMqttClient.SimulateServerDisconnectAsync(MqttDisconnectReason.ServerBusy)
-                .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-            await reconnected.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-
-            lock (requestedTimeouts)
-            {
-                Assert.Equal(s_expectedTimeoutsAfterReset, requestedTimeouts);
-            }
+            MockMqttOutgoingTraffic traffic = Assert.Single(mockMqttClient.SentMqttTrafficInOrder);
+            MqttSubscribe subscribe = Assert.IsType<MqttSubscribe>(traffic.Subscribe);
+            MqttTopicFilter filter = Assert.Single(subscribe.TopicFilters);
+            Assert.Equal("ih/someDeviceId/dev/#", filter.Topic);
+            Assert.Equal(MqttQualityOfServiceLevel.AtLeastOnce, filter.QualityOfServiceLevel);
+            Assert.True(connectionClient.IsDevicePresenceEstablished);
         }
 
-        // A birth-ack timeout puts the session's subscriptions in doubt, so the next connection re-subscribes even
-        // though the broker resumes the session. Once a SUBACK is seen again, later resumed sessions skip the SUBSCRIBE.
+        // A resumed session that is known to hold the device topic subscription skips the SUBSCRIBE. If a response then
+        // times out, the subscription is checked once on that connection by subscribing again.
         [Fact]
-        public async Task BirthAckTimeoutForcesResubscribeOnResumedSession()
+        public async Task ResponseTimeoutOnResumedSessionResubscribesOncePerConnection()
         {
             using MockConnectionMqttClient mockMqttClient = new();
             using ConnectionClient connectionClient = new(new()
@@ -724,234 +586,33 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
                 MqttClient = mockMqttClient,
                 ConnectionRetryPolicy = new ExponentialBackoffRetryPolicy(uint.MaxValue, TimeSpan.Zero, useJitter: false),
             });
-            connectionClient.BirthAckTimeoutProvider = _ => TimeSpan.FromMilliseconds(100);
-
-            List<bool> cleanStartFlags = new();
-            mockMqttClient.OnConnect = connect =>
-            {
-                lock (cleanStartFlags)
-                {
-                    cleanStartFlags.Add(connect.CleanStart);
-                }
-
-                return Task.FromResult(new MqttConnectAck() { IsSessionPresent = !connect.CleanStart, ResultCode = MqttConnectReasonCode.Success });
-            };
-
-            int birthCount = 0;
-            mockMqttClient.OnPublish = publish =>
-            {
-                if (publish.Topic == "ih/someDeviceId/srv" && Interlocked.Increment(ref birthCount) > 1)
-                {
-                    _ = Task.Run(() => mockMqttClient.SimulatePublishReceivedAsync(CreateBirthAck("birth-ack:1", publish.CorrelationData, Array.Empty<byte>())));
-                }
-
-                return Task.FromResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success });
-            };
-
-            await connectionClient.ConnectToHubAsync(GetMockConnectionContext(), TestContext.Current.CancellationToken)
-                .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-
-            TaskCompletionSource reconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            connectionClient.DevicePresenceFlowCompletedAsync += _ =>
-            {
-                reconnected.TrySetResult();
-                return Task.CompletedTask;
-            };
-            await mockMqttClient.SimulateServerDisconnectAsync(MqttDisconnectReason.ServerBusy)
-                .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-            await reconnected.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-
-            Assert.Equal(s_expectedThreeResumedSessionFlags, cleanStartFlags);
-            Assert.Equal(2, mockMqttClient.SentMqttTrafficInOrder.Count(traffic => traffic.Subscribe != null));
-            Assert.Equal(3, Volatile.Read(ref birthCount));
-        }
-
-        // Only birth-ack:1 with this connection's nonce completes the presence flow. Other schema versions may not be
-        // readable as version 1, so those are ignored and the birth-ack timeout reconnects.
-        [Theory]
-        [InlineData("birth-ack:1", true, true)]
-        [InlineData("birth-ack:1", false, false)]
-        [InlineData("birth-ack", true, false)]
-        [InlineData("birth-ack:2", true, false)]
-        [InlineData("birth-acknowledged:1", true, false)]
-        [InlineData("birth:1", true, false)]
-        public async Task OnlyBirthAckVersion1ForThisNonceCompletesPresence(string type, bool matchNonce, bool expectAccepted)
-        {
-            using MockConnectionMqttClient mockMqttClient = new();
-            using ConnectionClient connectionClient = new(new()
-            {
-                MqttClient = mockMqttClient,
-                ConnectionRetryPolicy = new ExponentialBackoffRetryPolicy(uint.MaxValue, TimeSpan.Zero, useJitter: false),
-            });
-            connectionClient.BirthAckTimeoutProvider = _ => TimeSpan.FromMilliseconds(100);
-
-            // The first birth gets the birth-ack under test. If it is not accepted, the flow times out and the next
-            // birth gets a well-formed birth-ack.
-            int birthCount = 0;
-            mockMqttClient.OnPublish = publish =>
-            {
-                if (publish.Topic == "ih/someDeviceId/srv")
-                {
-                    MqttPublish birthAck = Interlocked.Increment(ref birthCount) == 1
-                        ? CreateBirthAck(
-                            type,
-                            matchNonce ? publish.CorrelationData : Guid.NewGuid().ToByteArray(bigEndian: true),
-                            Array.Empty<byte>())
-                        : CreateBirthAck("birth-ack:1", publish.CorrelationData, Array.Empty<byte>());
-                    _ = Task.Run(() => mockMqttClient.SimulatePublishReceivedAsync(birthAck));
-                }
-
-                return Task.FromResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success });
-            };
-
-            await connectionClient.ConnectToHubAsync(GetMockConnectionContext(), TestContext.Current.CancellationToken)
-                .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-
-            Assert.Equal(expectAccepted ? 1 : 2, Volatile.Read(ref birthCount));
-        }
-
-        // A birth-ack for this connection whose payload cannot be read reconnects at once rather than waiting out the
-        // birth-ack timeout, and is not counted as a timeout.
-        [Fact]
-        public async Task MalformedBirthAckForThisNonceReconnectsWithoutWaitingForTimeout()
-        {
-            using MockConnectionMqttClient mockMqttClient = new();
-            using ConnectionClient connectionClient = new(new()
-            {
-                MqttClient = mockMqttClient,
-                ConnectionRetryPolicy = new ExponentialBackoffRetryPolicy(uint.MaxValue, TimeSpan.Zero, useJitter: false),
-            });
-
-            List<int> requestedTimeouts = new();
-            connectionClient.BirthAckTimeoutProvider = consecutiveTimeouts =>
-            {
-                lock (requestedTimeouts)
-                {
-                    requestedTimeouts.Add(consecutiveTimeouts);
-                }
-
-                return Timeout.InfiniteTimeSpan;
-            };
-
-            int birthCount = 0;
-            mockMqttClient.OnPublish = publish =>
-            {
-                if (publish.Topic == "ih/someDeviceId/srv")
-                {
-                    byte[] payload = Interlocked.Increment(ref birthCount) == 1 ? new byte[] { 0xFF } : Array.Empty<byte>();
-                    MqttPublish birthAck = CreateBirthAck("birth-ack:1", publish.CorrelationData, payload);
-                    _ = Task.Run(() => mockMqttClient.SimulatePublishReceivedAsync(birthAck));
-                }
-
-                return Task.FromResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success });
-            };
             mockMqttClient.OnConnect = connect => Task.FromResult(new MqttConnectAck()
             {
-                ResultCode = MqttConnectReasonCode.Success,
                 IsSessionPresent = !connect.CleanStart,
+                ResultCode = MqttConnectReasonCode.Success,
             });
 
             await connectionClient.ConnectToHubAsync(GetMockConnectionContext(), TestContext.Current.CancellationToken)
                 .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 
-            Assert.Equal(2, Volatile.Read(ref birthCount));
-            Assert.Equal(s_expectedTwoInitialTimeouts, requestedTimeouts);
-            Assert.Single(mockMqttClient.SentMqttTrafficInOrder, traffic => traffic.Subscribe != null);
-        }
+            // A check on a connection that sent its SUBSCRIBE does nothing.
+            await connectionClient.RecheckDeviceSubscriptionAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(1, mockMqttClient.SentMqttTrafficInOrder.Count(traffic => traffic.Subscribe != null));
 
-        // A connect the application starts after closing is a fresh CONNECT cycle, so it uses the first row of the
-        // schedule even if the presence flows of the earlier connect timed out without a birth-ack ever arriving.
-        [Theory]
-        [InlineData(false)]
-        [InlineData(true)]
-        public async Task ConnectToHubResetsBirthAckTimeoutSchedule(bool useUnifiedClient)
-        {
-            using MockConnectionMqttClient mockMqttClient = new();
-            IRetryPolicy retryPolicy = new ExponentialBackoffRetryPolicy(uint.MaxValue, TimeSpan.Zero, useJitter: false);
-            ConnectionClient mqttv5Client;
-            AbstractConnectionClient connectionClient;
-            if (useUnifiedClient)
+            TaskCompletionSource reconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            connectionClient.DevicePresenceFlowCompletedAsync += _ =>
             {
-                var unifiedClient = new Device.Unified.Connection.ConnectionClient(new() { MqttClient = mockMqttClient, ConnectionRetryPolicy = retryPolicy });
-                mqttv5Client = GetNestedMqttV5Client(unifiedClient);
-                connectionClient = unifiedClient;
-            }
-            else
-            {
-                mqttv5Client = new ConnectionClient(new() { MqttClient = mockMqttClient, ConnectionRetryPolicy = retryPolicy });
-                connectionClient = mqttv5Client;
-            }
-
-            using IDisposable connectionClientLifetime = (IDisposable)connectionClient;
-
-            // Leave births unanswered so that two time out, then abandon that connect while the third is pending.
-            using CancellationTokenSource abandonFirstConnect = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-            List<int> requestedTimeouts = new();
-            mqttv5Client.BirthAckTimeoutProvider = consecutiveTimeouts =>
-            {
-                lock (requestedTimeouts)
-                {
-                    requestedTimeouts.Add(consecutiveTimeouts);
-                }
-
-                if (consecutiveTimeouts == 2)
-                {
-                    abandonFirstConnect.Cancel();
-                    return Timeout.InfiniteTimeSpan;
-                }
-
-                return TimeSpan.FromMilliseconds(100);
+                reconnected.TrySetResult();
+                return Task.CompletedTask;
             };
-
-            bool answerBirths = false;
-            mockMqttClient.OnPublish = publish =>
-            {
-                if (publish.Topic == "ih/someDeviceId/srv" && Volatile.Read(ref answerBirths))
-                {
-                    _ = Task.Run(() => mockMqttClient.SimulatePublishReceivedAsync(CreateBirthAck("birth-ack:1", publish.CorrelationData, Array.Empty<byte>())));
-                }
-
-                return Task.FromResult(new MqttPublishAck() { ReasonCode = MqttPublishAckReasonCode.Success });
-            };
-
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => connectionClient.ConnectToHubAsync(GetMockConnectionContext(), abandonFirstConnect.Token)
-                    .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
-
-            Volatile.Write(ref answerBirths, true);
-            lock (requestedTimeouts)
-            {
-                Assert.Equal(s_expectedEscalatingTimeouts, requestedTimeouts);
-            }
-
-            await connectionClient.DisconnectAsync(null, TestContext.Current.CancellationToken);
-
-            await connectionClient.ConnectToHubAsync(GetMockConnectionContext(), TestContext.Current.CancellationToken)
+            await mockMqttClient.SimulateServerDisconnectAsync(MqttDisconnectReason.ServerBusy)
                 .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            await reconnected.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            Assert.Equal(1, mockMqttClient.SentMqttTrafficInOrder.Count(traffic => traffic.Subscribe != null));
 
-            lock (requestedTimeouts)
-            {
-                Assert.Equal(s_expectedTimeoutsAfterReset, requestedTimeouts);
-            }
-        }
-
-        private static ConnectionClient GetNestedMqttV5Client(Device.Unified.Connection.ConnectionClient unifiedClient)
-        {
-            return (ConnectionClient)typeof(Device.Unified.Connection.ConnectionClient)
-                .GetField("_mqttv5ConnectionClient", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .GetValue(unifiedClient)!;
-        }
-
-        private static MqttPublish CreateBirthAck(string type, byte[]? correlationData, byte[] payload)
-        {
-            MqttPublish birthAck = new()
-            {
-                Topic = "ih/someDeviceId/dev/presence",
-                Payload = payload,
-                CorrelationData = correlationData,
-            };
-            birthAck.UserProperties.Add(new("type", System.Text.Encoding.UTF8.GetBytes(type)));
-            return birthAck;
+            await connectionClient.RecheckDeviceSubscriptionAsync(TestContext.Current.CancellationToken);
+            await connectionClient.RecheckDeviceSubscriptionAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(2, mockMqttClient.SentMqttTrafficInOrder.Count(traffic => traffic.Subscribe != null));
         }
     }
 }

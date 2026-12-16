@@ -2,6 +2,7 @@
 // See LICENSE file in the project root for full license information.
 
 using Microsoft.Azure.Iot.Device.MQTTv5.DirectMethods;
+using Microsoft.Azure.Iot.Device.MQTTv5.Models;
 using Xunit;
 using Microsoft.Azure.Iot.Device.IntegrationTests.Models;
 using Microsoft.Azure.Devices;
@@ -43,19 +44,6 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
 
                 int actualDirectMethodRequestsReceivedCount = 0;
 
-                TaskCompletionSource<DirectMethodRequestProbeReceivedEventArgs> ProbeReceivedTcs = new();
-                directMethodClient.DirectMethodProbeReceivedAsync += (args) =>
-                {
-                    if (args.MethodName.Equals(expectedDirectMethodName, StringComparison.Ordinal) && args.ResponseTimeoutSeconds == expectedResponseTimeout)
-                    {
-                        ProbeReceivedTcs.TrySetResult(args);
-
-                        return Task.FromResult(DirectMethodProbeAck.Accepted());
-                    }
-
-                    return Task.FromResult(DirectMethodProbeAck.Rejected(RejectedReason.MethodNotFound));
-                };
-
                 TaskCompletionSource<DirectMethodRequestReceivedEventArgs> DirectMethodReceivedTcs = new();
                 directMethodClient.DirectMethodInvokedAsync += (args) =>
                 {
@@ -94,9 +82,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
 
                 var directMethodResponse = await serviceClient.InvokeDeviceMethodAsync(testDeviceContext.DeviceId, directMethodInvocation, TestContext.Current.CancellationToken);
 
-                // The direct method probe request received by the device is validated in the callback itself, so no assertions needed here other than that the TCS completed.
                 // The direct method request received by the device is validated in the callback itself, so no assertions needed here other than that the TCS completed.
-                var receivedProbe = await ProbeReceivedTcs.Task.WaitAsync(TestContext.Current.CancellationToken);
                 var receivedDirectMethod = await DirectMethodReceivedTcs.Task.WaitAsync(TestContext.Current.CancellationToken);
 
                 // Validate the direct method response that was received by the service client
@@ -114,20 +100,24 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
         }
 
         [Fact(Timeout = Setup.TestTimeoutMilliseconds)]
-        public async Task CanRejectDirectMethodProbe() // Send one DM, reject it, send another DM, check that device's DM callback only sees the second (assumes ordering from service)
+        public async Task RejectsDirectMethodWithInsufficientTime() // Send one DM with too short a response timeout, then another with enough, and check that the device's DM callback only sees the second
         {
             string expectedDirectMethod1Name = "someDirectMethod-" + Guid.NewGuid().ToString();
             string expectedDirectMethod2Name = "someDirectMethod-" + Guid.NewGuid().ToString();
-            uint expectedResponseTimeout = 20;
-            uint expectedConnectTimeout = 20;
+            uint minimumResponseTimeout = 30;
+            uint insufficientResponseTimeout = 10;
+            uint expectedResponseTimeout = 40;
+            uint expectedConnectTimeout = 10;
 
             MQTTv5DeviceTestContext testDeviceContext = await Setup.CreateConnectedMQTTv5ConnectionClientAsync(null, null, cancellationToken: TestContext.Current.CancellationToken);
-            using DirectMethodClient directMethodClient = new DirectMethodClient(testDeviceContext.ConnectionClient);
+            using DirectMethodClient directMethodClient = new DirectMethodClient(
+                testDeviceContext.ConnectionClient,
+                new DirectMethodClientOptions { MinimumResponseTimeout = TimeSpan.FromSeconds(minimumResponseTimeout) });
 
             try
             {
                 ServiceClient serviceClient = Setup.GetMQTTv5IotHubServiceClient();
-                var directMethod1Invocation = new CloudToDeviceMethod(expectedDirectMethod1Name, TimeSpan.FromSeconds(expectedResponseTimeout), TimeSpan.FromSeconds(expectedConnectTimeout));
+                var directMethod1Invocation = new CloudToDeviceMethod(expectedDirectMethod1Name, TimeSpan.FromSeconds(insufficientResponseTimeout), TimeSpan.FromSeconds(expectedConnectTimeout));
                 var directMethod2Invocation = new CloudToDeviceMethod(expectedDirectMethod2Name, TimeSpan.FromSeconds(expectedResponseTimeout), TimeSpan.FromSeconds(expectedConnectTimeout));
                 SimpleDirectMethodPayload expectedRequest1Payload = new()
                 {
@@ -151,36 +141,15 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
                 directMethod2Invocation.SetPayloadJson(expectedRequest2Payload.ToJson());
 
                 int actualDirectMethodRequestsReceivedCount = 0;
-
-                TaskCompletionSource<DirectMethodRequestProbeReceivedEventArgs> Probe1ReceivedTcs = new();
-                TaskCompletionSource<DirectMethodRequestProbeReceivedEventArgs> Probe2ReceivedTcs = new();
-                directMethodClient.DirectMethodProbeReceivedAsync += (args) =>
-                {
-                    // Deliberately reject the first direct method invocation to test that flow
-                    if (args.MethodName.Equals(expectedDirectMethod1Name, StringComparison.Ordinal))
-                    {
-                        Probe1ReceivedTcs.TrySetResult(args);
-
-                        return Task.FromResult(DirectMethodProbeAck.Rejected(RejectedReason.DeviceBusy));
-                    }
-                    else if (args.MethodName.Equals(expectedDirectMethod2Name, StringComparison.Ordinal) && args.ResponseTimeoutSeconds == expectedResponseTimeout)
-                    {
-                        byte[] readyId = Guid.NewGuid().ToByteArray();
-
-                        Probe2ReceivedTcs.TrySetResult(args);
-
-                        return Task.FromResult(DirectMethodProbeAck.Accepted());
-                    }
-
-                    return Task.FromResult(DirectMethodProbeAck.Rejected(RejectedReason.MethodNotFound));
-                };
+                int unexpectedDirectMethodRequestsReceivedCount = 0;
 
                 TaskCompletionSource<DirectMethodRequestReceivedEventArgs> DirectMethodReceivedTcs = new();
                 directMethodClient.DirectMethodInvokedAsync += (args) =>
                 {
                     if (args.MethodName.Equals(expectedDirectMethod1Name, StringComparison.Ordinal))
                     {
-                        return Task.FromResult(new DirectMethodResponse() { Status = 429 }); // This shouldn't be reached during the test since the probe for this direct method was rejected
+                        Interlocked.Increment(ref unexpectedDirectMethodRequestsReceivedCount);
+                        return Task.FromResult(new DirectMethodResponse() { Status = 429 }); // This shouldn't be reached during the test since this direct method's response timeout is too short
                     }
                     else if (args.MethodName.Equals(expectedDirectMethod2Name, StringComparison.Ordinal))
                     {
@@ -217,14 +186,10 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
 
                 await Assert.ThrowsAnyAsync<IotHubException>(
                     () => serviceClient.InvokeDeviceMethodAsync(testDeviceContext.DeviceId, directMethod1Invocation, TestContext.Current.CancellationToken));
-                await Probe1ReceivedTcs.Task.WaitAsync(TestContext.Current.CancellationToken);
 
                 var directMethod2Response = await serviceClient.InvokeDeviceMethodAsync(testDeviceContext.DeviceId, directMethod2Invocation, TestContext.Current.CancellationToken);
 
-                // The direct method probe request received by the device is validated in the callback itself, so no assertions needed here other than that the TCS completed.
                 // The direct method request received by the device is validated in the callback itself, so no assertions needed here other than that the TCS completed.
-                var receivedProbe1 = await Probe1ReceivedTcs.Task.WaitAsync(TestContext.Current.CancellationToken);
-                var receivedProbe2 = await Probe2ReceivedTcs.Task.WaitAsync(TestContext.Current.CancellationToken);
                 var receivedDirectMethod = await DirectMethodReceivedTcs.Task.WaitAsync(TestContext.Current.CancellationToken);
 
                 // Validate the direct method response that was received by the service client
@@ -234,6 +199,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.MQTTv5
                 Assert.Equal(expectedResponsePayload.SomeInt, responsePayload.SomeInt);
                 Assert.Equal(expectedResponsePayload.SomeString, responsePayload.SomeString);
                 Assert.Equal(1, actualDirectMethodRequestsReceivedCount);
+                Assert.Equal(0, unexpectedDirectMethodRequestsReceivedCount);
             }
             finally
             {
