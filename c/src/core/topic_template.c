@@ -85,3 +85,51 @@ az_iot_result az_iot_topic_template__expand(
   }
   return az_iot_span_writer_end_str(&writer, out_len);
 }
+
+/** @brief Reads a template's expansion one character at a time. */
+typedef struct topic_template_reader
+{
+  const char* template_cursor;
+  const char* device_id_cursor;
+} topic_template_reader;
+
+/** @brief The next character of the expansion, or '\0' at its end. */
+static char read_expanded_character(topic_template_reader* reader, const char* device_id)
+{
+  static const char variable[] = AZ_IOT_TOPIC_TEMPLATE_DEVICE_ID;
+  const size_t variable_len = sizeof(variable) - 1;
+  while (reader->device_id_cursor == NULL || *reader->device_id_cursor == '\0')
+  {
+    reader->device_id_cursor = NULL;
+    if (strncmp(reader->template_cursor, variable, variable_len) != 0)
+    {
+      return *reader->template_cursor == '\0' ? '\0' : *reader->template_cursor++;
+    }
+    reader->template_cursor += variable_len;
+    reader->device_id_cursor = device_id;
+  }
+  return *reader->device_id_cursor++;
+}
+
+bool az_iot_topic_template__expansions_equal(
+    const char* first,
+    const char* second,
+    const char* device_id)
+{
+  if (first == NULL || second == NULL || device_id == NULL)
+  {
+    return false;
+  }
+  topic_template_reader a = { first, NULL };
+  topic_template_reader b = { second, NULL };
+  char c = '\0';
+  do
+  {
+    c = read_expanded_character(&a, device_id);
+    if (c != read_expanded_character(&b, device_id))
+    {
+      return false;
+    }
+  } while (c != '\0');
+  return true;
+}

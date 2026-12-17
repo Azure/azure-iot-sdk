@@ -585,20 +585,124 @@ static void registering_a_withdrawn_filter_again_takes_its_slot_back(void** stat
   assert_int_equal(count_calls(m, AZ_IOT_MOCK_CALL_SUBSCRIBE, APP_FILTER_EXPANDED), 1);
 }
 
-/* With every slot taken, one whose UNSUBSCRIBE is written is reused: the broker acts on the
- * UNSUBSCRIBE either way, and its UNSUBACK is then ignored. */
-static void a_full_registry_reuses_a_slot_awaiting_its_unsuback(void** state)
+/* With every slot taken, a withdrawal awaiting its UNSUBACK keeps its slot, so a failed UNSUBACK
+ * is still owed again; the registration fails until the slot is settled. */
+static void a_full_registry_keeps_a_withdrawal_awaiting_its_unsuback(void** state)
 {
   registry_fixture* fx = (registry_fixture*)*state;
   open_with_granted_app_filter(fx);
   assert_int_equal(
       az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
 
-  add_app(fx, OTHER_FILTER, &fx->other, AZ_IOT_MQTT_QOS_1);
+  assert_int_equal(
+      az_iot_connection_client__add_subscription_on_connect(
+          &fx->conn,
+          OTHER_FILTER,
+          AZ_IOT_MQTT_QOS_1,
+          &fx->other,
+          fx->profile,
+          AZ_IOT_SUBSCRIPTION_FAILS_SELF,
+          on_result),
+      AZ_IOT_ERR_NOT_ENOUGH_SPACE);
+  unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_ERR_MQTT);
+  assert_int_equal(entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_TO_UNSUBSCRIBE);
+
+  drop_and_retry(fx);
+  connect_with(fx, true);
   unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_OK);
-  assert_int_equal(entry_of(fx, OTHER_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBING);
+  add_app(fx, OTHER_FILTER, &fx->other, AZ_IOT_MQTT_QOS_1);
   grant(fx, OTHER_FILTER);
   assert_int_equal(fx->other.result, AZ_IOT_OK);
+}
+
+/* An UNSUBSCRIBE the adapter could not write stays owed for a resumed session. */
+static void a_withdrawal_the_adapter_could_not_write_is_owed_again(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with_granted_app_filter(fx);
+  az_iot_mock_mqtt_client_set_next_result(
+      session_mock(), AZ_IOT_MOCK_CALL_UNSUBSCRIBE, AZ_IOT_ERR_MQTT);
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
+  assert_int_equal(entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_TO_UNSUBSCRIBE);
+
+  drop_and_retry(fx);
+  connect_with(fx, true);
+  assert_int_equal(
+      count_calls(session_mock(), AZ_IOT_MOCK_CALL_UNSUBSCRIBE, APP_FILTER_EXPANDED), 1);
+}
+
+/* Refusing one owner's QoS change leaves the grant the other owner relies on: no UNSUBSCRIBE until
+ * that owner withdraws too. */
+static void a_refused_qos_change_keeps_the_filter_another_owner_holds(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with_granted_app_filter(fx);
+  add_app(fx, APP_FILTER, &fx->other, AZ_IOT_MQTT_QOS_1);
+  grant(fx, APP_FILTER_EXPANDED);
+
+  add_app(fx, APP_FILTER, &fx->app, AZ_IOT_MQTT_QOS_0);
+  az_iot_mock_mqtt_client* m = session_mock();
+  assert_true(az_iot_mock_mqtt_client_inject_suback_refusal(
+      m, packet_id_of(m, AZ_IOT_MOCK_CALL_SUBSCRIBE, APP_FILTER_EXPANDED), 0x87));
+  pump(fx);
+  assert_int_equal(fx->app.result, AZ_IOT_ERR_SUBSCRIPTION_REFUSED);
+  assert_int_equal(az_iot_mock_mqtt_client_count_of(m, AZ_IOT_MOCK_CALL_UNSUBSCRIBE), 0);
+
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->other, APP_FILTER), AZ_IOT_OK);
+  assert_int_equal(count_calls(m, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, APP_FILTER_EXPANDED), 1);
+}
+
+/* An owner registered while offline inherits the grant of an owner that withdraws, so the last
+ * withdrawal still tells a resumed session. */
+static void the_last_owner_to_withdraw_unsubscribes_a_grant_it_inherited(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with_granted_app_filter(fx);
+  assert_true(az_iot_mock_mqtt_client_inject_disconnected(session_mock()));
+  pump(fx);
+  add_app(fx, APP_FILTER, &fx->other, AZ_IOT_MQTT_QOS_1);
+
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->other, APP_FILTER), AZ_IOT_OK);
+  assert_int_equal(entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_TO_UNSUBSCRIBE);
+
+  az_iot_test_make_retry_due_now(&fx->conn);
+  pump(fx);
+  connect_with(fx, true);
+  assert_int_equal(
+      count_calls(session_mock(), AZ_IOT_MOCK_CALL_UNSUBSCRIBE, APP_FILTER_EXPANDED), 1);
+}
+
+/* `{deviceId}` and the device id it stands for are one filter on the wire: owners share it, and
+ * registering one takes back a withdrawal of the other. */
+static void a_template_and_its_expansion_are_one_filter(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with_granted_app_filter(fx);
+  add_app(fx, APP_FILTER_EXPANDED, &fx->other, AZ_IOT_MQTT_QOS_1);
+  grant(fx, APP_FILTER_EXPANDED);
+
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
+  az_iot_mock_mqtt_client* m = session_mock();
+  assert_int_equal(az_iot_mock_mqtt_client_count_of(m, AZ_IOT_MOCK_CALL_UNSUBSCRIBE), 0);
+
+  assert_true(az_iot_mock_mqtt_client_inject_disconnected(m));
+  pump(fx);
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->other, APP_FILTER_EXPANDED),
+      AZ_IOT_OK);
+  add_app(fx, APP_FILTER, &fx->app, AZ_IOT_MQTT_QOS_1);
+  az_iot_test_make_retry_due_now(&fx->conn);
+  pump(fx);
+  connect_with(fx, true);
+  assert_int_equal(
+      az_iot_mock_mqtt_client_count_of(session_mock(), AZ_IOT_MOCK_CALL_UNSUBSCRIBE), 0);
+  assert_int_equal(count_calls(session_mock(), AZ_IOT_MOCK_CALL_SUBSCRIBE, APP_FILTER_EXPANDED), 1);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -654,7 +758,15 @@ int main(void)
     cmocka_unit_test_setup_teardown(
         registering_a_withdrawn_filter_again_takes_its_slot_back, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(
-        a_full_registry_reuses_a_slot_awaiting_its_unsuback, setup_v5_one_slot, teardown),
+        a_full_registry_keeps_a_withdrawal_awaiting_its_unsuback, setup_v5_one_slot, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_withdrawal_the_adapter_could_not_write_is_owed_again, setup_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_refused_qos_change_keeps_the_filter_another_owner_holds, setup_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        the_last_owner_to_withdraw_unsubscribes_a_grant_it_inherited, setup_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_template_and_its_expansion_are_one_filter, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(a_busy_adapter_is_retried_by_do_work, setup_v5, teardown),
   };
   return cmocka_run_group_tests(tests, NULL, NULL);

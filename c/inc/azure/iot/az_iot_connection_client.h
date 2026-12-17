@@ -1706,8 +1706,8 @@ extern "C"
     uint16_t packet_id;
     /* az_iot_connection_subscription_state. */
     uint8_t state;
-    /* A SUBSCRIBE was written in the current broker session, so the broker may hold the filter
-     * and withdrawing it needs an UNSUBSCRIBE. */
+    /* A SUBSCRIBE of this wire filter was written in the current broker session, by this entry or
+     * by another owner that released it since, so withdrawing it needs an UNSUBSCRIBE. */
     bool broker_may_hold;
     /* broker_may_hold when the SUBSCRIBE in flight was written: a refusal of it is followed by an
      * UNSUBSCRIBE, so an earlier grant does not outlive the entry. */

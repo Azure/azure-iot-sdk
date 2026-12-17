@@ -598,6 +598,63 @@ static void a_different_assignment_reports_an_identity_change(void** state)
   az_iot_connection_client__remove_feature_observer(fx->client, count_identity_change, &log);
 }
 
+/* A withdrawal owed to the previous identity's broker session is not sent to the next one, even
+ * when that one is resumed (Session Present), and `{deviceId}` now names the new device. */
+static void an_identity_change_forgets_what_the_previous_broker_session_held(void** state)
+{
+  az_iot_test_conn* fx = (az_iot_test_conn*)*state;
+  use_reprovision_mode(fx);
+  static int owner;
+  az_iot_mock_mqtt_client* hub = provision_to_hub_connecting(fx);
+  assert_true(az_iot_mock_mqtt_client_inject_connected(hub, AZ_IOT_OK));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  assert_true(az_iot_connection_client__is_connected(fx->client));
+
+  assert_int_equal(
+      az_iot_connection_client__add_subscription_on_connect(
+          fx->client,
+          "app/{deviceId}/#",
+          AZ_IOT_MQTT_QOS_1,
+          &owner,
+          fx->client->connection_profile,
+          AZ_IOT_SUBSCRIPTION_FAILS_SELF,
+          NULL),
+      AZ_IOT_OK);
+  const az_iot_mock_call* sub = az_iot_mock_mqtt_client_last_of(hub, AZ_IOT_MOCK_CALL_SUBSCRIBE);
+  assert_string_equal(sub->topic, "app/assigned-device/#");
+  assert_true(az_iot_mock_mqtt_client_inject_suback(hub, sub->packet_id, AZ_IOT_OK));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(fx->client, &owner, "app/{deviceId}/#"),
+      AZ_IOT_OK);
+  az_iot_mqtt_event unsuback = { 0 };
+  unsuback.kind = AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK;
+  unsuback.packet_id
+      = az_iot_mock_mqtt_client_last_of(hub, AZ_IOT_MOCK_CALL_UNSUBSCRIBE)->packet_id;
+  unsuback.status = AZ_IOT_ERR_MQTT;
+  assert_true(az_iot_mock_mqtt_client_inject_event(hub, &unsuback));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+
+  assert_true(az_iot_mock_mqtt_client_inject_disconnected(hub));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  az_iot_test_make_retry_due_now(fx->client);
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  static const char k_other_device[]
+      = "{\"operationId\":\"op-2\",\"status\":\"assigned\","
+        "\"registrationState\":{\"registrationId\":\"ut-device\","
+        "\"assignedHub\":\"myhub.azure-devices.net\",\"deviceId\":\"other-device\"}}";
+  hub = reprovision_with(fx, az_iot_mock_mqtt_adapter_last_client(), k_other_device);
+
+  az_iot_mqtt_event connected = { 0 };
+  connected.kind = AZ_IOT_MQTT_EVT_CONNECTED;
+  connected.status = AZ_IOT_OK;
+  connected.session_present = true;
+  assert_true(az_iot_mock_mqtt_client_inject_event(hub, &connected));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  assert_true(az_iot_connection_client__is_connected(fx->client));
+  assert_int_equal(az_iot_mock_mqtt_client_count_of(hub, AZ_IOT_MOCK_CALL_UNSUBSCRIBE), 0);
+}
+
 /* Re-provisioning runs through the reconnection policy, so a device whose
  * enrollment has genuinely been deleted stops instead of hammering DPS. */
 static void repeated_identity_rejection_still_honors_max_attempts(void** state)
@@ -7102,6 +7159,10 @@ int main(void)
         reprovisioning_connects_to_the_new_assignment, setup_with_reconnect, teardown),
     cmocka_unit_test_setup_teardown(
         a_different_assignment_reports_an_identity_change, setup_with_reconnect, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_identity_change_forgets_what_the_previous_broker_session_held,
+        setup_with_reconnect,
+        teardown),
     cmocka_unit_test_setup_teardown(
         close_open_and_deinit_from_the_assignment_callback_are_refused,
         setup_with_reconnect,

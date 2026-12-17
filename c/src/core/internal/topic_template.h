@@ -10,6 +10,7 @@
 #ifndef AZ_IOT_INTERNAL_TOPIC_TEMPLATE_H
 #define AZ_IOT_INTERNAL_TOPIC_TEMPLATE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 #include "azure/iot/az_iot_result.h"
@@ -36,6 +37,17 @@ extern "C"
       char* out,
       size_t out_size,
       size_t* out_len);
+
+  /**
+   * @brief Whether @p first and @p second expand to the same topic with @p device_id.
+   *
+   * Compares without writing the expansions; a `{` or `}` outside `{deviceId}` is compared as
+   * written.
+   */
+  bool az_iot_topic_template__expansions_equal(
+      const char* first,
+      const char* second,
+      const char* device_id);
 
 #ifdef __cplusplus
 }
