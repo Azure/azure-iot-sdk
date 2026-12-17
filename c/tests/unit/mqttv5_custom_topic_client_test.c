@@ -936,7 +936,7 @@ static void on_message(const az_iot_mqttv5_custom_topic_received_message* messag
       sizeof(r->payload),
       "%.*s",
       (int)message->payload_len,
-      (const char*)message->payload);
+      message->payload != NULL ? (const char*)message->payload : "");
   r->qos = message->qos;
   r->retain = message->retain;
   copy_or_flag(
@@ -945,7 +945,8 @@ static void on_message(const az_iot_mqttv5_custom_topic_received_message* messag
       message->response_topic,
       &r->response_topic_null);
   r->correlation_data_len = message->correlation_data_len;
-  if (message->correlation_data_len <= sizeof(r->correlation_data))
+  if (message->correlation_data != NULL
+      && message->correlation_data_len <= sizeof(r->correlation_data))
   {
     memcpy(r->correlation_data, message->correlation_data, message->correlation_data_len);
   }
