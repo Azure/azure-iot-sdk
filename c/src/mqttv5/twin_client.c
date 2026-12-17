@@ -194,6 +194,42 @@ static void note_desired_service_version(az_iot_mqttv5_twin_client* t, uint64_t 
   }
 }
 
+/** @brief Desired version the handler holds: none (0) without a handler or awaiting a snapshot. */
+static uint64_t held_desired_version(const az_iot_mqttv5_twin_client* t)
+{
+  return (TI(t).desired_handler && !TI(t).desired_snapshot_required)
+      ? TI(t).desired_properties_device_version
+      : 0u;
+}
+
+/**
+ * @brief Answer the birth's query with the versions the handlers hold.
+ *
+ * A section without a handler, or whose handler awaits a snapshot, holds none (0), so the service
+ * pushes it in full.
+ */
+static void report_held_versions(
+    const az_iot_mqttv5_twin_client* t,
+    const az_iot_connection_feature_event* event)
+{
+  event->twin_versions->desired_version = held_desired_version(t);
+  event->twin_versions->reported_version
+      = TI(t).reported_handler ? TI(t).reported_properties_device_version : 0u;
+}
+
+/**
+ * @brief Track the service reported version. One below what the handler holds (0 included: the
+ * section was reset) means the handler no longer holds it, so it is not announced again.
+ */
+static void note_reported_service_version(az_iot_mqttv5_twin_client* t, uint64_t version)
+{
+  TI(t).reported_properties_service_version = version;
+  if (version < TI(t).reported_properties_device_version)
+  {
+    TI(t).reported_properties_device_version = 0;
+  }
+}
+
 /* ------------------------------------------------------------------------- */
 /* twin-push defensive timeout                                               */
 /*                                                                           */
@@ -210,21 +246,27 @@ static void note_desired_service_version(az_iot_mqttv5_twin_client* t, uint64_t 
 
 /**
  * @brief Sections this birth's twin-push carries: the requested ones whose birth-ack version
- * differs from the birth's, which is 0. twin.proto omits a section already in sync, and sends no
- * push when none is out of sync.
+ * differs from the version the birth announced. twin.proto omits a section already in sync, and
+ * sends no push when none is out of sync.
  */
 static uint8_t twin_push_sections_expected(const az_iot_mqttv5_twin_client* t)
 {
   uint64_t desired_version = 0;
   uint64_t reported_version = 0;
+  uint64_t announced_desired_version = 0;
+  uint64_t announced_reported_version = 0;
   (void)az_iot_connection_client__presence_twin_versions(
       TI(t).conn, &desired_version, &reported_version);
+  (void)az_iot_connection_client__announced_twin_versions(
+      TI(t).conn, &announced_desired_version, &announced_reported_version);
   uint8_t expected = 0;
-  if (az_iot_connection_client__twin_push_desired(TI(t).conn) && desired_version != 0)
+  if (az_iot_connection_client__twin_push_desired(TI(t).conn) && desired_version != 0
+      && desired_version != announced_desired_version)
   {
     expected |= TWIN_PUSH_SECTION_DESIRED;
   }
-  if (az_iot_connection_client__twin_push_reported(TI(t).conn) && reported_version != 0)
+  if (az_iot_connection_client__twin_push_reported(TI(t).conn) && reported_version != 0
+      && reported_version != announced_reported_version)
   {
     expected |= TWIN_PUSH_SECTION_REPORTED;
   }
@@ -879,10 +921,11 @@ static void on_twin_push(az_iot_mqttv5_twin_client* t, const az_iot_mqtt_message
 
   if (reported_present)
   {
-    TI(t).reported_properties_service_version = twin.reported.version;
+    note_reported_service_version(t, twin.reported.version);
   }
   if (reported_present && TI(t).reported_handler)
   {
+    TI(t).reported_properties_device_version = twin.reported.version;
     TI(t).reported_handler(&twin.reported, TI(t).reported_handler_ctx);
   }
   deliver_snapshot(t, &twin.desired);
@@ -956,7 +999,7 @@ static void on_snapshot_response(az_iot_mqttv5_twin_client* t, const az_iot_mqtt
         AZ_IOT_LOG_COMPONENT_MQTTV5_TWIN, "dropping an unusable desired-snapshot response");
     return;
   }
-  TI(t).reported_properties_service_version = twin.reported.version;
+  note_reported_service_version(t, twin.reported.version);
   deliver_snapshot(t, &twin.desired);
   /* Still behind if the service moved on while the GET was in flight. */
   request_snapshot_if_behind(t);
@@ -975,7 +1018,7 @@ static void on_get_response(
     report_twin_request(request, AZ_IOT_ERR_PROTOCOL, NULL, NULL);
     return;
   }
-  TI(t).reported_properties_service_version = twin.reported.version;
+  note_reported_service_version(t, twin.reported.version);
   note_desired_service_version(t, twin.desired.version);
   report_twin_request(request, AZ_IOT_OK, &twin, NULL);
   request_snapshot_if_behind(t);
@@ -1025,7 +1068,7 @@ static void on_patch_response(
     return;
   }
 
-  TI(t).reported_properties_service_version = result.version;
+  note_reported_service_version(t, result.version);
   report_twin_request(request, AZ_IOT_OK, NULL, &result);
 }
 
@@ -1103,7 +1146,12 @@ static void on_twin_inbound(void* user_ctx, const az_iot_mqtt_message* msg)
  * Keyed on the birth nonce and run by whatever touches the new session first:
  * a twin-push can arrive before hub CONNECTED is announced, and must be applied
  * on top of the baseline, not overwritten by it. A desired version below what
- * the handler holds means the twin was replaced; patches cannot follow it.
+ * the handler holds means the twin was replaced; patches cannot follow it. A
+ * reported version below what the handler holds (0 included: the section was
+ * reset) is no longer held. Neither is announced again. A desired section the
+ * birth announced but the handler does not hold (it was set while the birth was
+ * in flight) is not pushed, so it is fetched as a snapshot. Also run when the
+ * session ends, for a birth-ack accepted before hub CONNECTED.
  */
 static void adopt_session(az_iot_mqttv5_twin_client* t)
 {
@@ -1121,8 +1169,14 @@ static void adopt_session(az_iot_mqttv5_twin_client* t)
   memcpy(TI(t).birth_nonce, birth_nonce, AZ_IOT_CORRELATION_UUID_LEN);
   TI(t).birth_nonce_valid = true;
 
-  TI(t).reported_properties_service_version = reported;
-  if (desired < TI(t).desired_properties_device_version)
+  uint64_t announced_desired = 0;
+  uint64_t announced_reported = 0;
+  (void)az_iot_connection_client__announced_twin_versions(
+      TI(t).conn, &announced_desired, &announced_reported);
+  note_reported_service_version(t, reported);
+  if (desired < TI(t).desired_properties_device_version
+      || (TI(t).desired_handler && desired != 0 && desired == announced_desired
+          && held_desired_version(t) != announced_desired))
   {
     TI(t).desired_snapshot_required = true;
   }
@@ -1180,6 +1234,19 @@ static void on_connection_state(const az_iot_connection_state_event* event, void
   }
 }
 
+/**
+ * @brief Identity change: what the handlers hold belongs to the previous twin, so announce none
+ * and deliver the new twin's desired state as a snapshot.
+ */
+static void forget_held_versions(az_iot_mqttv5_twin_client* t)
+{
+  if (TI(t).desired_properties_device_version != 0)
+  {
+    TI(t).desired_snapshot_required = true;
+  }
+  TI(t).reported_properties_device_version = 0;
+}
+
 /** @brief Feature observer: the twin-push wait and state transitions; requests are the tracker's.
  */
 static void on_connection_event(const az_iot_connection_feature_event* event, void* user_ctx)
@@ -1187,6 +1254,7 @@ static void on_connection_event(const az_iot_connection_feature_event* event, vo
   switch (event->kind)
   {
     case AZ_IOT_CONNECTION_FEATURE_EVENT_SESSION_END:
+      adopt_session((az_iot_mqttv5_twin_client*)user_ctx);
       twin_push_wait_end_session(user_ctx);
       break;
     case AZ_IOT_CONNECTION_FEATURE_EVENT_TICK:
@@ -1201,8 +1269,13 @@ static void on_connection_event(const az_iot_connection_feature_event* event, vo
     case AZ_IOT_CONNECTION_FEATURE_EVENT_STATE:
       on_connection_state(event->state, user_ctx);
       break;
-    case AZ_IOT_CONNECTION_FEATURE_EVENT_PUBLISH_COMPLETED:
     case AZ_IOT_CONNECTION_FEATURE_EVENT_IDENTITY_CHANGED:
+      forget_held_versions((az_iot_mqttv5_twin_client*)user_ctx);
+      break;
+    case AZ_IOT_CONNECTION_FEATURE_EVENT_TWIN_VERSIONS_QUERY:
+      report_held_versions((const az_iot_mqttv5_twin_client*)user_ctx, event);
+      break;
+    case AZ_IOT_CONNECTION_FEATURE_EVENT_PUBLISH_COMPLETED:
     case AZ_IOT_CONNECTION_FEATURE_EVENT_UNSETTLED_QUERY:
     default:
       break;
@@ -1343,7 +1416,9 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_twin_client_init(
     result = az_iot_connection_client__add_feature_observer(
         conn,
         AZ_IOT_CONNECTION_FEATURE_EVENT_STATE | AZ_IOT_CONNECTION_FEATURE_EVENT_SESSION_END
-            | AZ_IOT_CONNECTION_FEATURE_EVENT_TICK | AZ_IOT_CONNECTION_FEATURE_EVENT_NEXT_DEADLINE,
+            | AZ_IOT_CONNECTION_FEATURE_EVENT_TICK | AZ_IOT_CONNECTION_FEATURE_EVENT_NEXT_DEADLINE
+            | AZ_IOT_CONNECTION_FEATURE_EVENT_IDENTITY_CHANGED
+            | AZ_IOT_CONNECTION_FEATURE_EVENT_TWIN_VERSIONS_QUERY,
         on_connection_event,
         client);
   }
@@ -1540,6 +1615,8 @@ az_iot_result az_iot_mqttv5_twin_client_set_reported_handler(
   }
   TI(twin).reported_handler = cb;
   TI(twin).reported_handler_ctx = user_ctx;
+  /* A new or resumed handler holds nothing yet. */
+  TI(twin).reported_properties_device_version = 0;
   return AZ_IOT_OK;
 }
 

@@ -209,6 +209,12 @@ namespace Microsoft.Azure.Iot.Device
         // over was lost before its acknowledgement arrived.
         private long _disconnectionCount;
 
+        /// <summary>
+        /// Identifies the connection that an operation sent now is sent over: it increases each time a connection is lost,
+        /// so an operation sent over an earlier connection has a lower value.
+        /// </summary>
+        internal long ConnectionGeneration => Interlocked.Read(ref _disconnectionCount);
+
         // Incremented, under _receivedPublishAcknowledgementLock, before each attempt to establish a connection. A
         // received publish is only acknowledged while this is unchanged, because the underlying client sends an
         // acknowledgement on whichever connection is current, where the publish's packet identifier may name another

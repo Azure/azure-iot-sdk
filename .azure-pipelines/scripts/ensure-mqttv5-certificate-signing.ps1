@@ -21,7 +21,9 @@ provision-mqttv5.ps1 runs it for each provisioned environment. For the shared en
 once with -KeyVaultName to store the key as secret E2E-MQTTV5-SHARED-SAS-GROUP-KEY instead of
 returning it.
 
-Requires `az` signed in with Contributor on the resource group.
+Requires `az` signed in with Contributor on the resource group. With -AuthenticateWithEntraId, the DPS service
+API is called with that sign-in, which also needs Device Provisioning Service Data Contributor on the DPS;
+otherwise it is called with the DPS's provisioningserviceowner shared access key.
 #>
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -37,7 +39,9 @@ param(
     [string]$CertificatePolicyName = 'e2e-csr',
     [string]$EnrollmentGroupId = 'e2e-csr-sas',
     # Stores the key in this vault as E2E-MQTTV5-SHARED-SAS-GROUP-KEY rather than returning it.
-    [string]$KeyVaultName = ''
+    [string]$KeyVaultName = '',
+    # For a DPS with local authentication disabled.
+    [switch]$AuthenticateWithEntraId
 )
 
 $ErrorActionPreference = 'Stop'
@@ -127,21 +131,33 @@ do {
     Start-Sleep -Seconds 15
 } while ($true)
 
-$keys = Invoke-Arm post "$arm$scope/providers/Microsoft.Devices/provisioningServices/$DpsName/listkeys?api-version=$DpsApiVersion"
-$dpsKey = ($keys.value | Where-Object keyName -EQ 'provisioningserviceowner').primaryKey
 $serviceHost = $dps.properties.serviceOperationsHostName
-if (-not $dpsKey -or -not $serviceHost) { throw "Could not read the service key and endpoint of DPS $DpsName." }
+if (-not $serviceHost) { throw "Could not read the service endpoint of DPS $DpsName." }
+if (-not $AuthenticateWithEntraId) {
+    $keys = Invoke-Arm post "$arm$scope/providers/Microsoft.Devices/provisioningServices/$DpsName/listkeys?api-version=$DpsApiVersion"
+    $dpsKey = ($keys.value | Where-Object keyName -EQ 'provisioningserviceowner').primaryKey
+    if (-not $dpsKey) { throw "Could not read the service key of DPS $DpsName." }
+}
 
-function Invoke-DpsService([string]$Method, $Body) {
+function Get-DpsServiceAuthorization {
+    if ($AuthenticateWithEntraId) {
+        $token = ((& az account get-access-token --resource https://azure-devices-provisioning.net --query accessToken -o tsv --only-show-errors) | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or -not $token) { throw 'Could not get a Microsoft Entra token for the DPS service API.' }
+        return "Bearer $token"
+    }
     $expiry = [DateTimeOffset]::UtcNow.AddMinutes(30).ToUnixTimeSeconds()
     $resource = [Uri]::EscapeDataString($serviceHost.ToLowerInvariant())
     $hmac = [Security.Cryptography.HMACSHA256]::new([Convert]::FromBase64String($dpsKey))
     try { $signature = [Convert]::ToBase64String($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes("$resource`n$expiry"))) }
     finally { $hmac.Dispose() }
+    "SharedAccessSignature sr=$resource&sig=$([Uri]::EscapeDataString($signature))&se=$expiry&skn=provisioningserviceowner"
+}
+
+function Invoke-DpsService([string]$Method, $Body) {
     $request = @{
         Method = $Method
         Uri = "https://$serviceHost/enrollmentGroups/$([Uri]::EscapeDataString($EnrollmentGroupId))?api-version=$DpsEnrollmentApiVersion"
-        Headers = @{ Authorization = "SharedAccessSignature sr=$resource&sig=$([Uri]::EscapeDataString($signature))&se=$expiry&skn=provisioningserviceowner" }
+        Headers = @{ Authorization = Get-DpsServiceAuthorization }
         SkipHttpErrorCheck = $true
     }
     if ($null -ne $Body) {
