@@ -10540,7 +10540,9 @@ az_iot_result az_iot_connection_client__add_subscription_on_connect(
   }
   size_t const count = client->opts.limits.max_persistent_subscriptions;
   size_t slot = find_live_subscription(client, owner, topic_filter);
-  if (slot != count && client->persistent_subs[slot].qos == qos)
+  /* An entry still owed (a SUBSCRIBE that failed without a refusal, say) is written again. */
+  if (slot != count && client->persistent_subs[slot].qos == qos
+      && client->persistent_subs[slot].state != AZ_IOT_CONNECTION_SUBSCRIPTION_TO_SUBSCRIBE)
   {
     return AZ_IOT_OK;
   }

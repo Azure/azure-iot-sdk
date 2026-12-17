@@ -112,8 +112,9 @@ extern "C"
   /**
    * @brief A message arrived on one of the client's subscriptions.
    *
-   * @param message  Valid only during the call. A QoS 1 message is acknowledged after this
-   *                 returns.
+   * @param message  Valid only during the call. The MQTT adapter acknowledges a QoS 1 message,
+   *                 possibly before this is called (both bundled adapters do), so a message lost
+   *                 while the app processes it is not delivered again.
    * @param user_ctx az_iot_mqttv5_custom_topic_client_options::user_ctx.
    */
   typedef void (*az_iot_mqttv5_custom_topic_message_callback)(
