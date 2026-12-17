@@ -271,8 +271,9 @@ extern "C"
         uint8_t nonce[AZ_IOT_MQTTV5_TWIN_CORRELATION_ID_LEN];
         /* Its birth-ack baseline was adopted. */
         bool adopted;
-        /* Desired version the handler holds from before this birth; 0 once a twin-push of this
-         * birth delivered a snapshot, or the handler was set. */
+        /* Desired version the handler holds from before this birth: also one a GET answer
+         * delivered before its birth-ack; 0 once a twin-push of this birth delivered a snapshot,
+         * or the handler was set. */
         uint64_t desired_version_held_from_earlier_birth;
         /* Sections its twin-pushes carried (TWIN_PUSH_SECTION_* bits), and their newest
          * versions. */
