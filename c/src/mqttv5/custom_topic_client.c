@@ -399,6 +399,22 @@ static bool is_valid_name(const char* name, bool is_filter)
   return levels <= AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_LEVELS;
 }
 
+/** @brief Whether @p s is well-formed UTF-8 throughout. */
+static bool is_valid_utf8(const char* s)
+{
+  const uint8_t* cursor = (const uint8_t*)s;
+  while (*cursor != '\0')
+  {
+    const size_t sequence = utf8_sequence_length(cursor);
+    if (sequence == 0)
+    {
+      return false;
+    }
+    cursor += sequence;
+  }
+  return true;
+}
+
 static bool is_valid_topic_filter(const char* topic_filter)
 {
   /* `{deviceId}` is checked with a stand-in; the hub checks the length with the real id. */
@@ -406,6 +422,11 @@ static bool is_valid_topic_filter(const char* topic_filter)
   if (strlen(topic_filter) > AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_LEN
       || az_iot_topic_template__expand(topic_filter, "d", expanded, sizeof(expanded), NULL)
           != AZ_IOT_OK)
+  {
+    return false;
+  }
+  /* The whole filter, so a `$share/<group>/` group is checked too. */
+  if (!is_valid_utf8(expanded))
   {
     return false;
   }

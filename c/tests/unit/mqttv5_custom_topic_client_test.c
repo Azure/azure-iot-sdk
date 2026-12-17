@@ -1207,6 +1207,27 @@ static void a_refused_subscription_is_reported_and_not_restored(void** state)
   assert_string_equal(g_received.filter, "granted/#");
 }
 
+/* A SUBSCRIBE that failed without a refusal stays owed; subscribing again sends it again at once.
+ */
+static void a_failed_subscription_can_be_retried_at_once(void** state)
+{
+  fixture* test = (fixture*)*state;
+  open_v5(test);
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, FILTER, AZ_IOT_MQTT_QOS_1),
+      AZ_IOT_OK);
+  ack(test, AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK, FILTER_EXPANDED, AZ_IOT_ERR_MQTT, 0, NULL);
+  assert_int_equal(g_received.status, AZ_IOT_ERR_MQTT);
+
+  az_iot_mock_mqtt_client_clear_calls(test->mock);
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, FILTER, AZ_IOT_MQTT_QOS_1),
+      AZ_IOT_OK);
+  assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_SUBSCRIBE, FILTER_EXPANDED), 1);
+  ack(test, AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK, FILTER_EXPANDED, AZ_IOT_OK, 1, NULL);
+  assert_int_equal(g_received.status, AZ_IOT_OK);
+}
+
 /* A session the broker kept still holds the filter: nothing is sent again. */
 static void a_kept_session_is_not_subscribed_again(void** state)
 {
@@ -1330,6 +1351,7 @@ static void invalid_filters_are_rejected(void** state)
     "$share/g/",
     "$share/g+/x",
     "$share/g/ih/x",
+    "$share/\xC0\xAF/a",
     "{deviceid}/x",
     "a/{x}",
     "\xC0\xAF/x",
@@ -1512,6 +1534,8 @@ int main(void)
         subscribe_before_open_is_sent_when_the_session_is_up, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
         a_refused_subscription_is_reported_and_not_restored, setup_receive, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_failed_subscription_can_be_retried_at_once, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
         a_kept_session_is_not_subscribed_again, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
