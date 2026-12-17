@@ -1695,7 +1695,7 @@ static void push_replacement_then_answer_earlier_get(fixture* fx)
 }
 
 /* A GET answer before the birth-ack may predate the birth: unlike a pushed snapshot, it does not
- * hide a lower birth-ack, so the replaced twin is fetched. */
+ * hide a lower birth-ack, and its version is not kept, so the replaced twin is fetched once. */
 static void a_get_answer_before_a_lower_birth_ack_does_not_hide_the_replacement(void** state)
 {
   fixture* fx = (fixture*)*state;
@@ -1718,6 +1718,7 @@ static void a_get_answer_before_a_lower_birth_ack_does_not_hide_the_replacement(
   answer_last_get(fx, 1, "{\"n\":1}");
   assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
   assert_int_equal(rec.version, 1);
+  assert_int_equal(count_gets(fx), 1);
 }
 
 /* A probe before the birth-ack ahead of what a push and patch delivered is kept: the snapshot is

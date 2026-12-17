@@ -762,14 +762,18 @@ static void twin_push_wait_end_session(void* user_ctx)
 /**
  * @brief Deliver @p section as a snapshot if it is newer than what the handler has. @p pushed:
  *        from a twin-push of the current birth, so it replaces what the handler held from before
- *        it; a GET answer may predate the birth.
+ *        it. A GET answer before the birth-ack was adopted is from an earlier connection (a GET is
+ *        published from hub CONNECTED on): its version is not current either.
  */
 static void deliver_snapshot(
     az_iot_mqttv5_twin_client* t,
     const az_iot_mqttv5_twin_section* section,
     bool pushed)
 {
-  note_desired_service_version(t, section->version);
+  if (pushed || TI(t).birth.adopted)
+  {
+    note_desired_service_version(t, section->version);
+  }
   if (!TI(t).desired_handler || !section->payload
       || (!TI(t).desired_snapshot_required
           && section->version <= TI(t).desired_properties_device_version))
