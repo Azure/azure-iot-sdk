@@ -3,11 +3,15 @@
 
 trigger:
   branches:
-    include: [main]
+    include: [main, 'gh-readonly-queue/main/*', 'gh-readonly-queue/releases/*/*']
 pr:
+  drafts: false
   autoCancel: true
   branches:
     include: ['*']
+
+variables:
+  - template: templates/variables-agent-pool.yml
 
 jobs:
   - template: templates/jobs-check.yml

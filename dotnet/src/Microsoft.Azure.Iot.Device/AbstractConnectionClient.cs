@@ -11,6 +11,7 @@ using Microsoft.Azure.Iot.Device.MQTTnetAdapter;
 using Microsoft.Azure.Iot.Device.Provisioning;
 using Microsoft.Azure.Iot.Device.Provisioning.Models;
 using Microsoft.Azure.Iot.Device.Retry;
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -180,6 +181,114 @@ namespace Microsoft.Azure.Iot.Device
         internal void ClearDevicePresenceSubscribed()
         {
             Volatile.Write(ref _isDevicePresenceSubscribed, 0);
+        }
+
+        // Feature clients whose subscriptions are re-established as part of the device presence flow. Immutable so the
+        // presence flow can enumerate a snapshot while feature clients are concurrently added or removed.
+        private ImmutableList<IDevicePresenceSubscriptionSource> _devicePresenceSubscriptionSources = ImmutableList<IDevicePresenceSubscriptionSource>.Empty;
+
+        /// <summary>
+        /// Have the MQTTv5 device presence flow restore the source's topic filters whenever it cannot skip its SUBSCRIBE.
+        /// </summary>
+        internal void AddDevicePresenceSubscriptionSource(IDevicePresenceSubscriptionSource source)
+        {
+            ImmutableInterlocked.Update(ref _devicePresenceSubscriptionSources, sources => sources.Contains(source) ? sources : sources.Add(source));
+        }
+
+        internal void RemoveDevicePresenceSubscriptionSource(IDevicePresenceSubscriptionSource source)
+        {
+            ImmutableInterlocked.Update(ref _devicePresenceSubscriptionSources, sources => sources.Remove(source));
+        }
+
+        /// <summary>
+        /// Snapshot the topic filters of every registered <see cref="IDevicePresenceSubscriptionSource"/>.
+        /// </summary>
+        /// <remarks>
+        /// A source that throws is skipped (and logged) so that it cannot stop this device from becoming present.
+        /// </remarks>
+        /// <param name="isSessionPresent">Whether the broker resumed the previous MQTT session on this connection.</param>
+        internal IReadOnlyList<DevicePresenceSubscriptionRequest> CollectDevicePresenceSubscriptions(bool isSessionPresent)
+        {
+            List<DevicePresenceSubscriptionRequest> requests = new();
+            foreach (IDevicePresenceSubscriptionSource source in Volatile.Read(ref _devicePresenceSubscriptionSources))
+            {
+                try
+                {
+                    IReadOnlyList<MqttTopicFilter> topicFilters = source.GetDevicePresenceTopicFilters(isSessionPresent);
+                    if (topicFilters.Count > 0)
+                    {
+                        requests.Add(new DevicePresenceSubscriptionRequest(source, topicFilters));
+                    }
+                }
+                catch (Exception e)
+                {
+                    Trace.TraceError("A feature client failed to provide its topic filters to re-subscribe to. Its subscriptions will not be re-established on this connection. {0}", e);
+                }
+            }
+
+            return requests;
+        }
+
+        /// <summary>
+        /// Hand each source the SUBACK items for the topic filters it provided.
+        /// </summary>
+        /// <remarks>
+        /// A source none of whose filters was acknowledged is told that its re-subscription was abandoned instead.
+        /// </remarks>
+        /// <param name="requests">The requests whose filters were sent, in the order they were sent.</param>
+        /// <param name="subackItems">
+        /// The SUBACK items for exactly those filters, in the same order, with null for each filter whose SUBSCRIBE will not
+        /// be acknowledged.
+        /// </param>
+        /// <param name="isSessionPresent">Whether the broker resumed the previous MQTT session on this connection.</param>
+        internal static void ReportDevicePresenceSubscriptionResults(IReadOnlyList<DevicePresenceSubscriptionRequest> requests, IReadOnlyList<MqttSubscribeAckItem?> subackItems, bool isSessionPresent)
+        {
+            int offset = 0;
+            foreach (DevicePresenceSubscriptionRequest request in requests)
+            {
+                int count = request.TopicFilters.Count;
+                List<MqttSubscribeAckItem?> results = new(count);
+                for (int i = 0; i < count; i++)
+                {
+                    results.Add(subackItems[offset + i]);
+                }
+
+                offset += count;
+
+                if (results.All(result => result == null))
+                {
+                    ReportDevicePresenceSubscriptionsAbandoned([request]);
+                    continue;
+                }
+
+                try
+                {
+                    request.Source.OnDevicePresenceSubscribeCompleted(request.TopicFilters, results, isSessionPresent);
+                }
+                catch (Exception e)
+                {
+                    Trace.TraceError("A feature client failed to process the result of re-subscribing to its topics. {0}", e);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Tell each source that the SUBSCRIBE carrying its topic filters will not be acknowledged.
+        /// </summary>
+        /// <param name="requests">The requests whose filters were collected but whose results will not be reported.</param>
+        internal static void ReportDevicePresenceSubscriptionsAbandoned(IReadOnlyList<DevicePresenceSubscriptionRequest> requests)
+        {
+            foreach (DevicePresenceSubscriptionRequest request in requests)
+            {
+                try
+                {
+                    request.Source.OnDevicePresenceSubscribeAbandoned(request.TopicFilters);
+                }
+                catch (Exception e)
+                {
+                    Trace.TraceError("A feature client failed to process an abandoned re-subscription to its topics. {0}", e);
+                }
+            }
         }
 
         internal bool _isDisposed = false;
@@ -567,7 +676,13 @@ namespace Microsoft.Azure.Iot.Device
         }
 
         /// <inheritdoc cref="Unified.Connection.IConnectionClient.SubscribeAsync(MqttSubscribe, CancellationToken)"/>
-        public async Task<MqttSubscribeAck> SubscribeAsync(MqttSubscribe subscribe, CancellationToken cancellationToken = default)
+        public Task<MqttSubscribeAck> SubscribeAsync(MqttSubscribe subscribe, CancellationToken cancellationToken = default)
+        {
+            return SubscribeAsync(subscribe, onSending: null, cancellationToken);
+        }
+
+        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.SubscribeAsync(MqttSubscribe, Action{long}, CancellationToken)"/>
+        internal async Task<MqttSubscribeAck> SubscribeAsync(MqttSubscribe subscribe, Action<long>? onSending, CancellationToken cancellationToken)
         {
             // See PublishAsync for why the device ID is resolved on every attempt, and only once it has been admitted.
             Func<CancellationToken, Task<MqttSubscribeAck>> funcToRetry = async (args) =>
@@ -576,17 +691,19 @@ namespace Microsoft.Azure.Iot.Device
                     ConnectionEndpoint.IotHub,
                     () =>
                     {
-                        if (!subscribe.TopicFilters.Any(topicFilter => ContainsDeviceIdPlaceholder(topicFilter.Topic)))
+                        MqttSubscribe resolvedSubscribe = subscribe;
+                        if (subscribe.TopicFilters.Any(topicFilter => ContainsDeviceIdPlaceholder(topicFilter.Topic)))
                         {
-                            return subscribe;
+                            string deviceId = GetDeviceIdForTopics();
+                            resolvedSubscribe = subscribe.WithTopicFilters(subscribe.TopicFilters
+                                .Select(topicFilter => ContainsDeviceIdPlaceholder(topicFilter.Topic)
+                                    ? new MqttTopicFilter(ResolveDeviceIdPlaceholder(topicFilter.Topic, deviceId), topicFilter.QualityOfServiceLevel)
+                                    : topicFilter)
+                                .ToList());
                         }
 
-                        string deviceId = GetDeviceIdForTopics();
-                        return subscribe.WithTopicFilters(subscribe.TopicFilters
-                            .Select(topicFilter => ContainsDeviceIdPlaceholder(topicFilter.Topic)
-                                ? new MqttTopicFilter(ResolveDeviceIdPlaceholder(topicFilter.Topic, deviceId), topicFilter.QualityOfServiceLevel)
-                                : topicFilter)
-                            .ToList());
+                        onSending?.Invoke(ManagedMqttConnection.ConnectionGeneration);
+                        return resolvedSubscribe;
                     },
                     throwOnSubackErrorCode: false,
                     cancellationToken);
@@ -596,7 +713,13 @@ namespace Microsoft.Azure.Iot.Device
         }
 
         /// <inheritdoc cref="Unified.Connection.IConnectionClient.UnsubscribeAsync(MqttUnsubscribe, CancellationToken)"/>
-        public async Task<MqttUnsubscribeAck> UnsubscribeAsync(MqttUnsubscribe unsubscribe, CancellationToken cancellationToken = default)
+        public Task<MqttUnsubscribeAck> UnsubscribeAsync(MqttUnsubscribe unsubscribe, CancellationToken cancellationToken = default)
+        {
+            return UnsubscribeAsync(unsubscribe, onSending: null, cancellationToken);
+        }
+
+        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.UnsubscribeAsync(MqttUnsubscribe, Action{long}, CancellationToken)"/>
+        internal async Task<MqttUnsubscribeAck> UnsubscribeAsync(MqttUnsubscribe unsubscribe, Action<long>? onSending, CancellationToken cancellationToken)
         {
             // See PublishAsync for why the device ID is resolved on every attempt, and only once it has been admitted.
             Func<CancellationToken, Task<MqttUnsubscribeAck>> funcToRetry = async (args) =>
@@ -605,6 +728,7 @@ namespace Microsoft.Azure.Iot.Device
                     ConnectionEndpoint.IotHub,
                     () =>
                     {
+                        onSending?.Invoke(ManagedMqttConnection.ConnectionGeneration);
                         if (!unsubscribe.TopicFilters.Any(ContainsDeviceIdPlaceholder))
                         {
                             return unsubscribe;

@@ -132,8 +132,9 @@ static az_iot_result test_sha256_final(
   return AZ_IOT_OK;
 }
 
-static const az_iot_crypto g_crypto
-    = { AZ_IOT_CRYPTO_VERSION, test_sha256_init, test_sha256_update, test_sha256_final, NULL };
+static const az_iot_crypto g_crypto = {
+  AZ_IOT_CRYPTO_VERSION, test_sha256_init, test_sha256_update, test_sha256_final, NULL, NULL
+};
 
 /** @brief Make @p text the file, and g_detached_file describe it with its size and hash. */
 static void set_file(const char* text)
