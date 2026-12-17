@@ -405,6 +405,15 @@ The workflow states and steps depend on the imported update.
 | `connection lost: (unknown)` | Set `AZ_IOT_PAHO_TRACE=protocol` and `AZ_IOT_SU_LOG_LEVEL=trace` to see the cause. |
 | `The connection faulted and will not recover on its own.`, exit 1 | A connection lifecycle settled at `Faulted`; see the SDK log lines before it. |
 
+## Verified in CI
+
+The pipeline `ci-c-e2e-adu` runs this sample on Linux and Windows with each MQTT adapter against
+a regular-route offer, deployed to its device once it has registered, and requires that the service record the update as succeeded for the device: see
+[Software updates samples](../../../../docs/eng/end-to-end-tests.md#software-updates-samples). That
+build has the pipeline hooks (`AZ_IOT_BUILD_SAMPLES_WITH_PIPELINE_HOOKS=ON`), so the sample stops once
+the update's final report is settled; in a build without them it runs as
+described above.
+
 ## Where to look in `main.c`
 
 | What | Code |
