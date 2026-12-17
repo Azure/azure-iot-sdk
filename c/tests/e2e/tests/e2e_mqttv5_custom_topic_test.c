@@ -557,6 +557,9 @@ static void a_subscription_no_topic_group_allows_is_refused(void** state)
   assert_true(record->done);
   assert_int_equal(record->status, AZ_IOT_OK);
   assert_int_equal(fx->messages_received, 0);
+  /* publish_and_watch() pumps past the PUBACK: a drop there must fail the test too. */
+  assert_int_equal(fx->hub_drops, drops);
+  assert_int_equal(fx->dev.conn_state, AZ_IOT_CONN_STATE_CONNECTED);
 }
 
 /** @brief QoS 1 publish of @p topic with one property; asserts the PUBACK and the routed check. */
