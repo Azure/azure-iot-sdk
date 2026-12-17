@@ -1,15 +1,11 @@
 // Copyright (c) Microsoft. All rights reserved. Licensed under the MIT license.
 // See LICENSE file in the project root for full license information.
 
-using Google.Protobuf;
 using Microsoft.Azure.Iot.Device.Models;
 using Microsoft.Azure.Iot.Device.Models.CertificateManagement;
-using Microsoft.Azure.Iot.Device.Models.Twin;
 using Microsoft.Azure.Iot.Device.Mqtt;
 using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
-using System.Text;
 using Microsoft.Azure.Iot.Device.Provisioning.Models;
 using ConnectionClientOptions = Microsoft.Azure.Iot.Device.MQTTv5.Models.ConnectionClientOptions;
 
@@ -17,34 +13,40 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
 {
     public class ConnectionClient : AbstractConnectionClient, IConnectionClient
     {
-        private const string ProtobufContentType = "application/protobuf";
+        /// <summary>
+        /// The MQTT 5 protocol version that this SDK implements, sent as the "api-version" key of the CONNECT user name.
+        /// </summary>
+        // TODO: The service has not decided the protocol 2.0 api-version value yet. This is a tentative value
+        internal const string ProtocolApiVersion = "2027-01-01";
 
-        // Base birth-ack timeouts for consecutive timeouts 0, 1, 2 and 3+, per the device presence spec. Each is extended
-        // by a uniform random jitter of up to s_birthAckTimeoutMaxJitter so that devices on a degraded backend don't
-        // reconnect in lockstep.
-        private static readonly TimeSpan[] s_birthAckTimeoutBases =
-        {
-            TimeSpan.FromMinutes(5),
-            TimeSpan.FromMinutes(6),
-            TimeSpan.FromMinutes(8),
-            TimeSpan.FromMinutes(10),
-        };
-
-        private static readonly TimeSpan s_birthAckTimeoutMaxJitter = TimeSpan.FromMinutes(5);
+        /// <summary>
+        /// The smallest Maximum Packet Size that the device may announce in its CONNECT. It holds a full direct method request
+        /// and a twin GET response with both sections.
+        /// </summary>
+        internal const uint MinimumMaximumPacketSize = 160 * 1024;
 
         private readonly bool _receiveDesiredPropertyUpdates;
-        private readonly bool _receiveReportedPropertiesUponConnect;
         private readonly uint _sessionExpiryInterval;
 
-        internal Guid? CurrentConnectionNonce { get; private set; }
+        // Guards CurrentConnectionCorrelationId, _presenceEstablishedCorrelationId and _subscribeRecheck.
+        private readonly object _presenceLock = new();
 
-        Guid? IConnectionClient.ConnectionNonce => CurrentConnectionNonce;
+        /// <summary>
+        /// The correlation ID sent in the CONNECT user name of the current (or most recent) connection attempt. A new one is
+        /// made for each attempt. IoT hub only uses it to correlate logs, but this SDK also uses it to identify the connection.
+        /// </summary>
+        internal Guid? CurrentConnectionCorrelationId { get; private set; }
 
-        private volatile BirthAckVersions? _latestBirthAck;
+        Guid? IConnectionClient.ConnectionCorrelationId => CurrentConnectionCorrelationId;
 
-        BirthAckVersions? IConnectionClient.LatestBirthAck => _latestBirthAck;
+        // The connection attempt whose device presence flow completed, if it is still the current one.
+        private Guid? _presenceEstablishedCorrelationId;
 
-        bool IConnectionClient.IsDesiredPushRequested => _receiveDesiredPropertyUpdates;
+        // Set when a connection skipped its SUBSCRIBE, so that a twin request timeout on it can check the subscription
+        // once (see RecheckDeviceSubscriptionAsync). Cleared once that check starts, or when the connection is replaced.
+        private SubscribeRecheck? _subscribeRecheck;
+
+        bool IConnectionClient.IsDesiredUpdatesEnabled => _receiveDesiredPropertyUpdates;
 
         Task<MqttPublishAck> IConnectionClient.PublishAsync(MqttPublish publish, Action<string> validateTopic, CancellationToken cancellationToken)
             => PublishAsync(publish, validateTopic, cancellationToken);
@@ -71,106 +73,43 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
             remove => HubIdentityChanged -= value;
         }
 
-        // The latest twin section versions that the device holds, which are announced in each birth.
-        private ulong _desiredPropertiesVersion;
-        private ulong _reportedPropertiesVersion;
-
-        // The attempt (starting at 1) of the defensive timeout for the next twin push that a birth ack implies IoT hub will send.
-        // It escalates each time the twin push doesn't arrive, and resets once one does.
-        private int _twinPushTimeoutAttempt = 1;
-
         /// <summary>
-        /// How long to wait for the twin push that a birth ack implies IoT hub will send, given the attempt (starting at 1),
-        /// before reconnecting so that IoT hub sends it again.
+        /// Raised once the device presence flow completes on a connection (the device topic is subscribed, or the SUBSCRIBE
+        /// was skipped), before <see cref="AbstractConnectionClient.DevicePresenceFlowCompletedAsync"/>.
         /// </summary>
-        internal Func<int, TimeSpan> TwinPushTimeoutSchedule { get; set; } = DefensiveTimeoutSchedule.GetTimeout;
+        internal event Action? DevicePresenceEstablished;
 
-        void IConnectionClient.ObserveDesiredPropertiesVersion(ulong version) => AdvanceTo(ref _desiredPropertiesVersion, version);
-
-        void IConnectionClient.ObserveReportedPropertiesVersion(ulong version) => AdvanceTo(ref _reportedPropertiesVersion, version);
-
-        void IConnectionClient.ReplaceDesiredPropertiesVersion(ulong version) => Interlocked.Exchange(ref _desiredPropertiesVersion, version);
-
-        void IConnectionClient.ReplaceReportedPropertiesVersion(ulong version) => Interlocked.Exchange(ref _reportedPropertiesVersion, version);
-
-        private static void AdvanceTo(ref ulong location, ulong version)
+        event Action? IConnectionClient.DevicePresenceEstablished
         {
-            ulong current = Interlocked.Read(ref location);
-            while (version > current)
+            add => DevicePresenceEstablished += value;
+            remove => DevicePresenceEstablished -= value;
+        }
+
+        bool IConnectionClient.IsDevicePresenceEstablished => IsDevicePresenceEstablished;
+
+        internal bool IsDevicePresenceEstablished
+        {
+            get
             {
-                ulong original = Interlocked.CompareExchange(ref location, version, current);
-                if (original == current)
+                lock (_presenceLock)
                 {
-                    return;
+                    return _presenceEstablishedCorrelationId != null && _presenceEstablishedCorrelationId == CurrentConnectionCorrelationId;
                 }
-
-                current = original;
             }
         }
 
-        // How many presence flows in a row have timed out waiting for their birth-ack. Selects the next birth-ack
-        // timeout, and resets once a birth-ack arrives.
-        private int _consecutiveBirthAckTimeouts;
-
-        // Guards _consecutiveBirthAckTimeouts together with CurrentConnectionNonce, so that only the current connection
-        // attempt's presence flow can accept a birth-ack and reset the streak.
-        private readonly object _birthAckLock = new();
-
-        /// <summary>
-        /// Picks the birth-ack timeout from the number of consecutive birth-ack timeouts so far. Replaceable by tests.
-        /// </summary>
-        internal Func<int, TimeSpan> BirthAckTimeoutProvider { get; set; } =
-            consecutiveTimeouts => GetBirthAckTimeout(consecutiveTimeouts, Random.Shared.NextDouble());
-
-        /// <summary>
-        /// The birth-ack timeout schedule from the device presence spec: 5, 6, 8 and then 10 minutes, each plus up to
-        /// 5 minutes of jitter.
-        /// </summary>
-        /// <param name="consecutiveTimeouts">How many birth-ack timeouts in a row preceded this attempt.</param>
-        /// <param name="jitterFraction">A value in [0, 1) that selects how much of the maximum jitter to add.</param>
-        internal static TimeSpan GetBirthAckTimeout(int consecutiveTimeouts, double jitterFraction)
-        {
-            TimeSpan baseTimeout = s_birthAckTimeoutBases[Math.Clamp(consecutiveTimeouts, 0, s_birthAckTimeoutBases.Length - 1)];
-            return baseTimeout + s_birthAckTimeoutMaxJitter * Math.Clamp(jitterFraction, 0, 1);
-        }
-
-        private const string BirthAckType = "birth-ack";
-        private const string SupportedBirthAckType = BirthAckType + ":1";
-
-        // True for any version of the birth-ack, including ones this SDK cannot process.
-        private static bool IsAnyBirthAckType(string messageType)
-        {
-            return messageType.StartsWith(BirthAckType, StringComparison.Ordinal)
-                && (messageType.Length == BirthAckType.Length || messageType[BirthAckType.Length] == ':');
-        }
-
-        // Rejects an undecodable payload rather than completing the flow without it: the birth-ack carries per-feature
-        // recovery state that must not be silently dropped. The birth-ack timeout then reconnects and births again.
-        private static bool TryParseBirthAck(byte[] payload, [NotNullWhen(true)] out BirthAck? birthAck)
-        {
-            try
-            {
-                birthAck = BirthAck.Parser.ParseFrom(payload);
-                return true;
-            }
-            catch (InvalidProtocolBufferException e)
-            {
-                Trace.TraceWarning("Received birth ack with a malformed payload. {0}", e.Message);
-                birthAck = null;
-                return false;
-            }
-        }
+        Task IConnectionClient.RecheckDeviceSubscriptionAsync(CancellationToken cancellationToken) => RecheckDeviceSubscriptionAsync(cancellationToken);
 
         public ConnectionClient(ConnectionClientOptions? options = null, ConnectionContext? connectionContext = null)
             : base((options ?? new ConnectionClientOptions()).ToCommonOptions(), connectionContext)
         {
             options ??= new ConnectionClientOptions();
             _receiveDesiredPropertyUpdates = options.ReceiveDesiredPropertyUpdates;
-            _receiveReportedPropertiesUponConnect = options.ReceiveReportedPropertiesUponConnect;
             _sessionExpiryInterval = options.SessionExpiryInterval;
             DeliberatelyDisconnected += () => ConnectionAbandoned?.Invoke(new OperationCanceledException(
                 "Operation canceled because the connection client was deliberately disconnected while this operation was waiting for the connection to be re-established."));
             UnrecoverablyFaulted += () => ConnectionAbandoned?.Invoke(CreateUnrecoverablyFaultedException());
+            HubConnectionLost += MarkDevicePresenceLost;
         }
 
         // Keep the session for the interval requested at CONNECT rather than the generic DISCONNECT default.
@@ -178,17 +117,19 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
 
         internal override void HandleHubIdentityChanged()
         {
-            ForgetTwinVersions();
             HubIdentityChanged?.Invoke();
         }
 
-        // The recorded twin versions belong to the previous identity, so announcing them in the next birth could stop
-        // IoT hub from pushing the new identity's twin.
-        internal void ForgetTwinVersions()
+        /// <summary>
+        /// Forget that the device presence flow completed on the current connection, for example because it was lost.
+        /// </summary>
+        internal void MarkDevicePresenceLost()
         {
-            Interlocked.Exchange(ref _desiredPropertiesVersion, 0);
-            Interlocked.Exchange(ref _reportedPropertiesVersion, 0);
-            _latestBirthAck = null;
+            lock (_presenceLock)
+            {
+                _presenceEstablishedCorrelationId = null;
+                _subscribeRecheck = null;
+            }
         }
 
         public override Task HandleConnectedToHubAsync(MqttClientConnectedEventArgs args)
@@ -198,22 +139,16 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
             return AnnounceDevicePresenceAsync(ManagedMqttConnection, CurrentConnectionContext.DeviceId, args, this);
         }
 
-        internal override void ResetBirthAckTimeoutSchedule()
-        {
-            lock (_birthAckLock)
-            {
-                _consecutiveBirthAckTimeouts = 0;
-            }
-        }
-
         /// <summary>
-        /// Run the gen 2 device presence flow (subscribe to the device topic if needed, announce this device's birth
-        /// and wait for the birth ack) on the provided connection, then raise <see cref="AbstractConnectionClient.DevicePresenceFlowCompletedAsync"/>.
+        /// Run the device presence flow on the provided connection: subscribe to the device topic unless the resumed session
+        /// is known to still hold that subscription, then raise <see cref="DevicePresenceEstablished"/> and
+        /// <see cref="AbstractConnectionClient.DevicePresenceFlowCompletedAsync"/>. There is no birth message: IoT hub
+        /// learns that the device is present from its connect event.
         /// </summary>
         /// <remarks>
         /// The connection and device id are supplied by the caller rather than read from this client's own state so
         /// that the unified connection client can run this same flow on the connection that it owns when it is
-        /// connected to a gen 2 hub. Likewise, <paramref name="presenceOwner"/> owns the presence subscription state
+        /// connected to an MQTTv5 hub. Likewise, <paramref name="presenceOwner"/> owns the presence subscription state
         /// and recovery lifetime.
         /// </remarks>
         internal async Task AnnounceDevicePresenceAsync(MqttConnectionManager connection, string deviceId, MqttClientConnectedEventArgs args, AbstractConnectionClient presenceOwner)
@@ -259,429 +194,175 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
 
             // Read this connection's per-attempt state before the first await. The connection layer raises ConnectedAsync
             // (and the handlers run synchronously up to here) before it can start another CONNECT attempt, whose
-            // ConnectingAsync would replace the nonce and the subscribed snapshot.
-            Debug.Assert(CurrentConnectionNonce != null);
-            Guid connectNonce = CurrentConnectionNonce!.Value;
+            // ConnectingAsync would replace the correlation ID and the subscribed snapshot.
+            Debug.Assert(CurrentConnectionCorrelationId != null);
+            Guid connectCorrelationId = CurrentConnectionCorrelationId!.Value;
             bool elideSubscribe = presenceOwner.TryElideDevicePresenceSubscribe(connack);
 
             // Subscribe-elide: skip the SUBSCRIBE only when the resumed session is known to still hold the subscriptions.
-            if (!elideSubscribe)
+            if (!elideSubscribe
+                && !await TrySubscribeToDeviceTopicAsync(connection, deviceId, presenceOwner, cancellationToken))
             {
-                try
-                {
-                    var suback = await connection.BuildAndSubscribeAsync(
-                        ConnectionEndpoint.IotHub,
-                        () => new MqttSubscribe($"ih/{deviceId}/dev/#", MqttQualityOfServiceLevel.AtLeastOnce),
-                        throwOnSubackErrorCode: false,
-                        cancellationToken);
-
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    MqttSubscribeAckItem? presenceSuback = suback.Items.FirstOrDefault();
-                    if (presenceSuback == null || suback.Items.Count != 1)
-                    {
-                        Trace.TraceWarning("Received malformed SUBACK on devicebound SUBSCRIBE. Attempting connection again...");
-                        await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
-                        return;
-                    }
-
-                    // Any granted QoS means the subscription exists, so the birth may be sent. Rejecting a downgraded grant
-                    // would only make the device reconnect forever to a broker that always grants the same QoS.
-                    if (presenceSuback.ReasonCode is not (MqttClientSubscribeReasonCode.GrantedQoS0
-                        or MqttClientSubscribeReasonCode.GrantedQoS1
-                        or MqttClientSubscribeReasonCode.GrantedQoS2))
-                    {
-                        Trace.TraceWarning("Received SUBACK on device presence SUBSCRIBE with unsuccessful result code: {0}.", presenceSuback.ReasonCode);
-                        await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
-                        return;
-                    }
-
-                    if (presenceSuback.ReasonCode != MqttClientSubscribeReasonCode.GrantedQoS1)
-                    {
-                        Trace.TraceWarning("Device presence SUBSCRIBE requested QoS 1 but was granted {0}.", presenceSuback.ReasonCode);
-                    }
-
-                    presenceOwner.MarkDevicePresenceSubscribed();
-                }
-                catch (Exception e) when (!cancellationToken.IsCancellationRequested)
-                {
-                    Trace.TraceWarning("Exception thrown while subscribing to devicebound topic. Attempting connection again... {0}", e);
-                    await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
-                    return;
-                }
-            }
-
-            // The latest versions of the twin's desired and reported properties that the device holds. IoT hub pushes a section upon
-            // connecting (if requested) only if its version differs from the one announced here.
-            ulong deviceDesiredPropertyVersion = Interlocked.Read(ref _desiredPropertiesVersion);
-            ulong deviceReportedPropertyVersion = Interlocked.Read(ref _reportedPropertiesVersion);
-
-            Birth birth = new()
-            {
-                SessionPresent = connack.IsSessionPresent,
-                ReportedVersion = deviceReportedPropertyVersion, // Service allows for device to "resume" its previously known state if device boots up and has twin in durable storage somewhere.
-                DesiredVersion = deviceDesiredPropertyVersion,
-
-                PushDesired = _receiveDesiredPropertyUpdates, // If false, users will only get desired properties via a GetTwin call. Akin to subscribing to desired properties in v1 land
-                PushReported = _receiveReportedPropertiesUponConnect, // If true, all current reported properties will be pushed to this device to "re-hydrate" its reported properties state. Not analogous to anything in v1 AFAIK
-            };
-
-            MqttPublish birthMessage = new MqttPublish()
-            {
-                Topic = string.Format(System.Globalization.CultureInfo.InvariantCulture, "ih/{0}/srv", deviceId),
-                CorrelationData = connectNonce.ToByteArray(bigEndian: true),
-                Payload = birth.ToByteArray(),
-                ContentType = ProtobufContentType,
-                QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce, // QoS 0 because we don't care about the MQTT-level ack for this message.  The service will send a fully-fledged MQTT publish as the ack and we will listen for that below
-            };
-
-            birthMessage.UserProperties.Add(new("type", Encoding.UTF8.GetBytes("birth:1")));
-
-            // Completes with null if this attempt's birth ack has a payload that cannot be read.
-            TaskCompletionSource<BirthAck?> birthAckReceivedTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            string birthAckTopic = string.Format(System.Globalization.CultureInfo.InvariantCulture, "ih/{0}/dev/presence", deviceId);
-            Func<MqttPublishReceivedEventArgs, Task> HandleReceivedBirthAck = (args) =>
-            {
-                // Birth ack messages are QoS 0, so no need to ack
-                MqttPublish publish = args.Publish;
-                if (!publish.Topic.Equals(birthAckTopic, StringComparison.Ordinal)
-                    || !publish.UserProperties.TryGetProperty("type", out string? messageType)
-                    || messageType == null)
-                {
-                    return Task.CompletedTask;
-                }
-
-                if (!messageType.Equals(SupportedBirthAckType, StringComparison.Ordinal))
-                {
-                    // Another schema version may not be readable as version 1, so leave it to the birth-ack timeout.
-                    if (IsAnyBirthAckType(messageType))
-                    {
-                        Trace.TraceWarning("Ignoring birth ack of unsupported type {0}; only {1} is supported.", messageType, SupportedBirthAckType);
-                    }
-                }
-                else
-                {
-                    if (GuidExtensions.TryParseBytes(publish.CorrelationData, out Guid? receivedGuid))
-                    {
-                        if (receivedGuid.Equals(connectNonce))
-                        {
-                            // The birth message flow is only complete once Hub sends a birth message ack with connection epoch equal to the latest connection epoch we have attempted.
-                            // An ack for this attempt that cannot be read ends the wait too, so that the flow reconnects at once
-                            // rather than waiting out the birth-ack timeout.
-                            _ = TryParseBirthAck(publish.Payload, out BirthAck? birthAck);
-
-                            // Reset the streak as soon as the ack is accepted, even if the flow is canceled before it
-                            // observes the ack. An abandoned handler cannot reset a newer attempt's streak because a
-                            // newer CONNECT attempt replaces the nonce under the same lock.
-                            lock (_birthAckLock)
-                            {
-                                if (CurrentConnectionNonce == connectNonce
-                                    && !birthAckReceivedTaskCompletionSource.Task.IsCompleted)
-                                {
-                                    if (birthAck == null)
-                                    {
-                                        birthAckReceivedTaskCompletionSource.TrySetResult(null);
-                                    }
-                                    else
-                                    {
-                                        // Record the versions before completing the flow so the twin client sees them for this connection.
-                                        _latestBirthAck = new BirthAckVersions(connectNonce, birthAck.DesiredVersion, birthAck.ReportedVersion);
-                                        if (birthAckReceivedTaskCompletionSource.TrySetResult(birthAck))
-                                        {
-                                            _consecutiveBirthAckTimeouts = 0;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        else
-                        {
-                            Trace.TraceWarning("Received birth ack, but for an unexpected connection nonce. Expected {0}, but was {1}", connectNonce.ToString(), receivedGuid.ToString());
-                        }
-                    }
-                    else
-                    {
-                        Trace.TraceWarning("Received birth ack, with a malformed connection nonce");
-                    }
-                }
-
-                return Task.CompletedTask;
-            };
-
-            // IoT hub may send the twin push that this birth triggers before the birth ack, so watch for it from before sending the birth.
-            TwinPushWatch? twinPushWatch = birth.PushDesired || birth.PushReported
-                ? new TwinPushWatch(connection, deviceId, connectNonce)
-                : null;
-
-            connection.PublishReceivedAsync += HandleReceivedBirthAck;
-
-            try
-            {
-                MqttPublishAck birthMessagePuback;
-                try
-                {
-                    birthMessagePuback = await connection.PublishAsync(ConnectionEndpoint.IotHub, birthMessage, cancellationToken);
-                }
-                catch (Exception e) when (!cancellationToken.IsCancellationRequested)
-                {
-                    Trace.TraceWarning("Exception thrown while publishing birth message {0}", e);
-                    await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
-                    return;
-                }
-
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (birthMessagePuback.ReasonCode != MqttPublishAckReasonCode.Success)
-                {
-                    Trace.TraceWarning("Received unsuccessful PUBACK when publishing birth message with reason code: {0}.", birthMessagePuback.ReasonCode);
-                    await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
-                    return;
-                }
-
-                // Armed only once the birth has been handed to the MQTT client, as the spec requires.
-                int consecutiveTimeouts;
-                lock (_birthAckLock)
-                {
-                    consecutiveTimeouts = _consecutiveBirthAckTimeouts;
-                }
-
-                TimeSpan birthAckTimeout = BirthAckTimeoutProvider(consecutiveTimeouts);
-                bool birthAckTimedOut = false;
-                try
-                {
-                    await birthAckReceivedTaskCompletionSource.Task.WaitAsync(birthAckTimeout, cancellationToken);
-                }
-                catch (TimeoutException)
-                {
-                    lock (_birthAckLock)
-                    {
-                        // Claim the attempt so that a birth-ack racing with the timeout is either accepted (and the
-                        // flow completes) or counted as a timeout, never both.
-                        birthAckTimedOut = birthAckReceivedTaskCompletionSource.TrySetCanceled(CancellationToken.None);
-                        if (birthAckTimedOut)
-                        {
-                            _consecutiveBirthAckTimeouts++;
-                        }
-                    }
-                }
-
-                if (birthAckTimedOut)
-                {
-                    // The session may not hold the subscriptions the service expects, so re-subscribe on the next connection.
-                    presenceOwner.ClearDevicePresenceSubscribed();
-                    Trace.TraceWarning(
-                        "Timed out after {0} waiting for birth ack message for connection nonce {1} ({2} consecutive birth ack timeouts)",
-                        birthAckTimeout,
-                        connectNonce,
-                        consecutiveTimeouts + 1);
-                    await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
-                    return;
-                }
-
-                // The birth ack arrived, possibly racing with the timeout, so the task has already completed with it.
-                BirthAck? birthAck = await birthAckReceivedTaskCompletionSource.Task;
-                if (birthAck == null)
-                {
-                    // IoT hub admitted this birth, so the subscription works, but the ack's twin versions are unknown.
-                    // Announce presence again on a new connection rather than proceeding without them.
-                    Trace.TraceWarning("Received a malformed birth ack for connection nonce {0}. Reconnecting...", connectNonce);
-                    await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
-                    return;
-                }
-
-                if (TryForgetTwinVersionsNewerThanHub(birth, birthAck))
-                {
-                    // IoT hub's versions never decrease, so it never issued a version newer than its own. It treats such a
-                    // version as current, so it doesn't push that section, and it doesn't send this connection the desired
-                    // properties patches up to that version. Only a birth with valid versions makes it do so, so reconnect.
-                    Trace.TraceWarning(
-                        "This device announced twin versions (desired {0}, reported {1}) newer than IoT hub's (desired {2}, reported {3}). Reconnecting to announce valid versions.",
-                        birth.DesiredVersion,
-                        birth.ReportedVersion,
-                        birthAck.DesiredVersion,
-                        birthAck.ReportedVersion);
-                    await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
-                    return;
-                }
-
-                if (twinPushWatch != null && IsTwinPushExpected(birth, birthAck))
-                {
-                    _ = WaitForExpectedTwinPushAsync(connection, presenceOwner, connectNonce, twinPushWatch);
-                    twinPushWatch = null;
-                }
-                else
-                {
-                    // IoT hub admitted this birth without needing to push the twin, so twin pushes have stopped failing.
-                    Volatile.Write(ref _twinPushTimeoutAttempt, 1);
-                }
-            }
-            finally
-            {
-                connection.PublishReceivedAsync -= HandleReceivedBirthAck;
-                twinPushWatch?.Stop();
+                return;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            lock (_presenceLock)
+            {
+                if (CurrentConnectionCorrelationId != connectCorrelationId)
+                {
+                    // A newer connection attempt already replaced this one.
+                    return;
+                }
+
+                _presenceEstablishedCorrelationId = connectCorrelationId;
+                _subscribeRecheck = elideSubscribe
+                    ? new SubscribeRecheck(connectCorrelationId, connection, deviceId, presenceOwner)
+                    : null;
+            }
+
+            Trace.TraceInformation("Device presence established for connection {0}.", connectCorrelationId);
+            RaiseDevicePresenceEstablished();
             await RaiseDevicePresenceFlowCompletedAsync(new());
         }
 
-        // Whether IoT hub sends a twin push upon admitting this birth. It does if a section the birth asked to be pushed has a
-        // different version than the one the device holds.
-        private static bool IsTwinPushExpected(Birth birth, BirthAck birthAck)
+        private void RaiseDevicePresenceEstablished()
         {
-            // IoT hub's versions are never 0, so a 0 means the birth ack didn't include that section's version.
-            return (birth.PushDesired && birthAck.DesiredVersion != 0 && birthAck.DesiredVersion != birth.DesiredVersion)
-                || (birth.PushReported && birthAck.ReportedVersion != 0 && birthAck.ReportedVersion != birth.ReportedVersion);
-        }
-
-        // Stops announcing each twin version that the given birth announced but that is newer than IoT hub's, and returns
-        // whether there was any. A version the twin client recorded since the birth was sent is kept.
-        private bool TryForgetTwinVersionsNewerThanHub(Birth birth, BirthAck birthAck)
-        {
-            // IoT hub's versions are never 0, so a 0 means the birth ack didn't include that section's version.
-            bool isDesiredNewer = birthAck.DesiredVersion != 0 && birth.DesiredVersion > birthAck.DesiredVersion;
-            bool isReportedNewer = birthAck.ReportedVersion != 0 && birth.ReportedVersion > birthAck.ReportedVersion;
-            if (isDesiredNewer)
-            {
-                Interlocked.CompareExchange(ref _desiredPropertiesVersion, 0, birth.DesiredVersion);
-            }
-
-            if (isReportedNewer)
-            {
-                Interlocked.CompareExchange(ref _reportedPropertiesVersion, 0, birth.ReportedVersion);
-            }
-
-            return isDesiredNewer || isReportedNewer;
-        }
-
-        // Wait for the twin push that IoT hub should send for the given connection's birth. If it doesn't arrive in time, IoT hub
-        // most likely failed to set up this connection for twin traffic (including future desired property patches), and only a
-        // fresh birth makes it do so, so reconnect.
-        private async Task WaitForExpectedTwinPushAsync(MqttConnectionManager connection, AbstractConnectionClient presenceOwner, Guid connectNonce, TwinPushWatch twinPushWatch)
-        {
-            CancellationTokenSource? connectionLost = null;
-
-            Task HandleConnectionLostAsync(MqttClientDisconnectedEventArgs _)
+            Action? handlers = DevicePresenceEstablished;
+            foreach (Action handler in handlers?.GetInvocationList().Cast<Action>() ?? Enumerable.Empty<Action>())
             {
                 try
                 {
-                    connectionLost?.Cancel();
+                    handler();
                 }
-                catch (ObjectDisposedException)
+                catch (Exception e)
                 {
-                    // A disconnect dispatch may have captured this handler after the wait completed.
+                    Trace.TraceWarning("A device presence established handler threw and was ignored. {0}", e);
                 }
-
-                return Task.CompletedTask;
             }
+        }
 
-            int attempt = Volatile.Read(ref _twinPushTimeoutAttempt);
+        // Subscribes to ih/{deviceId}/dev/#. If that fails, disconnects so that the connection layer connects (and subscribes) again.
+        private async Task<bool> TrySubscribeToDeviceTopicAsync(MqttConnectionManager connection, string deviceId, AbstractConnectionClient presenceOwner, CancellationToken cancellationToken)
+        {
+            // Write-ahead clear: if the connection fails before SUBACK, the next connection subscribes again.
+            presenceOwner.ClearDevicePresenceSubscribed();
             try
             {
-                connectionLost = CancellationTokenSource.CreateLinkedTokenSource(
-                    connection.ConnectionLifetimeCancellationToken,
-                    presenceOwner.CurrentReprovisioningCancellationToken);
-                connection.DisconnectedAsync += HandleConnectionLostAsync;
+                var suback = await connection.BuildAndSubscribeAsync(
+                    ConnectionEndpoint.IotHub,
+                    () => new MqttSubscribe($"ih/{deviceId}/dev/#", MqttQualityOfServiceLevel.AtLeastOnce),
+                    throwOnSubackErrorCode: false,
+                    cancellationToken);
 
-                try
+                cancellationToken.ThrowIfCancellationRequested();
+
+                MqttSubscribeAckItem? presenceSuback = suback.Items.FirstOrDefault();
+                if (presenceSuback == null || suback.Items.Count != 1)
                 {
-                    await twinPushWatch.Received.WaitAsync(TwinPushTimeoutSchedule(attempt), connectionLost.Token);
-                    Volatile.Write(ref _twinPushTimeoutAttempt, 1);
+                    Trace.TraceWarning("Received malformed SUBACK on devicebound SUBSCRIBE. Attempting connection again...");
+                    await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
+                    return false;
                 }
-                catch (TimeoutException)
+
+                // Any granted QoS means the subscription exists. Rejecting a downgraded grant would only make the device
+                // reconnect forever to a broker that always grants the same QoS.
+                if (presenceSuback.ReasonCode is not (MqttClientSubscribeReasonCode.GrantedQoS0
+                    or MqttClientSubscribeReasonCode.GrantedQoS1
+                    or MqttClientSubscribeReasonCode.GrantedQoS2))
                 {
-                    if (CurrentConnectionNonce != connectNonce)
-                    {
-                        // The device already reconnected, which made IoT hub decide whether to push the twin again.
-                        return;
-                    }
-
-                    Volatile.Write(ref _twinPushTimeoutAttempt, attempt + 1);
-                    Trace.TraceWarning("Timed out waiting for the twin push that IoT hub should send upon connecting. Reconnecting so that IoT hub sends it again.");
-
-                    // Don't let the disconnect this causes cancel itself.
-                    connection.DisconnectedAsync -= HandleConnectionLostAsync;
-                    await connection.DisconnectAsync(true, CreateNormalDisconnect(), connectionLost.Token);
+                    Trace.TraceWarning("Received SUBACK on device presence SUBSCRIBE with unsuccessful result code: {0}.", presenceSuback.ReasonCode);
+                    await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
+                    return false;
                 }
+
+                if (presenceSuback.ReasonCode != MqttClientSubscribeReasonCode.GrantedQoS1)
+                {
+                    Trace.TraceWarning("Device presence SUBSCRIBE requested QoS 1 but was granted {0}.", presenceSuback.ReasonCode);
+                }
+
+                presenceOwner.MarkDevicePresenceSubscribed();
+                return true;
+            }
+            catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+            {
+                Trace.TraceWarning("Exception thrown while subscribing to devicebound topic. Attempting connection again... {0}", e);
+                await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Called when a twin request on the current connection timed out. If the connection skipped its SUBSCRIBE because the
+        /// resumed session was expected to hold it, the subscription may be missing, so subscribe again, at most once per
+        /// connection. Completes once the device topic is (again) subscribed, or immediately if there is nothing to check.
+        /// </summary>
+        internal async Task RecheckDeviceSubscriptionAsync(CancellationToken cancellationToken)
+        {
+            SubscribeRecheck? recheck;
+            lock (_presenceLock)
+            {
+                recheck = _subscribeRecheck;
+                if (recheck == null || recheck.ConnectionCorrelationId != CurrentConnectionCorrelationId)
+                {
+                    return;
+                }
+
+                _subscribeRecheck = null;
+            }
+
+            Trace.TraceWarning("A twin request timed out on a connection that skipped its SUBSCRIBE. Subscribing to the device topic again.");
+            using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(
+                recheck.Connection.ConnectionLifetimeCancellationToken,
+                recheck.PresenceOwner.CurrentReprovisioningCancellationToken,
+                cancellationToken);
+            try
+            {
+                await TrySubscribeToDeviceTopicAsync(recheck.Connection, recheck.DeviceId, recheck.PresenceOwner, linked.Token);
             }
             catch (Exception e) when (e is OperationCanceledException || e is ObjectDisposedException)
             {
-                // The connection was lost or closed, so the next connection's birth decides whether IoT hub pushes the twin.
-            }
-            catch (Exception e)
-            {
-                Trace.TraceWarning("Failed to reconnect after timing out waiting for a twin push: {0}", e);
-            }
-            finally
-            {
-                connection.DisconnectedAsync -= HandleConnectionLostAsync;
-                connectionLost?.Dispose();
-                twinPushWatch.Stop();
+                // The connection was lost, so the next one subscribes again if it needs to.
             }
         }
 
-        // Watches the given connection for the twin push that IoT hub sends upon admitting the birth with the given connection nonce.
-        private sealed class TwinPushWatch
-        {
-            private readonly MqttConnectionManager _connection;
-            private readonly string _topic;
-            private readonly Guid _connectNonce;
-            private readonly TaskCompletionSource _received = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            public TwinPushWatch(MqttConnectionManager connection, string deviceId, Guid connectNonce)
-            {
-                _connection = connection;
-                _topic = $"ih/{deviceId}/dev/twin";
-                _connectNonce = connectNonce;
-                _connection.PublishReceivedAsync += HandlePublishReceivedAsync;
-            }
-
-            public Task Received => _received.Task;
-
-            public void Stop()
-            {
-                _connection.PublishReceivedAsync -= HandlePublishReceivedAsync;
-            }
-
-            private Task HandlePublishReceivedAsync(MqttPublishReceivedEventArgs args)
-            {
-                MqttPublish publish = args.Publish;
-                if (publish.Topic.Equals(_topic, StringComparison.Ordinal)
-                    && publish.UserProperties.TryGetType(out string? messageType, out int? typeVersion)
-                    && messageType.Equals("twin-push", StringComparison.Ordinal)
-                    && typeVersion == 1
-                    && GuidExtensions.TryParseBytes(publish.CorrelationData, out Guid? receivedNonce)
-                    && receivedNonce.Value == _connectNonce
-                    // The twin client drops a malformed push, so only one it can apply counts as delivered.
-                    && Unified.Twin.TwinEngine.TryParseTwinPush(publish.PayloadAsReadOnlySequence, out _, out _, out _))
-                {
-                    _received.TrySetResult();
-                }
-
-                return Task.CompletedTask;
-            }
-        }
+        // What a connection that skipped its SUBSCRIBE needs to subscribe again.
+        private sealed record SubscribeRecheck(
+            Guid ConnectionCorrelationId,
+            MqttConnectionManager Connection,
+            string DeviceId,
+            AbstractConnectionClient PresenceOwner);
 
         internal override MqttConnect IotHubMqttConnectOverride(MqttConnect connect)
         {
-            lock (_birthAckLock)
+            Guid connectionCorrelationId = Guid.NewGuid();
+            lock (_presenceLock)
             {
-                CurrentConnectionNonce = Guid.NewGuid(); //Note that this nonce must be unique per connection attempt, not per successfully connection
+                // Unique per connection attempt, not per successful connection.
+                CurrentConnectionCorrelationId = connectionCorrelationId;
+                _presenceEstablishedCorrelationId = null;
+                _subscribeRecheck = null;
             }
 
-            // The service's auth webhook expects exactly 32 lowercase hex characters; anything else is recorded as malformed
-            // and dropped, losing the correlation between this attempt and its birth.
-            string hexEncodedConnectNonce = Convert.ToHexStringLower(CurrentConnectionNonce.Value.ToByteArray(bigEndian: true));
-            Trace.TraceInformation("Connecting to IoT hub with connection nonce {0}", hexEncodedConnectNonce);
+            // The service's auth webhook expects exactly 32 lowercase hex characters.
+            string correlationId = Convert.ToHexStringLower(connectionCorrelationId.ToByteArray(bigEndian: true));
+            Trace.TraceInformation("Connecting to IoT hub with correlation ID {0}", correlationId);
 
-            // Should look something like "correlationId=4f3c2a1b9d8e47f0a1b2c3d4e5f60718&clientVersion=csharp%2F1.42.0"
-            // TODO do we want to also include previous user agent details like OS, architecture, etc? Service currently discards those
-            string username = $"correlationId={Uri.EscapeDataString(hexEncodedConnectNonce)}&clientVersion={Uri.EscapeDataString($"csharp/{GetPackageVersion()}")}";
+            // Should look something like "correlationId=4f3c2a1b9d8e47f0a1b2c3d4e5f60718&api-version=2027-01-01&clientVersion=csharp%2F1.42.0"
+            string username = $"correlationId={Uri.EscapeDataString(correlationId)}"
+                + $"&api-version={Uri.EscapeDataString(ProtocolApiVersion)}"
+                + $"&clientVersion={Uri.EscapeDataString($"csharp/{GetPackageVersion()}")}";
 
             connect.WebsocketUri = BuildWebSocketUri(connect.HostName, connect.WebsocketPort, MqttV5HubWebSocketPath);
             connect.Username = username;
             connect.ProtocolVersion = MqttProtocolVersion.V500;
             connect.SessionExpiryInterval = _sessionExpiryInterval;
+
+            // 0 leaves it unset. A smaller limit would make the broker silently drop direct method requests and twin responses.
+            if (connect.MaximumPacketSize != 0 && connect.MaximumPacketSize < MinimumMaximumPacketSize)
+            {
+                connect.MaximumPacketSize = MinimumMaximumPacketSize;
+            }
 
             return connect;
         }

@@ -15,19 +15,17 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Models
         public const int DefaultMaxConcurrentDirectMethods = 16;
 
         /// <summary>
-        /// The most direct method invocations this device holds at once, across all method names. Must be at least 1.
+        /// The most direct method handlers this device runs at once, across all method names. Must be at least 1.
         /// Defaults to <see cref="DefaultMaxConcurrentDirectMethods"/>.
         /// </summary>
         /// <remarks>
         /// <para>
-        /// An invocation counts against this limit from the moment this client accepts its probe until it is fully cleaned up:
-        /// while it waits for the service's exec message, and while the direct method handler runs. It stops counting when the
-        /// exec's ready wait expires, or when the direct method handler returns. A handler that ignores its cancellation token keeps
-        /// its invocation counted until it returns, even after the response timeout has passed.
+        /// An invocation counts against this limit while its direct method handler runs. A handler that ignores its
+        /// cancellation token keeps its invocation counted until it returns, even after the response timeout has passed.
         /// </para>
         /// <para>
-        /// A probe that arrives while this many invocations are held is rejected with <see cref="Device.Models.DirectMethods.RejectedReason.DeviceBusy"/>
-        /// after the probe handler accepts it, so the caller gets an immediate rejection instead of a timeout.
+        /// A request that arrives while this many handlers are running is answered with
+        /// <see cref="Device.Models.DirectMethods.Outcome.DeviceBusy"/>, so the caller gets an immediate rejection instead of a timeout.
         /// </para>
         /// <para>
         /// This value is read once when the direct method client is constructed.
@@ -36,16 +34,28 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Models
         public int MaxConcurrentDirectMethods { get; set; } = DefaultMaxConcurrentDirectMethods;
 
         /// <summary>
+        /// The least response timeout that the direct method handler needs to run. Must not be negative. Defaults to zero.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// A request whose response timeout is less than this is answered with
+        /// <see cref="Device.Models.DirectMethods.Outcome.InsufficientTime"/> without running the direct method handler.
+        /// </para>
+        /// <para>
+        /// This value is read once when the direct method client is constructed.
+        /// </para>
+        /// </remarks>
+        public TimeSpan MinimumResponseTimeout { get; set; } = TimeSpan.Zero;
+
+        /// <summary>
         /// The time reserved for a direct method's result to travel back to the service before the service's response timeout elapses.
         /// Must not be negative. When null (the default), it is 10% of the invocation's response timeout, clamped between 1 and 10 seconds.
         /// </summary>
         /// <remarks>
         /// <para>
-        /// The direct method handler's cancellation token is cancelled this long before the response timeout, and this client waits this
-        /// long past the response timeout for an exec message before it abandons an accepted probe. A probe is rejected with
-        /// <see cref="Device.Models.DirectMethods.RejectedReason.InsufficientTime"/> if its response timeout, less this margin, is not more
-        /// than the minimum execution time given to <see cref="DirectMethods.DirectMethodProbeAck.Accepted(TimeSpan)"/>. With the default
-        /// margin, that means a probe with a 1 second response timeout is always rejected.
+        /// The direct method handler's cancellation token is cancelled this long before the response timeout (measured from when
+        /// the request arrived). A result the handler returns after that is still sent, but IoT hub discards a result that
+        /// arrives after the response timeout.
         /// </para>
         /// <para>
         /// This value is read once when the direct method client is constructed.

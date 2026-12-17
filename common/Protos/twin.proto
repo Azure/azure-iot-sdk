@@ -1,95 +1,62 @@
 syntax = "proto3";
 
+package iothub.twin.v1;
+
 option csharp_namespace = "Microsoft.Azure.Iot.Device.Models.Twin";
 
-// Backend-initiated full-state push: Service → Device
-// type = "twin-push:1"
-// Published on ih/{deviceId}/dev/twin at QoS 0.
-// Correlation Data = connectionNonce of the originating birth (§2.1).
-// One twin-push message is published per admitted birth that requires a push;
-// if both sections need pushing, they ride this single message. A section is
-// absent if the corresponding push_* bit was false on birth or its version
-// already matched the authoritative version.
-message TwinPush {
-  optional Section desired = 1;
-  optional Section reported = 2;
-}
+// All twin messages use QoS 0, Content Type application/protobuf and no Message Expiry.
 
-message Section {
-  uint64 version = 1;     // Authoritative version of this section at publish time.
-  bytes payload = 2;      // Full opaque section payload.
-}
-
-// Incremental desired-properties patch (or version probe): Service → Device
+// Desired-properties patch (or version probe): Service → Device
 // type = "desired-patch:1"
-// Published on ih/{deviceId}/dev/twin at QoS 0.
-// Correlation Data = connectionNonce of the most recent admitted birth (§2.1).
-// Steady-state patches are dispatched in version order, beginning at
-// (authoritative desired version at birth-ack admission) + 1. The backend MAY
-// additionally publish empty (payload-absent) messages as version probes
-// at any time (§4.10).
+// Published on ih/{deviceId}/dev/twin. No Correlation Data.
+// Patches are published in version order. A patch without a payload is a
+// version probe: its version is the current authoritative desired version.
 message DesiredPatch {
-  uint64 version = 1;       // With payload present: the new authoritative desired
-                            // version after applying this patch (strictly monotonic
-                            // V → V+1).
-                            // With payload absent (probe): the current authoritative
-                            // version at publish time; the message does not advance
-                            // the device's view (see §7.1).
+  uint64 version = 1;
   optional bytes payload = 2;  // Opaque patch payload. Absent ⇒ version probe.
 }
 
-
 // GET request: Device → Service
-// type = "get:1"
-// Published on ih/{deviceId}/srv/twin at QoS 0.
+// type = "twin-get:1"
+// Published on ih/{deviceId}/srv.
 // Correlation Data = device-generated 16-byte UUID, unique per GET attempt.
 message TwinGet {
-  // Which section(s) to retrieve. Required.
   Sections sections = 1;
 
-  // Optional per-section "if-not-match" version filter. If a section is
-  // requested and the device's supplied version equals the authoritative
-  // version at response time, the response omits that section's payload but
-  // still carries the version.
-  // A value of 0 (the default in proto3) means "no filter" — the section's
-  // payload is always returned if requested.
+  // Per-section "if-not-match" version filter. If the supplied version equals
+  // the authoritative version, the response omits that section's payload but
+  // still carries the version. 0 means "no filter".
   uint64 if_not_match_desired = 2;
   uint64 if_not_match_reported = 3;
 }
 
 enum Sections {
-  SECTIONS_UNSPECIFIED = 0;   // rejected; clients must specify
+  SECTIONS_UNSPECIFIED = 0;   // Versions only, no payloads.
   DESIRED = 1;
   REPORTED = 2;
   BOTH = 3;
 }
 
 // GET response: Service → Device
-// type = "get-response:1"
-// Published on ih/{deviceId}/dev/twin at QoS 0.
-// Correlation Data = echoes the originating get:1 Correlation Data.
+// type = "twin-get-response:1"
+// Published on ih/{deviceId}/dev/twin.
+// Correlation Data = copy of the twin-get:1 Correlation Data.
 message TwinGetResponse {
-  // Authoritative versions of both sections at response computation time.
-  // Always present regardless of what was requested — the device may use the
-  // unsolicited version to advance its local view of the other section.
+  // Both versions are always present, read in one read of the twin.
   uint64 desired_version = 1;
   uint64 reported_version = 2;
 
-  // Section payloads. Present only if (a) the section was requested and (b) the
-  // device's if_not_match for that section did not equal the authoritative
-  // version at response time.
   optional bytes desired_payload = 3;
   optional bytes reported_payload = 4;
 }
 
 // Reported-properties patch: Device → Service
-// type = "reported-patch:1"
-// Published on ih/{deviceId}/srv/twin at QoS 0.
+// type = "twin-reported-patch:1"
+// Published on ih/{deviceId}/srv.
 // Correlation Data = device-generated 16-byte UUID, unique per patch attempt.
 message ReportedPatch {
-  // The device's current view of the authoritative reported version. The
-  // backend applies the patch only if this matches the authoritative version
-  // at apply time; otherwise it returns VERSION_MISMATCH (§3.4).
+  // The device's last known reported version. MUST NOT be 0. The service
+  // applies the patch only if this equals the authoritative version.
   uint64 if_match = 1;
 
   // Opaque patch payload.
@@ -97,22 +64,23 @@ message ReportedPatch {
 }
 
 // Reported-patch response: Service → Device
-// type = "reported-patch-response:1"
-// Published on ih/{deviceId}/dev/twin at QoS 0.
-// Correlation Data = echoes the originating reported-patch:1 Correlation Data.
+// type = "twin-reported-patch-response:1"
+// Published on ih/{deviceId}/dev/twin.
+// Correlation Data = copy of the twin-reported-patch:1 Correlation Data.
 message ReportedPatchResponse {
   Result result = 1;
 
-  // On OK: the new authoritative version after applying the patch.
-  // On all other results: the unchanged current authoritative version.
+  // On OK: the new authoritative version. Otherwise the current authoritative
+  // version. 0 = unknown.
   uint64 version = 2;
 }
 
 enum Result {
   RESULT_UNSPECIFIED = 0;
   OK = 1;
-  VERSION_MISMATCH = 2;   // if_match did not equal current authoritative version
-  PAYLOAD_INVALID = 3;    // payload did not parse / failed merge validation
-  PAYLOAD_TOO_LARGE = 4;  // payload exceeded the configured size limit
-  INTERNAL_ERROR = 5;     // backend-side failure not attributable to the device
+  VERSION_MISMATCH = 2;   // if_match did not equal the current authoritative version.
+  PAYLOAD_INVALID = 3;    // Payload did not parse or failed validation.
+  PAYLOAD_TOO_LARGE = 4;  // Payload exceeded the size limit.
+  INTERNAL_ERROR = 5;     // Service failure. The patch was possibly applied.
+  THROTTLED = 6;          // Reserved. Handled as INTERNAL_ERROR.
 }

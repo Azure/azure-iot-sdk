@@ -1,10 +1,7 @@
 // Copyright (c) Microsoft. All rights reserved. Licensed under the MIT license.
 // See LICENSE file in the project root for full license information.
 
-using Google.Protobuf;
-using Microsoft.Azure.Iot.Device.MQTTv5.Connection;
 using Microsoft.Azure.Iot.Device.Mqtt;
-using System.Text;
 
 namespace Microsoft.Azure.Iot.Device.UnitTests
 {
@@ -37,11 +34,6 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         /// <summary>Invoked on every client-initiated DISCONNECT, after it has been recorded.</summary>
         public Func<MqttDisconnect, Task>? OnDisconnect { get; set; }
 
-        /// <summary>
-        /// When set, an MQTTv5 publish to <c>ih/{deviceId}/srv</c> with type <c>birth:1</c> is answered with a
-        /// simulated birth-ack.
-        /// </summary>
-        public bool AutoRespondToBirth { get; set; }
 
         /// <summary>
         /// When cleared, a client-initiated DISCONNECT does not raise the disconnect callback, so that a test can raise it
@@ -49,8 +41,6 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         /// </summary>
         public bool RaiseDisconnectCallbackOnClientDisconnect { get; set; } = true;
 
-        /// <summary>The birth-ack that <see cref="AutoRespondToBirth"/> answers each birth with.</summary>
-        public BirthAck AutoBirthAck { get; set; } = new();
 
         /// <summary>How many CONNECTs have been attempted, including the ones the server refused.</summary>
         public int ConnectAttemptCount => Volatile.Read(ref _connectAttemptCount);
@@ -203,10 +193,6 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (AutoRespondToBirth)
-            {
-                SimulateBirthAckIfBirthPublish(publish);
-            }
 
             MqttPublishAck puback = OnPublish != null
                 ? await OnPublish.Invoke(publish).WaitAsync(cancellationToken)
@@ -244,27 +230,6 @@ namespace Microsoft.Azure.Iot.Device.UnitTests
             {
                 _sentMqttTrafficInOrder.Add(traffic);
             }
-        }
-
-        private void SimulateBirthAckIfBirthPublish(MqttPublish publish)
-        {
-            if (!publish.Topic.StartsWith("ih/", StringComparison.Ordinal)
-                || !publish.Topic.EndsWith("/srv", StringComparison.Ordinal)
-                || !publish.UserProperties.TryGetProperty("type", out string? type)
-                || type != "birth:1")
-            {
-                return;
-            }
-
-            string deviceId = publish.Topic.Split('/')[1];
-            MqttPublish birthAck = new()
-            {
-                Topic = $"ih/{deviceId}/dev/presence",
-                Payload = AutoBirthAck.ToByteArray(),
-                CorrelationData = publish.CorrelationData,
-            };
-            birthAck.UserProperties.Add(new("type", Encoding.UTF8.GetBytes("birth-ack:1")));
-            _ = SimulatePublishReceivedAsync(birthAck);
         }
 
         public void Dispose()

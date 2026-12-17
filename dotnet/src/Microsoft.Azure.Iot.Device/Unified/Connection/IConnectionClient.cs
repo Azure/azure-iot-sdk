@@ -36,11 +36,10 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
         bool IsConnectionTargetSet => true;
 
         /// <summary>
-        /// The connection nonce sent in the birth message of the current (or most recent) connection attempt to an
-        /// MQTTv5 IoT hub, or, for an MQTTv3 IoT hub, an ID that this client generates for each connection. Null if it is
-        /// not known.
+        /// A local ID of the current (or most recent) connection attempt to IoT hub (for an MQTTv5 IoT hub, the correlationId
+        /// sent in the CONNECT username). Null if it is not known.
         /// </summary>
-        internal Guid? ConnectionNonce => null;
+        internal Guid? ConnectionCorrelationId => null;
 
         /// <summary>
         /// The HTTP proxy that feature clients send their HTTPS requests through, or null to use the system's default proxy
@@ -65,29 +64,17 @@ namespace Microsoft.Azure.Iot.Device.Unified.Connection
         /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.ConnectionAbandoned"/>
         internal event Action<Exception>? ConnectionAbandoned { add { } remove { } }
 
-        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.ClassicDevicePresenceEstablished"/>
-        internal event Action? ClassicDevicePresenceEstablished { add { } remove { } }
+        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.DevicePresenceEstablished"/>
+        internal event Action? DevicePresenceEstablished { add { } remove { } }
 
-        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.IsClassicDevicePresenceEstablished"/>
-        internal bool IsClassicDevicePresenceEstablished => false;
+        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.IsDevicePresenceEstablished"/>
+        internal bool IsDevicePresenceEstablished => false;
 
-        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.LatestBirthAck"/>
-        internal MQTTv5.Connection.BirthAckVersions? LatestBirthAck => null;
+        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.IsDesiredUpdatesEnabled"/>
+        internal bool IsDesiredUpdatesEnabled => true;
 
-        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.IsDesiredPushRequested"/>
-        internal bool IsDesiredPushRequested => true;
-
-        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.ObserveDesiredPropertiesVersion"/>
-        internal void ObserveDesiredPropertiesVersion(ulong version) { }
-
-        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.ObserveReportedPropertiesVersion"/>
-        internal void ObserveReportedPropertiesVersion(ulong version) { }
-
-        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.ReplaceDesiredPropertiesVersion"/>
-        internal void ReplaceDesiredPropertiesVersion(ulong version) { }
-
-        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.ReplaceReportedPropertiesVersion"/>
-        internal void ReplaceReportedPropertiesVersion(ulong version) { }
+        /// <inheritdoc cref="MQTTv5.Connection.IConnectionClient.RecheckDeviceSubscriptionAsync"/>
+        internal Task RecheckDeviceSubscriptionAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
         /// <summary>
         /// Whether this connection client subscribes to twin topics when connected to an IoT hub that uses MQTTv3. See

@@ -72,14 +72,13 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Longhaul
                 HighWaterMark desiredSequence = new();
                 twinClient.DesiredPatchReceived += args => DeviceOperations.ObserveDesired(args.DesiredProperties, desiredSequence);
                 // After a reconnect or a missed patch, the client delivers the desired properties as a snapshot instead.
-                twinClient.TwinPushReceived += args =>
+                twinClient.TwinSnapshotReceived += args =>
                 {
                     if (args.Desired != null)
                     {
                         DeviceOperations.ObserveDesired(args.Desired.Properties, desiredSequence);
                     }
                 };
-                directMethodClient.DirectMethodProbeReceivedAsync += _ => Task.FromResult(Device.MQTTv5.DirectMethods.DirectMethodProbeAck.Accepted());
                 directMethodClient.DirectMethodInvokedAsync += DeviceOperations.RespondToDirectMethodAsync;
 
                 LonghaulRun run = new(settings, scenario, "MQTTv5", "MQTTv5", Log());
@@ -130,7 +129,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Longhaul
                 ConcurrentDictionary<string, TaskCompletionSource> pendingCloudToDevice = new();
                 twinClient.DesiredPatchReceived += args => DeviceOperations.ObserveDesired(args.DesiredProperties, desiredSequence);
                 // After a reconnect or a missed patch, the client delivers the desired properties as a snapshot instead.
-                twinClient.TwinPushReceived += args =>
+                twinClient.TwinSnapshotReceived += args =>
                 {
                     if (args.Desired != null)
                     {

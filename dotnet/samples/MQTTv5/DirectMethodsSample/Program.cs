@@ -35,17 +35,6 @@ internal class Program
         using ConnectionClient connectionClient = new ConnectionClient();
 
         using DirectMethodClient directMethodClient = new DirectMethodClient(connectionClient);
-        Func<DirectMethodRequestProbeReceivedEventArgs, Task<DirectMethodProbeAck>> HandleDirectMethodProbeAsync = async (args) =>
-        {
-            if (args.MethodName.Equals(MethodName, StringComparison.Ordinal))
-            {
-                Console.WriteLine($"Received direct method probe for the expected method '{args.MethodName}'. Responding to IoT Hub that this device is ready for it.");
-                return DirectMethodProbeAck.Accepted();
-            }
-
-            Console.WriteLine($"Received direct method probe for an unknown method '{args.MethodName}'. Rejecting it.");
-            return DirectMethodProbeAck.Rejected(RejectedReason.MethodNotFound);
-        };
 
         Func<DirectMethodRequestReceivedEventArgs, Task<DirectMethodResponse>> HandleDirectMethodAsync = (args) =>
         {
@@ -90,7 +79,7 @@ internal class Program
             }
         };
 
-        directMethodClient.DirectMethodProbeReceivedAsync += HandleDirectMethodProbeAsync;
+
         directMethodClient.DirectMethodInvokedAsync += HandleDirectMethodAsync;
 
         ProvisioningSettings provisioningSettings = new(idScope);

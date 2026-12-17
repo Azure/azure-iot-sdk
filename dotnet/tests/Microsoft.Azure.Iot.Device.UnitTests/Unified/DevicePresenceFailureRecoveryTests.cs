@@ -33,7 +33,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         [Fact]
         public async Task AnnounceDevicePresenceAcceptsDeviceBoundMessagesQos1Grant()
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             ConnectionClient connectionClient = new(new()
             {
                 MqttClient = mockMqttClient
@@ -68,7 +68,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         [InlineData(true, true, false)]
         public async Task PresenceFlowSkipsTopicsOfOptedOutFeatures(bool enableTwin, bool enableDirectMethods, bool enableCloudToDeviceMessages)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             ConnectionClient connectionClient = new(new()
             {
                 MqttClient = mockMqttClient,
@@ -91,7 +91,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         [Fact]
         public async Task PresenceFlowSendsNoSubscribeWhenAllFeaturesOptedOut()
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             ConnectionClient connectionClient = new(new()
             {
                 MqttClient = mockMqttClient,
@@ -150,7 +150,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         [InlineData(-1)] // -1 fails every topic in the presence subscribe
         public async Task AnnounceDevicePresenceRecoversWhenClassicPresenceSubscribeGrantIsUnsuccessful(int failingTopicIndex)
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             ConnectionClient connectionClient = new(new()
             {
                 MqttClient = mockMqttClient

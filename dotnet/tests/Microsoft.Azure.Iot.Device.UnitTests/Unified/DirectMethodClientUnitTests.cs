@@ -122,7 +122,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
         }
 
         [Fact]
-        public async Task MqttV5_AutoAcceptsProbeThenInvokesHandlerAndPublishesResult()
+        public async Task MqttV5_InvokesHandlerAndPublishesResult()
         {
             MockFeatureConnectionClient connection = new()
             {
@@ -135,34 +135,23 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
                 Task.FromResult(new DirectMethodResponse() { Status = 200, Payload = responseBody });
 
             byte[] correlationData = Guid.NewGuid().ToByteArray();
+            await connection.SimulateReceiveAsync(CreateMqttv5MethodRequest(correlationData));
 
-            // The unified client auto-accepts any probe on an MQTT 5 hub since classic hubs have no probe concept.
-            var probe = new Probe() { MethodName = "reboot", ResponseTimeoutSeconds = 30 };
-            await connection.SimulateReceiveAsync(CreateMqttv5MethodPublish("probe:1", correlationData, probe.ToByteArray()));
-
-            // The probe ack and result are sent in the background.
-            MqttPublish probeAckPublish = await connection.WaitForPublishedMessagesAsync(1);
+            // The result is sent in the background.
+            MqttPublish resultPublish = await connection.WaitForPublishedMessagesAsync(1);
             Assert.Single(connection.PublishedMessages);
             // The device ID is left for the connection client to fill in when it actually sends the publish.
-            Assert.Equal($"ih/{Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.DeviceIdPlaceholder}/srv", probeAckPublish.Topic);
-            Assert.Equal("probe-ack:1", GetType(probeAckPublish));
-
-            ProbeAck sentProbeAck = ProbeAck.Parser.ParseFrom(probeAckPublish.Payload);
-            ByteString readyId = sentProbeAck.Ready.ReadyId;
-
-            var exec = new Exec() { ReadyId = readyId, Params = ByteString.CopyFromUtf8("{}") };
-            await connection.SimulateReceiveAsync(CreateMqttv5MethodPublish("exec:1", correlationData, exec.ToByteArray()));
-
-            MqttPublish resultPublish = await connection.WaitForPublishedMessagesAsync(2);
-            Assert.Equal(2, connection.PublishedMessages.Count);
-            Assert.Equal("result:1", GetType(resultPublish));
-            Result result = Result.Parser.ParseFrom(resultPublish.Payload);
+            Assert.Equal($"ih/{Microsoft.Azure.Iot.Device.Unified.Connection.IConnectionClient.DeviceIdPlaceholder}/srv", resultPublish.Topic);
+            Assert.Equal("method-result:1", GetType(resultPublish));
+            Assert.Equal(correlationData, resultPublish.CorrelationData);
+            MethodResult result = MethodResult.Parser.ParseFrom(resultPublish.Payload);
+            Assert.Equal(Outcome.Executed, result.Outcome);
             Assert.Equal(200, result.Status);
-            Assert.Equal(responseBody, result.Body.ToByteArray());
+            Assert.Equal(responseBody, result.Payload.ToByteArray());
         }
 
         [Fact]
-        public async Task MqttV5_RejectsProbeAsMethodNotFoundWhenNoHandlerIsSet()
+        public async Task MqttV5_AnswersMethodNotFoundWhenNoHandlerIsSet()
         {
             MockFeatureConnectionClient connection = new()
             {
@@ -170,16 +159,12 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             };
             using DirectMethodClient directMethodClient = new(connection);
 
-            var probe = new Probe() { MethodName = "reboot", ResponseTimeoutSeconds = 30 };
-            MockMqttPublishReceivedEventArgs args = await connection.SimulateReceiveAsync(CreateMqttv5MethodPublish("probe:1", Guid.NewGuid().ToByteArray(), probe.ToByteArray()));
+            await connection.SimulateReceiveAsync(CreateMqttv5MethodRequest(Guid.NewGuid().ToByteArray()));
 
-            Assert.Equal(0, args.AcknowledgeCount);
-            MqttPublish probeAckPublish = await connection.WaitForPublishedMessagesAsync(1);
+            MqttPublish resultPublish = await connection.WaitForPublishedMessagesAsync(1);
             Assert.Single(connection.PublishedMessages);
-            Assert.Equal("probe-ack:1", GetType(probeAckPublish));
-            ProbeAck sentProbeAck = ProbeAck.Parser.ParseFrom(probeAckPublish.Payload);
-            Assert.Equal(ProbeAck.ResultOneofCase.Rejected, sentProbeAck.ResultCase);
-            Assert.Equal(RejectedReason.MethodNotFound, sentProbeAck.Rejected.Reason);
+            Assert.Equal("method-result:1", GetType(resultPublish));
+            Assert.Equal(Outcome.MethodNotFound, MethodResult.Parser.ParseFrom(resultPublish.Payload).Outcome);
         }
 
         [Fact]
@@ -197,16 +182,13 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             replacementClient.DirectMethodInvokedAsync += _ =>
                 Task.FromResult(new DirectMethodResponse() { Status = 200 });
 
-            var probe = new Probe() { MethodName = "reboot", ResponseTimeoutSeconds = 30 };
-            await connection.SimulateReceiveAsync(CreateMqttv5MethodPublish("probe:1", Guid.NewGuid().ToByteArray(), probe.ToByteArray()));
+            await connection.SimulateReceiveAsync(CreateMqttv5MethodRequest(Guid.NewGuid().ToByteArray()));
 
             Assert.False(connection.IsDisposed);
-            MqttPublish probeAckPublish = await connection.WaitForPublishedMessagesAsync(1);
+            MqttPublish resultPublish = await connection.WaitForPublishedMessagesAsync(1);
             Assert.Single(connection.PublishedMessages);
-            ProbeAck sentProbeAck = ProbeAck.Parser.ParseFrom(probeAckPublish.Payload);
-            Assert.Equal(ProbeAck.ResultOneofCase.Ready, sentProbeAck.ResultCase);
+            Assert.Equal(Outcome.Executed, MethodResult.Parser.ParseFrom(resultPublish.Payload).Outcome);
         }
-
         [Fact]
         public void DirectMethodInvokedAsync_RejectsASecondHandler()
         {
@@ -226,17 +208,23 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.Unified
             directMethodClient.DirectMethodInvokedAsync += handler;
         }
 
-        private static MqttPublish CreateMqttv5MethodPublish(string type, byte[] correlationData, byte[] payload)
+        private static MqttPublish CreateMqttv5MethodRequest(byte[] correlationData)
         {
+            MethodRequest request = new()
+            {
+                MethodName = "reboot",
+                Payload = ByteString.CopyFromUtf8("{}"),
+                ResponseTimeoutSeconds = 30,
+            };
+
             var publish = new MqttPublish()
             {
                 Topic = $"ih/{DeviceId}/dev/methods",
-                Payload = payload,
+                Payload = request.ToByteArray(),
                 CorrelationData = correlationData,
-                MessageExpiryInterval = 30,
-                QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce,
+                QualityOfServiceLevel = MqttQualityOfServiceLevel.AtMostOnce,
             };
-            publish.UserProperties.Add(new("type", Encoding.UTF8.GetBytes(type)));
+            publish.UserProperties.Add(new("type", Encoding.UTF8.GetBytes("method-request:1")));
             return publish;
         }
 

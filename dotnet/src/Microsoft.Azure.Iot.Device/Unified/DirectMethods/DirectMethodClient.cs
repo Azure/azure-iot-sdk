@@ -80,7 +80,6 @@ namespace Microsoft.Azure.Iot.Device.Unified.DirectMethods
             _connection.PublishReceivedAsync += HandleReceivedMqttPublish;
 
             _mqttv5DirectMethodClient = new(new Stub(_connection));
-            _mqttv5DirectMethodClient.DirectMethodProbeReceivedAsync += HandleMqttv5DirectMethodProbeRequestAsync;
             _mqttv5DirectMethodClient.DirectMethodInvokedAsync += HandleMqttv5DirectMethodRequestAsync;
         }
 
@@ -89,27 +88,14 @@ namespace Microsoft.Azure.Iot.Device.Unified.DirectMethods
             Func<DirectMethodRequestReceivedEventArgs, Task<DirectMethodResponse>>? handler = _directMethodInvoked.Handler;
             if (handler == null)
             {
-                Trace.TraceError("Received a direct method request, but no handler was set on this client to handle it.");
 #pragma warning disable CS8600 // Converting null literal or possible null value to non-nullable type.
 #pragma warning disable CS8603 // Possible null reference return.
-                return (DirectMethodResponse)null; // A little hacky, but we want a way for the unified client to communicate back to the MQTTv5 client to not send anything in response
+                return (DirectMethodResponse)null; // Tells the MQTTv5 client that no handler is added, so it answers with method not found
 #pragma warning restore CS8603 // Possible null reference return.
 #pragma warning restore CS8600 // Converting null literal or possible null value to non-nullable type.
             }
 
             return await handler.Invoke(args);
-        }
-
-        private Task<DirectMethodProbeAck> HandleMqttv5DirectMethodProbeRequestAsync(DirectMethodRequestProbeReceivedEventArgs args)
-        {
-            if (_directMethodInvoked.Handler == null)
-            {
-                Trace.TraceError("Received a direct method probe, but no handler was set on this client to handle it, so it is rejecting the probe as method not found.");
-                return Task.FromResult(DirectMethodProbeAck.Rejected(RejectedReason.MethodNotFound));
-            }
-
-            // Since Classic Hub has no concept of a direct method probe message, make this unified client just accept any received probe request
-            return Task.FromResult(DirectMethodProbeAck.Accepted());
         }
 
         private Task HandleReceivedMqttPublish(MqttPublishReceivedEventArgs args)
@@ -223,7 +209,6 @@ namespace Microsoft.Azure.Iot.Device.Unified.DirectMethods
         {
             _connection.PublishReceivedAsync -= HandleReceivedMqttPublish;
 
-            _mqttv5DirectMethodClient.DirectMethodProbeReceivedAsync -= HandleMqttv5DirectMethodProbeRequestAsync;
             _mqttv5DirectMethodClient.DirectMethodInvokedAsync -= HandleMqttv5DirectMethodRequestAsync;
             _mqttv5DirectMethodClient.Dispose(false);
 
@@ -241,7 +226,6 @@ namespace Microsoft.Azure.Iot.Device.Unified.DirectMethods
             GC.SuppressFinalize(this);
             _connection.PublishReceivedAsync -= HandleReceivedMqttPublish;
 
-            _mqttv5DirectMethodClient.DirectMethodProbeReceivedAsync -= HandleMqttv5DirectMethodProbeRequestAsync;
             _mqttv5DirectMethodClient.DirectMethodInvokedAsync -= HandleMqttv5DirectMethodRequestAsync;
             _mqttv5DirectMethodClient.Dispose(false);
 

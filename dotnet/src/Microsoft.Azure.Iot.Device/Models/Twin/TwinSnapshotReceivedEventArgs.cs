@@ -8,10 +8,10 @@ using System.Text.Json;
 
 namespace Microsoft.Azure.Iot.Device.Models.Twin
 {
-    public class TwinPushReceivedEventArgs : EventArgs
+    public class TwinSnapshotReceivedEventArgs : EventArgs
     {
-        public TwinPushSection? Desired { get; set; }
+        public TwinSnapshotSection? Desired { get; set; }
 
-        public TwinPushSection? Reported { get; set; }
+        public TwinSnapshotSection? Reported { get; set; }
     }
 }

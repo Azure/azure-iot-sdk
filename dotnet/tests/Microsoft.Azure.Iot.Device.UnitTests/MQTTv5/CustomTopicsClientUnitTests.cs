@@ -42,7 +42,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [Fact]
         public async Task PublishThrowsAfterDisconnect()
         {
-            using MockConnectionMqttClient mqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mqttClient = new();
             using ConnectionClient connection = new(new() { MqttClient = mqttClient });
             await connection.ConnectToHubAsync(
                 MockFeatureConnectionClient.CreateConnectionContext(IotHubConnectionType.Mqttv5, DeviceId),
@@ -196,7 +196,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         {
             const string topic = "custom/topic";
 
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             using ConnectionClient connectionClient = CreateReconnectingConnectionClient(mockMqttClient);
             using CustomTopicsClient customTopicsClient = new(connectionClient);
 
@@ -220,7 +220,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         {
             const string topic = "custom/topic";
 
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             using ConnectionClient connectionClient = CreateReconnectingConnectionClient(mockMqttClient);
             using CustomTopicsClient customTopicsClient = new(connectionClient);
 
@@ -259,7 +259,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [Fact]
         public async Task PublishFailureWithoutConnectionLossThrowsRetryableDeviceExceptionWithoutBeingResent()
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             using ConnectionClient connectionClient = CreateReconnectingConnectionClient(mockMqttClient);
             using CustomTopicsClient customTopicsClient = new(connectionClient);
 
@@ -289,7 +289,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [Fact]
         public async Task DeliberateDisconnectWhileAwaitingAckCancelsOperation()
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             using ConnectionClient connectionClient = CreateReconnectingConnectionClient(mockMqttClient);
             using CustomTopicsClient customTopicsClient = new(connectionClient);
 
@@ -322,7 +322,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [Fact]
         public async Task UnrecoverableFaultWhileWaitingForConnectionThrowsOperationCanceledWithTheFault()
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             using ConnectionClient connectionClient = CreateReconnectingConnectionClient(mockMqttClient);
             using CustomTopicsClient customTopicsClient = new(connectionClient);
 
@@ -351,7 +351,7 @@ namespace Microsoft.Azure.Iot.Device.UnitTests.MQTTv5
         [Fact]
         public async Task DeliberateDisconnectCancelsOperationWaitingForConnection()
         {
-            using MockConnectionMqttClient mockMqttClient = new() { AutoRespondToBirth = true };
+            using MockConnectionMqttClient mockMqttClient = new();
             using ConnectionClient connectionClient = CreateReconnectingConnectionClient(mockMqttClient);
             using CustomTopicsClient customTopicsClient = new(connectionClient);
 
