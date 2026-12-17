@@ -194,6 +194,19 @@ static void note_desired_service_version(az_iot_mqttv5_twin_client* t, uint64_t 
   }
 }
 
+/**
+ * @brief Raise the tracked service desired version to @p version from a GET answer. One processed
+ * before the current birth-ack was adopted is from an earlier connection (a GET is sent only while
+ * hub CONNECTED, and each inbound message adopts first): it is not current.
+ */
+static void note_desired_service_version_answered(az_iot_mqttv5_twin_client* t, uint64_t version)
+{
+  if (TI(t).birth.adopted)
+  {
+    note_desired_service_version(t, version);
+  }
+}
+
 /** @brief Desired version the handler holds: none (0) without a handler or awaiting a snapshot. */
 static uint64_t held_desired_version(const az_iot_mqttv5_twin_client* t)
 {
@@ -762,18 +775,21 @@ static void twin_push_wait_end_session(void* user_ctx)
 /**
  * @brief Deliver @p section as a snapshot if it is newer than what the handler has. @p pushed:
  *        from a twin-push of the current birth, so it replaces what the handler held from before
- *        it. A GET answer before the birth-ack was adopted is from an earlier connection (a GET is
- *        published from hub CONNECTED on): what it delivers is held from before the birth, and its
- *        version is not current.
+ *        it. A GET answer before the birth-ack was adopted is from an earlier connection: what it
+ *        delivers is held from before the birth.
  */
 static void deliver_snapshot(
     az_iot_mqttv5_twin_client* t,
     const az_iot_mqttv5_twin_section* section,
     bool pushed)
 {
-  if (pushed || TI(t).birth.adopted)
+  if (pushed)
   {
     note_desired_service_version(t, section->version);
+  }
+  else
+  {
+    note_desired_service_version_answered(t, section->version);
   }
   if (!TI(t).desired_handler || !section->payload
       || (!TI(t).desired_snapshot_required
@@ -1038,7 +1054,7 @@ static void on_get_response(
     return;
   }
   note_reported_service_version(t, twin.reported.version);
-  note_desired_service_version(t, twin.desired.version);
+  note_desired_service_version_answered(t, twin.desired.version);
   report_twin_request(request, AZ_IOT_OK, &twin, NULL);
   request_snapshot_if_behind(t);
 }

@@ -1760,6 +1760,39 @@ static void a_get_answer_after_a_push_before_a_lower_birth_ack_is_replaced(void*
   assert_int_equal(count_gets(fx), 1);
 }
 
+/* Before birth-ack 6: a push at 6 of this birth, then the answer at 11 to an application GET of the
+ * dropped connection. */
+static get_record earlier_application_get;
+static void push_then_answer_earlier_application_get(fixture* fx)
+{
+  const uint8_t push[] = { 0x0A, 0x0B, 0x08, 0x06, 0x12, 0x07, '{', '"', 'n', '"', ':', '6', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, push, sizeof(push));
+  const uint8_t answer[] = { 0x08, 0x0B, 0x1A, 0x08, '{', '"', 's', '"', ':', '1', '1', '}' };
+  inject_twin(fx, "get-response:1", earlier_get_correlation, answer, sizeof(answer));
+  assert_true(earlier_application_get.fired);
+}
+
+/* An application GET answered before the birth-ack is from an earlier connection: its version is
+ * not kept, so the push of this birth is not followed by a GET. */
+static void an_application_get_answer_before_the_birth_ack_is_not_kept(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x05, 0x12, 0x07, '{', '"', 's', '"', ':', '5', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  ack_birth(fx, 5, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+  memset(&earlier_application_get, 0, sizeof(earlier_application_get));
+  issue_get(fx, &earlier_application_get, earlier_get_correlation);
+
+  drop_session(fx);
+  reopen_with_versions_hooked(fx, 6, 0, push_then_answer_earlier_application_get);
+  assert_int_equal(rec.version, 6);
+  assert_int_equal(count_gets(fx), 0);
+}
+
 /* A probe before the birth-ack ahead of what a push and patch delivered is kept: the snapshot is
  * fetched at CONNECTED. */
 static void a_probe_before_the_birth_ack_still_fetches(void** state)
@@ -4644,6 +4677,8 @@ int main(void)
         a_get_answer_after_a_push_before_a_lower_birth_ack_is_replaced,
         setup_push_desired,
         teardown),
+    cmocka_unit_test_setup_teardown(
+        an_application_get_answer_before_the_birth_ack_is_not_kept, setup_push_desired, teardown),
     cmocka_unit_test_setup_teardown(
         a_probe_before_the_birth_ack_still_fetches, setup_push_desired, teardown),
     cmocka_unit_test_setup_teardown(
