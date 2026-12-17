@@ -103,7 +103,11 @@ static char read_expanded_character(topic_template_reader* reader, const char* d
     reader->device_id_cursor = NULL;
     if (strncmp(reader->template_cursor, variable, variable_len) != 0)
     {
-      return *reader->template_cursor == '\0' ? '\0' : *reader->template_cursor++;
+      if (*reader->template_cursor == '\0')
+      {
+        return '\0';
+      }
+      return *reader->template_cursor++;
     }
     reader->template_cursor += variable_len;
     reader->device_id_cursor = device_id;

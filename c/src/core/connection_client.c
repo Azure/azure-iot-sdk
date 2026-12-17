@@ -5271,14 +5271,13 @@ static void notify_subscription_result(
   }
 }
 
-static void write_owed_subscriptions(az_iot_connection_client* c);
-
 /* A FAILS_SELF filter did not come up. Its owner is told; the connection stays up. A refusal
  * (@p dropped) releases the entry, so a reconnect cannot silently re-issue it; it is released
  * before the callback runs, so a callback that re-registers can claim the slot. The refused
  * SUBSCRIBE granted nothing, so only an earlier grant is still held: another owner of the filter
- * inherits it, else an UNSUBSCRIBE follows. Anything else keeps the entry for the next session. */
-static void settle_failed_self_subscription(
+ * inherits it, else an UNSUBSCRIBE follows. Anything else keeps the entry for the next session.
+ * Returns whether that UNSUBSCRIBE is now owed; the caller writes it. */
+static bool settle_failed_self_subscription(
     az_iot_connection_client* c,
     size_t index,
     bool dropped,
@@ -5315,10 +5314,7 @@ static void settle_failed_self_subscription(
   bool const unsubscribe = s->state == AZ_IOT_CONNECTION_SUBSCRIPTION_TO_UNSUBSCRIBE;
   notify_subscription_result(
       c, cb, owner, topic, reason, protocol_code, reason_string, reason_string_len);
-  if (unsubscribe)
-  {
-    write_owed_subscriptions(c);
-  }
+  return unsubscribe;
 }
 
 /**
@@ -5421,7 +5417,11 @@ static void write_owed_subscriptions(az_iot_connection_client* c)
     }
     if (s->failure_scope != AZ_IOT_SUBSCRIPTION_FAILS_SESSION)
     {
-      settle_failed_self_subscription(c, i, true, r, 0, NULL, 0);
+      if (settle_failed_self_subscription(c, i, true, r, 0, NULL, 0))
+      {
+        /* Its UNSUBSCRIBE is written on the next pass. */
+        c->subscription_gate.write_retry = true;
+      }
       continue;
     }
     AZ_IOT_LOG_ERRORF(
@@ -5549,14 +5549,17 @@ static bool settle_subscribe_ack(az_iot_connection_client* c, const az_iot_mqtt_
   {
     /* Only a refusal is the broker's verdict on the filter; anything else (a SUBSCRIBE that ended
      * without a SUBACK, say) is retried on the next session. */
-    settle_failed_self_subscription(
-        c,
-        i,
-        ack->status == AZ_IOT_ERR_SUBSCRIPTION_REFUSED,
-        ack->status,
-        ack->protocol_code,
-        ack->reason_string,
-        reason_string_len);
+    if (settle_failed_self_subscription(
+            c,
+            i,
+            ack->status == AZ_IOT_ERR_SUBSCRIPTION_REFUSED,
+            ack->status,
+            ack->protocol_code,
+            ack->reason_string,
+            reason_string_len))
+    {
+      write_owed_subscriptions(c);
+    }
     return true;
   }
   /* A session-ending transition is pending, or close() is disconnecting: a gated ack belongs to
@@ -8989,7 +8992,7 @@ static az_iot_result do_work_pass(az_iot_connection_client* client, uint32_t tim
     }
   }
 
-  /* Writes an adapter was too busy for. */
+  /* Writes an adapter was too busy for, or that a failed write left owed. */
   if (client->subscription_gate.write_retry)
   {
     write_owed_subscriptions(client);

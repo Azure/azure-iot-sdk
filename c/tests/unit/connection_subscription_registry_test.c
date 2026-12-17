@@ -152,16 +152,20 @@ static uint16_t packet_id_of(
     az_iot_mock_call_kind kind,
     const char* topic)
 {
-  for (size_t i = az_iot_mock_mqtt_client_call_count(m); i > 0; --i)
+  uint16_t packet_id = 0;
+  for (size_t i = az_iot_mock_mqtt_client_call_count(m); i > 0 && packet_id == 0; --i)
   {
     const az_iot_mock_call* call = az_iot_mock_mqtt_client_call_at(m, i - 1);
     if (call->kind == kind && strcmp(call->topic, topic) == 0)
     {
-      return call->packet_id;
+      packet_id = call->packet_id;
     }
   }
-  fail_msg("no call of kind %d on '%s'", (int)kind, topic);
-  return 0;
+  if (packet_id == 0)
+  {
+    fail_msg("no call of kind %d on '%s'", (int)kind, topic);
+  }
+  return packet_id;
 }
 
 static void inject_ack(
