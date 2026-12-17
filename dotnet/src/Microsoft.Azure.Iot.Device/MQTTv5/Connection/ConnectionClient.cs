@@ -49,6 +49,14 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         Task<MqttPublishAck> IConnectionClient.PublishAsync(MqttPublish publish, Action<string> validateTopic, CancellationToken cancellationToken)
             => PublishAsync(publish, validateTopic, cancellationToken);
 
+        long? IConnectionClient.ConnectionGeneration => ManagedMqttConnection.ConnectionGeneration;
+
+        Task<MqttSubscribeAck> IConnectionClient.SubscribeAsync(MqttSubscribe subscribe, Action<long> onSending, CancellationToken cancellationToken)
+            => SubscribeAsync(subscribe, onSending, cancellationToken);
+
+        Task<MqttUnsubscribeAck> IConnectionClient.UnsubscribeAsync(MqttUnsubscribe unsubscribe, Action<long> onSending, CancellationToken cancellationToken)
+            => UnsubscribeAsync(unsubscribe, onSending, cancellationToken);
+
         event Action? IConnectionClient.ConnectionLost
         {
             add => HubConnectionLost += value;
@@ -213,15 +221,15 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
         /// <remarks>
         /// The connection and device id are supplied by the caller rather than read from this client's own state so
         /// that the unified connection client can run this same flow on the connection that it owns when it is
-        /// connected to a gen 2 hub. Likewise, <paramref name="presenceOwner"/> owns the presence subscription state
-        /// and recovery lifetime.
+        /// connected to a gen 2 hub. Likewise, <paramref name="subscriptionSourceOwner"/> is the client whose registered
+        /// <see cref="IDevicePresenceSubscriptionSource"/>s are re-subscribed to alongside the devicebound topic.
         /// </remarks>
-        internal async Task AnnounceDevicePresenceAsync(MqttConnectionManager connection, string deviceId, MqttClientConnectedEventArgs args, AbstractConnectionClient presenceOwner)
+        internal async Task AnnounceDevicePresenceAsync(MqttConnectionManager connection, string deviceId, MqttClientConnectedEventArgs args, AbstractConnectionClient subscriptionSourceOwner)
         {
             // The unified client's nested MQTTv5 client runs this flow on its owner's connection and recovery lifetime.
             using CancellationTokenSource presenceCancellation = CancellationTokenSource.CreateLinkedTokenSource(
                 connection.ConnectionLifetimeCancellationToken,
-                presenceOwner.CurrentReprovisioningCancellationToken);
+                subscriptionSourceOwner.CurrentReprovisioningCancellationToken);
 
             Task HandleConnectionLostAsync(MqttClientDisconnectedEventArgs _)
             {
@@ -240,7 +248,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
             connection.DisconnectedAsync += HandleConnectionLostAsync;
             try
             {
-                await AnnounceDevicePresenceCoreAsync(connection, deviceId, args, presenceOwner, presenceCancellation.Token);
+                await AnnounceDevicePresenceCoreAsync(connection, deviceId, args, subscriptionSourceOwner, presenceCancellation.Token);
             }
             catch (OperationCanceledException) when (presenceCancellation.IsCancellationRequested)
             {
@@ -252,7 +260,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
             }
         }
 
-        private async Task AnnounceDevicePresenceCoreAsync(MqttConnectionManager connection, string deviceId, MqttClientConnectedEventArgs args, AbstractConnectionClient presenceOwner, CancellationToken cancellationToken)
+        private async Task AnnounceDevicePresenceCoreAsync(MqttConnectionManager connection, string deviceId, MqttClientConnectedEventArgs args, AbstractConnectionClient subscriptionSourceOwner, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var connack = args.ConnectAck;
@@ -262,28 +270,62 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
             // ConnectingAsync would replace the nonce and the subscribed snapshot.
             Debug.Assert(CurrentConnectionNonce != null);
             Guid connectNonce = CurrentConnectionNonce!.Value;
-            bool elideSubscribe = presenceOwner.TryElideDevicePresenceSubscribe(connack);
+            bool elideSubscribe = subscriptionSourceOwner.TryElideDevicePresenceSubscribe(connack);
 
             // Subscribe-elide: skip the SUBSCRIBE only when the resumed session is known to still hold the subscriptions.
             if (!elideSubscribe)
             {
+                // Feature clients' subscriptions (such as custom topics) were lost with the session, so they are
+                // re-established along with the devicebound topic, in the same SUBSCRIBE as far as IoT hub's maximum
+                // packet size allows. They are collected only once the
+                // SUBSCRIBE is about to be sent, so that it reflects every subscribe/unsubscribe made before then.
+                // Their sources are always told how it ended, so that they can hold back their own subscription
+                // operations until then.
+                IReadOnlyList<DevicePresenceSubscriptionRequest> featureSubscriptions = Array.Empty<DevicePresenceSubscriptionRequest>();
+                DevicePresenceSubscribePlan? collectedPlan = null;
+
+                // The SUBACK items of each SUBSCRIBE in the plan that has been acknowledged, in order
+                List<IReadOnlyCollection<MqttSubscribeAckItem>> subackItems = new();
                 try
                 {
                     var suback = await connection.BuildAndSubscribeAsync(
                         ConnectionEndpoint.IotHub,
-                        () => new MqttSubscribe($"ih/{deviceId}/dev/#", MqttQualityOfServiceLevel.AtLeastOnce),
+                        () =>
+                        {
+                            featureSubscriptions = subscriptionSourceOwner.CollectDevicePresenceSubscriptions(connack.IsSessionPresent);
+                            List<MqttTopicFilter> featureTopicFilters = new();
+                            foreach (DevicePresenceSubscriptionRequest request in featureSubscriptions)
+                            {
+                                foreach (MqttTopicFilter topicFilter in request.TopicFilters)
+                                {
+                                    featureTopicFilters.Add(new MqttTopicFilter(
+                                        topicFilter.Topic.Replace(IConnectionClient.DeviceIdPlaceholder, deviceId, StringComparison.Ordinal),
+                                        topicFilter.QualityOfServiceLevel));
+                                }
+                            }
+
+                            collectedPlan = DevicePresenceSubscribePlan.Create(
+                                new MqttTopicFilter($"ih/{deviceId}/dev/#", MqttQualityOfServiceLevel.AtLeastOnce),
+                                featureTopicFilters,
+                                connack.MaximumPacketSize);
+                            return collectedPlan.Subscribes[0];
+                        },
+                        // A feature client's topic being rejected must not fail the presence flow, so judge each item below
                         throwOnSubackErrorCode: false,
                         cancellationToken);
 
                     cancellationToken.ThrowIfCancellationRequested();
+                    DevicePresenceSubscribePlan plan = collectedPlan!;
 
                     MqttSubscribeAckItem? presenceSuback = suback.Items.FirstOrDefault();
-                    if (presenceSuback == null || suback.Items.Count != 1)
+                    if (presenceSuback == null || suback.Items.Count != plan.Subscribes[0].TopicFilters.Count)
                     {
                         Trace.TraceWarning("Received malformed SUBACK on devicebound SUBSCRIBE. Attempting connection again...");
                         await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
                         return;
                     }
+
+                    subackItems.Add(suback.Items);
 
                     // Any granted QoS means the subscription exists, so the birth may be sent. Rejecting a downgraded grant
                     // would only make the device reconnect forever to a broker that always grants the same QoS.
@@ -301,13 +343,50 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
                         Trace.TraceWarning("Device presence SUBSCRIBE requested QoS 1 but was granted {0}.", presenceSuback.ReasonCode);
                     }
 
-                    presenceOwner.MarkDevicePresenceSubscribed();
+                    // Feature subscriptions that do not fit in the first SUBSCRIBE are restored in further SUBSCRIBEs, each
+                    // within the largest packet IoT hub accepts, before this device's presence is announced.
+                    for (int i = 1; i < plan.Subscribes.Count; i++)
+                    {
+                        MqttSubscribe additionalSubscribe = plan.Subscribes[i];
+                        MqttSubscribeAck additionalSuback = await connection.BuildAndSubscribeAsync(
+                            ConnectionEndpoint.IotHub,
+                            () => additionalSubscribe,
+                            throwOnSubackErrorCode: false,
+                            cancellationToken);
+
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        if (additionalSuback.Items.Count != additionalSubscribe.TopicFilters.Count)
+                        {
+                            Trace.TraceWarning("Received malformed SUBACK on device presence SUBSCRIBE. Attempting connection again...");
+                            await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
+                            return;
+                        }
+
+                        subackItems.Add(additionalSuback.Items);
+                    }
+
+                    subscriptionSourceOwner.MarkDevicePresenceSubscribed();
                 }
                 catch (Exception e) when (!cancellationToken.IsCancellationRequested)
                 {
                     Trace.TraceWarning("Exception thrown while subscribing to devicebound topic. Attempting connection again... {0}", e);
                     await connection.DisconnectAsync(true, CreateNormalDisconnect(), cancellationToken);
                     return;
+                }
+                finally
+                {
+                    // Reported only once every SUBSCRIBE has been acknowledged or has failed, so that the sources hold back
+                    // their own subscription operations until then. The SUBSCRIBEs that were acknowledged are reported even
+                    // if a later one failed, since their subscriptions are in place for as long as the session lasts.
+                    if (collectedPlan != null && subackItems.Count > 0)
+                    {
+                        ReportDevicePresenceSubscriptionResults(featureSubscriptions, collectedPlan.GetFeatureSubscriptionResults(subackItems), connack.IsSessionPresent);
+                    }
+                    else
+                    {
+                        ReportDevicePresenceSubscriptionsAbandoned(featureSubscriptions);
+                    }
                 }
             }
 
@@ -468,7 +547,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
                 if (birthAckTimedOut)
                 {
                     // The session may not hold the subscriptions the service expects, so re-subscribe on the next connection.
-                    presenceOwner.ClearDevicePresenceSubscribed();
+                    subscriptionSourceOwner.ClearDevicePresenceSubscribed();
                     Trace.TraceWarning(
                         "Timed out after {0} waiting for birth ack message for connection nonce {1} ({2} consecutive birth ack timeouts)",
                         birthAckTimeout,
@@ -506,7 +585,7 @@ namespace Microsoft.Azure.Iot.Device.MQTTv5.Connection
 
                 if (twinPushWatch != null && IsTwinPushExpected(birth, birthAck))
                 {
-                    _ = WaitForExpectedTwinPushAsync(connection, presenceOwner, connectNonce, twinPushWatch);
+                    _ = WaitForExpectedTwinPushAsync(connection, subscriptionSourceOwner, connectNonce, twinPushWatch);
                     twinPushWatch = null;
                 }
                 else
