@@ -209,6 +209,10 @@ int e2e_device_connect_with(e2e_device* dev, const e2e_device_connect_options* o
     }
   }
   copts.twin_push.push_reported = opts != NULL && opts->twin_push_reported;
+  if (opts != NULL && opts->session_continuity != AZ_IOT_SESSION_CONTINUITY_DEFAULT)
+  {
+    copts.session_continuity = opts->session_continuity;
+  }
   copts.workspace = dev->connection_workspace;
   copts.workspace_size = sizeof(dev->connection_workspace);
   /* The MQTT adapter this build of the suite uses (see tests/e2e/CMakeLists.txt). */

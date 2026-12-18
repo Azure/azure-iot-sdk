@@ -178,10 +178,19 @@ is no `IOTHUB_SERVICE_ACCESS_TOKEN`) and `AZ_IOT_TRUSTED_CA`):
   to the connected id; a topic at exactly 256 bytes or 15 levels is accepted and one past either is
   refused locally (`AZ_IOT_ERR_INVALID_ARG`); several user properties are accepted (body routed); a
   subscription to a filter outside every topic group is refused with SUBACK 0x87, reported to
-  `on_subscription`, and the session stays up. Receiving on a granted subscription is not tested
-  yet: the hub does not grant topic group subscriptions.
+  `on_subscription`, and the session stays up. Receiving on a granted subscription is in the
+  topic group subscribe suite below.
   `ci-c-e2e-mqttv5`.
   `AZ_IOT_E2E_SKIP_CUSTOM_TOPIC_ROUTING` turns the routed checks into skips when nothing arrives.
+- [`e2e_mqttv5_topic_group_subscribe_test.c`](../../tests/e2e/tests/e2e_mqttv5_topic_group_subscribe_test.c)
+  — needs `AZ_IOT_E2E_PUBSUB_TOPIC_TEMPLATE`, a template the hub's topic groups let the device both
+  publish and subscribe to (e.g. `alerts/{deviceId}`). Device side only. A granted QoS 1
+  subscription receives the device's own message on the formatted topic with its properties, not
+  retained; a QoS 0 subscription receives a QoS 1 publish at QoS 0; an unsubscribed filter receives
+  nothing; `$share/e2e/<template>` is granted and delivers on the real topic; on a new session
+  (`AZ_IOT_SESSION_CONTINUITY_CLEAN`, `close()` then `open()`) the subscription is sent again and
+  reported. Not in a pipeline yet: the `ci-c-e2e-mqttv5` hub does not grant topic group
+  subscriptions.
 - [`e2e_mqttv5_twin_test.c`](../../tests/e2e/tests/e2e_mqttv5_twin_test.c) — desired properties
   patched through the service REST API. Without `twin_push.push_desired`, no change arrives while
   connected and a GET delivers it as a snapshot; with it, the snapshot is pushed on connect and each
