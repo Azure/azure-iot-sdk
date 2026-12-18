@@ -217,7 +217,8 @@ AZ_NODISCARD az_result az_json_token_get_int32(az_json_token const* json_token, 
  * @return An #az_result value indicating the result of the operation.
  * @retval #AZ_OK The number is returned.
  * @retval #AZ_ERROR_JSON_INVALID_STATE The kind is not #AZ_JSON_TOKEN_NUMBER.
- * @retval #AZ_ERROR_UNEXPECTED_CHAR The resulting \p out_value wouldn't be a finite double number.
+ * @retval #AZ_ERROR_UNEXPECTED_CHAR The token is longer than 99 characters, or the resulting \p
+ * out_value wouldn't be a finite double number.
  */
 AZ_NODISCARD az_result az_json_token_get_double(az_json_token const* json_token, double* out_value);
 
