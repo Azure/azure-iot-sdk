@@ -947,9 +947,8 @@ extern "C"
      * az_iot_connection_client_options_default() sets
      * #AZ_IOT_DEFAULT_MAX_UNCONFIRMED_DELIVERY_TIMEOUT_MS; init() also turns 0 into it.
      *
-     * Cannot be disabled. Today it bounds mqttv5 direct method results for an
-     * exec with no Message Expiry, and queued abandon and probe-ack rejection
-     * notices with no budget. The Message Expiry sent is unchanged (none).
+     * Cannot be disabled. It bounds a tracked SDK request submitted without a
+     * time limit of its own. The Message Expiry sent is unchanged (none).
      * Appended so positional initializers keep their meaning.
      */
     uint32_t max_unconfirmed_delivery_timeout_ms;
@@ -1523,7 +1522,7 @@ extern "C"
 #endif
 /* MQTT user name, terminator included. */
 #define AZ_IOT_MQTT_USERNAME_BUF 256
-/* Buffer sizing the ih/{deviceId}/srv|dev/presence topics built for the
+/* Buffer sizing the ih/{deviceId}/srv and ih/{deviceId}/dev/presence topics built for the
  * MQTTv5 birth handshake. */
 #ifndef AZ_IOT_PRESENCE_TOPIC_BUF
 #define AZ_IOT_PRESENCE_TOPIC_BUF 256
@@ -2090,7 +2089,7 @@ extern "C"
 
     /* MQTTv5 presence (birth) handshake. After CONNACK on a HUB_MQTT_V5 (v5)
      * session the client SUBSCRIBEs to ih/{deviceId}/dev/#, PUBLISHes a birth
-     * message to ih/{deviceId}/srv/presence, and only announces CONNECTED once
+     * message to ih/{deviceId}/srv, and only announces CONNECTED once
      * it receives a birth-ack -- matched by the exact ih/{deviceId}/dev/presence
      * topic -- whose correlation data matches `nonce`.
      * MQTTv3/DPS sessions leave phase == AZ_IOT_PRESENCE_PHASE_NONE. */

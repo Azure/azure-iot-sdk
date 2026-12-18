@@ -3,26 +3,14 @@
 // information.
 
 /* SPDX-License-Identifier: MIT */
-/* Bounded proto3 codec for the MQTTv5 direct-method messages defined in
- * common/Protos/directmethods.proto.
+/**
+ * @file
+ * @brief proto3 codec for the mqttv5 direct method messages (package iothub.methods.v2):
+ *        MethodRequest (method-request:1) and MethodResult (method-result:1).
  *
- * Why hand-rolled rather than nanopb
- *   The six messages here are tiny and fixed-shape -- two varints, three
- *   length-delimited fields and a two-arm oneof -- so the whole wire format in
- *   use is a few hundred bytes of code. Generating it would put protoc in the
- *   path of the CMake build AND of the ESP-IDF component build, which composes
- *   its sources by listing files rather than by running a generator, and would
- *   pull in google/protobuf/timestamp.proto purely for Exec.exec_start, the one
- *   field the protocol declares observability-only and this SDK never reads.
- *   The connection client already encodes presence.proto the same way
- *   (presence_encode_birth in core/connection_client.c).
- *
- * Everything below is allocation-free and bounds-checked. Decoders produce
- * zero-copy views into the caller's buffer, valid for as long as that buffer
- * is; encoders write into a caller-provided buffer and report the length.
- *
- * Unknown fields are skipped rather than rejected, so a later protocol revision
- * that adds a field to a message this SDK already understands still decodes.
+ * Built on the shared proto3 reader and writer (core/internal/proto3.h). Allocation-free:
+ * the decoder returns views into the caller's buffer, the encoder writes into one.
+ * Unknown fields are skipped, so a later revision that adds a field still decodes.
  */
 #ifndef AZ_IOT_MQTTV5_DIRECT_METHOD_CODEC_H
 #define AZ_IOT_MQTTV5_DIRECT_METHOD_CODEC_H
@@ -37,101 +25,66 @@ extern "C"
 {
 #endif
 
-/* Exact wire size of every message this SDK emits, so callers can size a
- * buffer without guessing. ProbeAck{ready} and Abandon both carry one 16-byte
- * id; Result carries a status and a caller-sized body. */
-#define AZ_IOT_DM_PROTO_READY_ID_LEN 16u
-#define AZ_IOT_DM_PROTO_PROBE_ACK_MAX 20u
-#define AZ_IOT_DM_PROTO_ABANDON_MAX 20u
-/* Tag + 10-byte int32 varint, then tag + 5-byte length varint. */
-#define AZ_IOT_DM_PROTO_RESULT_OVERHEAD 17u
+/** @brief Largest MethodResult framing around its payload: outcome (tag + 1-byte varint),
+ *         status (tag + 10-byte int32 varint) and payload (tag + 5-byte length varint). */
+#define AZ_IOT_DM_PROTO_METHOD_RESULT_OVERHEAD 19u
 
-  /* directmethods.proto RejectedReason. */
+/** @brief Largest MethodResult without status or payload: outcome tag + 1-byte varint. */
+#define AZ_IOT_DM_PROTO_METHOD_RESULT_OUTCOME_ONLY_MAX 2u
+
+  /** @brief MethodResult.outcome (iothub.methods.v2 Outcome). */
   typedef enum
   {
-    AZ_IOT_DM_PROTO_REJECTED_UNSPECIFIED = 0,
-    AZ_IOT_DM_PROTO_REJECTED_METHOD_NOT_FOUND = 1,
-    AZ_IOT_DM_PROTO_REJECTED_INSUFFICIENT_TIME = 2,
-    AZ_IOT_DM_PROTO_REJECTED_DEVICE_BUSY = 3
-  } az_iot_dm_proto_rejected_reason;
+    AZ_IOT_DM_PROTO_OUTCOME_UNSPECIFIED = 0, /**< The request could not be parsed. */
+    AZ_IOT_DM_PROTO_OUTCOME_EXECUTED = 1, /**< The handler ran; status and payload are set. */
+    AZ_IOT_DM_PROTO_OUTCOME_METHOD_NOT_FOUND = 2, /**< No handler for method_name. */
+    AZ_IOT_DM_PROTO_OUTCOME_INSUFFICIENT_TIME = 3, /**< Timeout below the handler minimum. */
+    AZ_IOT_DM_PROTO_OUTCOME_DEVICE_BUSY = 4 /**< At the concurrency limit. */
+  } az_iot_dm_proto_outcome;
 
-  /* directmethods.proto AbandonReason. The .proto cannot name value 2 a bare
-   * INSUFFICIENT_TIME, which would collide with RejectedReason's; the wire
-   * value is 2 whatever its .proto name. */
-  typedef enum
+  /** @brief A decoded MethodRequest. Spans point into the decoded buffer; method_name is not
+   *         NUL-terminated. Absent fields decode to empty or 0 (proto3 defaults). */
+  typedef struct az_iot_dm_proto_method_request
   {
-    AZ_IOT_DM_PROTO_ABANDON_UNSPECIFIED = 0,
-    AZ_IOT_DM_PROTO_ABANDON_READY_WAIT_TIMEOUT = 1,
-    AZ_IOT_DM_PROTO_ABANDON_INSUFFICIENT_TIME = 2
-  } az_iot_dm_proto_abandon_reason;
+    const char* method_name; /**< UTF-8 method name. */
+    size_t method_name_len; /**< Bytes in method_name. */
+    const uint8_t* payload; /**< Opaque request payload. */
+    size_t payload_len; /**< Bytes in payload. */
+    uint32_t response_timeout_seconds; /**< How long the service waits for the result. */
+  } az_iot_dm_proto_method_request;
 
-  /* Decoded Probe. `method_name` points into the decoded buffer and is NOT
-   * NUL-terminated; proto3 omits a default-valued field, so an absent
-   * method_name arrives as a zero length rather than as an error. */
-  typedef struct az_iot_dm_proto_probe
-  {
-    const char* method_name;
-    size_t method_name_len;
-    uint32_t response_timeout_seconds;
-  } az_iot_dm_proto_probe;
-
-  /* Decoded Exec. Both spans point into the decoded buffer. exec_start is
-   * skipped: the protocol declares it observability-only and forbids using it
-   * for deadline computation, so decoding it would only invite misuse. */
-  typedef struct az_iot_dm_proto_exec
-  {
-    const uint8_t* ready_id;
-    size_t ready_id_len;
-    const uint8_t* params;
-    size_t params_len;
-  } az_iot_dm_proto_exec;
-
-  /* Returns AZ_IOT_ERR_PROTOCOL on a truncated, malformed or group-encoded
-   * message, AZ_IOT_ERR_INVALID_ARG on a NULL out-parameter. A zero-length
-   * payload is a valid proto3 message with every field defaulted. */
-  AZ_NODISCARD az_iot_result az_iot_dm_proto_decode_probe(
+  /**
+   * @brief Decode a MethodRequest.
+   *
+   * @retval AZ_IOT_OK Decoded; a zero-length buffer is a valid message with every field default.
+   * @retval AZ_IOT_ERR_PROTOCOL Truncated or malformed, a known field on the wrong wire type, or
+   *         response_timeout_seconds above UINT32_MAX.
+   * @retval AZ_IOT_ERR_INVALID_ARG @p out_request is NULL, or @p buffer is NULL with a length.
+   */
+  AZ_NODISCARD az_iot_result az_iot_dm_proto_decode_method_request(
       const uint8_t* buffer,
       size_t length,
-      az_iot_dm_proto_probe* out_probe);
+      az_iot_dm_proto_method_request* out_request);
 
-  AZ_NODISCARD az_iot_result
-  az_iot_dm_proto_decode_exec(const uint8_t* buffer, size_t length, az_iot_dm_proto_exec* out_exec);
-
-  /* Encode ProbeAck{ready: Ready{ready_id}}. Needs
-   * AZ_IOT_DM_PROTO_PROBE_ACK_MAX bytes. */
-  AZ_NODISCARD az_iot_result az_iot_dm_proto_encode_probe_ack_ready(
+  /**
+   * @brief Encode a MethodResult.
+   *
+   * @p status and @p payload are written only for AZ_IOT_DM_PROTO_OUTCOME_EXECUTED, and then only
+   * when not their proto3 default (0, empty). A negative status takes ten varint bytes.
+   *
+   * @retval AZ_IOT_OK Encoded; @p out_length holds its length.
+   * @retval AZ_IOT_ERR_NOT_ENOUGH_SPACE @p capacity is too small; needs at most
+   *         @p payload_len + AZ_IOT_DM_PROTO_METHOD_RESULT_OVERHEAD bytes.
+   * @retval AZ_IOT_ERR_INVALID_ARG A NULL @p buffer or @p out_length, or a NULL @p payload with a
+   *         length.
+   */
+  AZ_NODISCARD az_iot_result az_iot_dm_proto_encode_method_result(
       uint8_t* buffer,
       size_t capacity,
-      const uint8_t* ready_id,
-      size_t ready_id_len,
-      size_t* out_length);
-
-  /* Encode ProbeAck{rejected: Rejected{reason}}. The `rejected` arm is emitted
-   * even for the default reason, because a oneof case is what tells the service
-   * this is a rejection rather than an empty message. */
-  AZ_NODISCARD az_iot_result az_iot_dm_proto_encode_probe_ack_rejected(
-      uint8_t* buffer,
-      size_t capacity,
-      az_iot_dm_proto_rejected_reason reason,
-      size_t* out_length);
-
-  AZ_NODISCARD az_iot_result az_iot_dm_proto_encode_abandon(
-      uint8_t* buffer,
-      size_t capacity,
-      const uint8_t* ready_id,
-      size_t ready_id_len,
-      az_iot_dm_proto_abandon_reason reason,
-      size_t* out_length);
-
-  /* Encode Result{status, body}. Needs body_len +
-   * AZ_IOT_DM_PROTO_RESULT_OVERHEAD bytes in the worst case; a negative status
-   * is sign-extended to ten varint bytes, as proto3 requires for int32. */
-  AZ_NODISCARD az_iot_result az_iot_dm_proto_encode_result(
-      uint8_t* buffer,
-      size_t capacity,
+      az_iot_dm_proto_outcome outcome,
       int32_t status,
-      const uint8_t* body,
-      size_t body_len,
+      const uint8_t* payload,
+      size_t payload_len,
       size_t* out_length);
 
 #ifdef __cplusplus

@@ -15,7 +15,7 @@ first. For an mqttv5-only device, see
 - Keeping the request is a struct copy: nothing is allocated. `method_name` and `payload` point into SDK buffers that do not outlive the handler, so the payload is copied out. A payload larger than that copy (256 bytes) is answered 413 at once.
 - The deadline for the late answer is where the generations differ:
 -   - mqttv3 never learns the caller's timeout; the sample sets its own (60 s). While one invocation is held, another is answered 429 after its arguments arrived.
--   - mqttv5 carries the caller's budget. The method is declared with the time it needs (3 s), so a caller whose timeout cannot cover it is refused `INSUFFICIENT_TIME` at the probe; while one invocation is held, the probe answers `DEVICE_BUSY`. Both happen before the arguments are sent.
+-   - mqttv5 carries the caller's timeout. The method is declared with the time it needs (3 s), so a caller whose timeout is shorter is answered `INSUFFICIENT_TIME`; the client holds one invocation at a time (`limits.max_concurrent_invocations = 1`), so while one is held the next caller is answered `DEVICE_BUSY`. The SDK sends both without running the handler.
 - Rebuilds its clients when DPS assigns the other generation, as [`unified/telemetry`](../telemetry/README.md) does.
 - Platforms: Linux and Windows.
 
@@ -100,9 +100,6 @@ One line per invocation:
 method 'slowEcho' invoked, answering in ~2000 ms
 ```
 
-On an mqttv5 hub each invocation is preceded by
-`probe for method 'slowEcho', caller waits <N> second(s) for a result`.
-
 ## Troubleshooting
 
 | Symptom | Likely cause |
@@ -119,5 +116,5 @@ On an mqttv5 hub each invocation is preceded by
 | MQTT adapter and the workspace it builds each MQTT client in | `mqtt_adapter` (`az_iot_paho_get_adapter()`; az_mqtt: `az_iot_az_mqtt_get_adapter()`), `mqtt_limits`, `mqtt_workspace`; sizes in [`sample_utils.h`](../../common/sample_utils.h) |
 | Keep the request and return | `on_method_mqttv3()`, `on_slow_echo()` |
 | Answer later from the pump | `deferred_pump()` |
-| mqttv5: declare the method with its time budget; busy probe | `az_iot_mqttv5_direct_method_client_register_method()`, `az_iot_mqttv5_direct_method_client_set_probe_handler()` |
+| mqttv5: declare the method with the time it needs; one invocation at a time | `az_iot_mqttv5_direct_method_client_register_method()`, `.limits = { .max_concurrent_invocations = 1 }` |
 | mqttv3: local response timeout | `az_iot_mqttv3_direct_method_client_set_response_timeout()` |

@@ -235,7 +235,7 @@ opts.workspace_size = sizeof(workspace);
 | Limit | Default | Bounds |
 | --- | --- | --- |
 | `max_pending_publishes` | 16 | QoS 1 publishes awaiting an acknowledgement with a completion callback, across all feature clients. When the caller's pool is full, nothing is sent and the call returns `AZ_IOT_ERR_BUSY`; retry once an acknowledgement arrives. See [In-flight QoS 1 publishes](#in-flight-qos-1-publishes). At most 65535. |
-| `max_publish_reservations` | 2 | Feature clients holding a reservation of `max_pending_publishes`; an mqttv5 direct method client takes one; certificate renewal takes one when `opts.csr_payload_buffer` is set. At most 254. |
+| `max_publish_reservations` | 2 | Feature clients holding a reservation of `max_pending_publishes`; certificate renewal takes one when `opts.csr_payload_buffer` is set. At most 254. |
 | `max_persistent_subscriptions` | 8 | Topic filters re-subscribed on every session. MQTT 3.1.1 feature clients use up to 4, certificate renewal 1; mqttv5 feature clients use none. See [Sizing the limits](#sizing-the-limits). At most 255. |
 | `max_feature_observers` | 10 | Feature-client observers of connection state, session end, publish completion and the `do_work()` tick. See [Sizing the limits](#sizing-the-limits). |
 | `max_application_state_observers` | 4 | Connection-state observers the application can register. |
@@ -253,7 +253,7 @@ topics, when a hub session starts:
 | mqttv3 C2D | | | 1 | | 1 | 1 |
 | mqttv3 direct methods | | | 1 | 1 | | 1 |
 | mqttv3 twin | | | 2 | 1 | | 2 |
-| mqttv5 direct methods | `AZ_IOT_MQTTV5_DM_RESERVED_PUBACKS(max_concurrent_invocations)` (8) | 1 | | 2 | 1 | 1 |
+| mqttv5 direct methods | | | | 1 | 1 | 1 |
 | mqttv5 twin | | | | 2 | 1 | 1 |
 | Hub certificate renewal (`csr_payload_buffer` set) | 1 | 1 | 1 | | | 1 |
 | Software updates, DPS channel | | | | 1 | | |
@@ -277,21 +277,17 @@ opts.limits = (az_iot_connection_client_limits){ .max_pending_publishes = 4,
                                                  .max_feature_clients = 1,
                                                  .max_inbound_handlers = 4 };
 
-/* MQTT 5: telemetry (4 publishes in flight), direct methods, twin. The direct method client
- * reserves AZ_IOT_MQTTV5_DM_RESERVED_PUBACKS(4) (8, for the default max_concurrent_invocations):
- * 1,263 bytes. */
-opts.limits = (az_iot_connection_client_limits){
-  .max_pending_publishes = AZ_IOT_MQTTV5_DM_RESERVED_PUBACKS(4) + 4,
-  .max_publish_reservations = 1,
-  .max_persistent_subscriptions = 1,
-  .max_feature_observers = 4,
-  .max_application_state_observers = 1,
-  .max_feature_clients = 2,
-  .max_inbound_handlers = 2,
-};
+/* MQTT 5: telemetry (4 publishes in flight), direct methods, twin. Direct method results are
+ * QoS 0 and take no publish slot: 863 bytes. */
+opts.limits = (az_iot_connection_client_limits){ .max_pending_publishes = 4,
+                                                 .max_publish_reservations = 1,
+                                                 .max_persistent_subscriptions = 1,
+                                                 .max_feature_observers = 3,
+                                                 .max_application_state_observers = 1,
+                                                 .max_feature_clients = 2,
+                                                 .max_inbound_handlers = 2 };
 
-static uint8_t workspace[AZ_IOT_CONNECTION_CLIENT_WORKSPACE_SIZE(
-    AZ_IOT_MQTTV5_DM_RESERVED_PUBACKS(4) + 4, 1, 1, 4, 1, 2, 2)];
+static uint8_t workspace[AZ_IOT_CONNECTION_CLIENT_WORKSPACE_SIZE(4, 1, 1, 3, 1, 2, 2)];
 opts.workspace = workspace;
 opts.workspace_size = sizeof(workspace);
 ```
@@ -305,7 +301,7 @@ Fixed sizes:
 
 | Constant | Value | Bounds |
 | --- | --- | --- |
-| `AZ_IOT_CONNECTION_CLIENT_PUBLISH_COMPLETION_OBSERVERS` | 2 | Feature clients told after each hub PUBACK, to retry publishes held for adapter capacity. The mqttv5 direct method client uses one. |
+| `AZ_IOT_CONNECTION_CLIENT_PUBLISH_COMPLETION_OBSERVERS` | 2 | Feature clients told after each hub PUBACK, to retry publishes held for adapter capacity. |
 | `AZ_IOT_PERSISTENT_SUB_TOPIC_MAX` | 128 | Length of one persistent topic filter. |
 | `AZ_IOT_DPS_HOST_BUF` | 128 | Assigned IoT Hub host name, terminator included. A longer one fails the provisioning attempt with `AZ_IOT_ERR_NOT_SUPPORTED`. |
 | `AZ_IOT_DPS_DEVICE_ID_BUF` | 128 | Assigned device ID, terminator included. A longer one fails the provisioning attempt with `AZ_IOT_ERR_NOT_SUPPORTED`. |
@@ -329,7 +325,7 @@ Defaults used when the matching option is left at 0:
 | `AZ_IOT_DEFAULT_CONNECT_TIMEOUT_SECONDS` | 30 | `connect_timeout_seconds` |
 | `AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS` | 60 | `subscription_ack_timeout_seconds` (also the mqttv5 presence SUBACK) |
 | `AZ_IOT_DEFAULT_SESSION_EXPIRY_SECONDS` | 3600 | `session_expiry_seconds` (mqttv5) |
-| `AZ_IOT_DEFAULT_MAX_UNCONFIRMED_DELIVERY_TIMEOUT_MS` | 300000 | `max_unconfirmed_delivery_timeout_ms`: how long an SDK message with no Message Expiry is kept for confirmation or resend (mqttv5 direct method results and notices); cannot be disabled |
+| `AZ_IOT_DEFAULT_MAX_UNCONFIRMED_DELIVERY_TIMEOUT_MS` | 300000 | `max_unconfirmed_delivery_timeout_ms`: how long an SDK message with no Message Expiry is kept for confirmation or resend; cannot be disabled |
 | `AZ_IOT_DEFAULT_CSR_RESPONSE_TIMEOUT_MS` | 120000 | `csr_response_timeout_ms`: how long a certificate renewal waits for a terminal response, restarted by a `202` |
 | `AZ_IOT_DEFAULT_DPS_RESPONSE_TIMEOUT_MS` | 30000 | `dps_response_timeout_ms`: how long a DPS registration or status query waits for a response; an unanswered one is sent once more, then the DPS session ends with `AZ_IOT_ERR_TIMEOUT` and the reconnection policy applies |
 | `AZ_IOT_DPS_HOLD_TIMEOUT_MS` | 60000 | `dps_hold_timeout_ms` |
@@ -363,10 +359,9 @@ entries live in the options' `workspace` (static, stack or heap), owned by the c
 | Client (limits struct) | Limit | Default | Bounds |
 | --- | --- | --- | --- |
 | mqttv3 direct methods (`az_iot_mqttv3_direct_method_client_limits`) | `max_in_flight_invocations` | 4 | Invocations held, at most 1024. When all are held, a new invocation is dropped with a `WARN` log and gets no response. |
-| mqttv5 direct methods (`az_iot_mqttv5_direct_method_client_limits`) | `max_concurrent_invocations` | 4 | Invocations probed or awaiting an answer, at most 255. A probe past it is refused `DEVICE_BUSY`. The client reserves `AZ_IOT_MQTTV5_DM_RESERVED_PUBACKS()` (twice this) `max_pending_publishes` slots. |
+| mqttv5 direct methods (`az_iot_mqttv5_direct_method_client_limits`) | `max_concurrent_invocations` | 16 | Invocations running (handed to a handler and not yet answered), at most 255. A request past it is answered `DEVICE_BUSY` without running a handler. |
 | | `max_methods` | 8 | Method names one client can declare, at most 1024. |
-| | `max_queued_notices` | `max_concurrent_invocations` | Probe rejections and abandons kept until their PUBACK, to be published again after a reconnect, at most 1024. Past it, one is sent untracked while `CONNECTED` and dropped otherwise. |
-| | `max_result_body_size` | 512 | Result body bytes, at most 131072 (the IoT Hub direct method payload limit). The client holds one result buffer per concurrent invocation, so a result can wait for `CONNECTED` and be published again if its PUBACK is lost with the connection. A larger body is refused with `AZ_IOT_ERR_NOT_ENOUGH_SPACE`. |
+| | `max_result_body_size` | 512 | Result body bytes, at most 131072 (the IoT Hub direct method payload limit). The client holds one result buffer, used while a result is encoded and published. A larger body is refused with `AZ_IOT_ERR_NOT_ENOUGH_SPACE`, and the invocation can be answered again. |
 | mqttv3 and mqttv5 twin (`az_iot_twin_client_limits`) | `max_pending_requests` | 8 | Twin requests (GET, reported patch) awaiting their answer, at most 1024. A request past it is refused with `AZ_IOT_ERR_NOT_SUPPORTED`. The mqttv5 workspace holds one more, for the client's own desired-snapshot GET. |
 
 ```c
@@ -504,14 +499,12 @@ is granted only when usable at once: if tracked publishes in flight occupy its s
 | Feature client | QoS 1 publishes | Own bound | Slots |
 | --- | --- | --- | --- |
 | mqttv3 and mqttv5 telemetry `send` | 1 per call | Only the shared pool | Shared pool; the callback is required. |
-| mqttv5 direct methods | Probe ack, result, abandon | `max_concurrent_invocations` invocations. Not bounded: refused probes are also acknowledged, and refused probes past `max_queued_notices` are sent untracked. A result keeps its slot until acknowledged. | Reserves `2 × max_concurrent_invocations` at init; init fails with `AZ_IOT_ERR_NOT_ENOUGH_SPACE` if they do not fit, or `AZ_IOT_ERR_BUSY` as above. Probe acks and results never go untracked: when all are in use they wait for the next PUBACK. Probe rejections and abandons leave one slot free per invocation that could still need one, and past that are sent untracked. |
 | Certificate renewal | 1 request | 1 operation at a time | Reserves 1 at init when `opts.csr_payload_buffer` is set. Cancel, timeout and a session end give it back at once. |
 
 Not counted: twin and mqttv3 direct methods (QoS 0, bounded by `max_pending_requests` and
 `max_in_flight_invocations`), and the provisioning session (DPS registration, software updates).
 
-With the defaults, telemetry gets all 16 slots, 8 when an mqttv5 direct method client is
-attached, and one fewer when `opts.csr_payload_buffer` is set. To size it, add the telemetry sends you keep in flight to the reservations. A slot is
+With the defaults, telemetry gets all 16 slots, one fewer when `opts.csr_payload_buffer` is set. To size it, add the telemetry sends you keep in flight to the reservations. A slot is
 16 bytes on 32-bit targets and 32 bytes on 64-bit targets; a reservation entry is 8 or 16 bytes.
 
 #### Message store
@@ -554,7 +547,7 @@ always the same thing.
 | `az_iot_certificate_provider_pem_options` (`az_iot_certificate_provider_pem_options_default()`) | Certificate, key and CA files | [az_iot_certificate_provider_pem.h](../inc/azure/iot/az_iot_certificate_provider_pem.h) |
 | `az_iot_certificate_provider_managed_options` | Bootstrap and operational certificate and key files, key type (EC P-256, EC P-384 or RSA 2048) | [az_iot_certificate_provider_managed.h](../adapters/cert_openssl/az_iot_certificate_provider_managed.h), [sample](../samples/authentication/dps_csr_managed/README.md) |
 | `az_iot_mqttv3_direct_method_client_options` (`az_iot_mqttv3_direct_method_client_options_default()`) | Invocations held, and the workspace that holds them | [Feature clients](#feature-clients-az_iot_messageh-and-the-client-headers), [az_iot_direct_method_client.h](../inc/azure/iot/mqttv3/az_iot_direct_method_client.h) |
-| `az_iot_mqttv5_direct_method_client_options` (`az_iot_mqttv5_direct_method_client_options_default()`) | Invocations, declared methods, queued notices and result size, and the workspace that holds them | [Feature clients](#feature-clients-az_iot_messageh-and-the-client-headers), [az_iot_direct_method_client.h](../inc/azure/iot/mqttv5/az_iot_direct_method_client.h) |
+| `az_iot_mqttv5_direct_method_client_options` (`az_iot_mqttv5_direct_method_client_options_default()`) | Concurrent invocations, declared methods and result size, and the workspace that holds them | [Feature clients](#feature-clients-az_iot_messageh-and-the-client-headers), [az_iot_direct_method_client.h](../inc/azure/iot/mqttv5/az_iot_direct_method_client.h) |
 | `az_iot_mqttv3_twin_client_options`, `az_iot_mqttv5_twin_client_options` (`az_iot_mqttv3_twin_client_options_default()`, `az_iot_mqttv5_twin_client_options_default()`) | Twin requests held, and the workspace that holds them | [Feature clients](#feature-clients-az_iot_messageh-and-the-client-headers), [mqttv3](../inc/azure/iot/mqttv3/az_iot_twin_client.h), [mqttv5](../inc/azure/iot/mqttv5/az_iot_twin_client.h) |
 | `az_iot_su_client_config_options` (`az_iot_su_client_config_options_default()`) | Platform hooks, root keys, device properties, replacement policy. Crypto comes from the connection client. | [az_iot_su.h](../inc/azure/iot/az_iot_su.h), [samples](../samples/software_update/pc/simulated_onboarding/README.md) |
 | `az_iot_mqttv5_twin_get_options` (`az_iot_mqttv5_twin_get_options_default()`) | Per request to `az_iot_mqttv5_twin_client_get_with_options()`: sections to fetch, and versions to skip if unchanged | [az_iot_twin_client.h](../inc/azure/iot/mqttv5/az_iot_twin_client.h) |
@@ -565,7 +558,6 @@ always the same thing.
 | --- | --- | --- |
 | `az_iot_mqttv3_direct_method_client_set_response_timeout()` | How long an unanswered mqttv3 invocation is held | 300 s |
 | `az_iot_mqttv5_direct_method_client_register_method()` | A method the device answers, and the time it needs | none declared |
-| `az_iot_mqttv5_direct_method_client_set_probe_handler()` | Whether to accept an invocation before its arguments arrive | accept when timing and capacity allow |
 | `az_iot_mqttv5_twin_client_set_request_timeout()`, `az_iot_mqttv3_twin_client_set_request_timeout()` | How long a twin request may wait for its answer, from the call | 60 s |
 | `az_iot_mqttv5_twin_client_set_encode_buffer()` | Buffer reported patches are encoded into | required before patching |
 | `az_iot_mqttv3_file_upload_client_init()` (`http_transport`) | The HTTP client used for the IoT Hub file-upload calls | required |

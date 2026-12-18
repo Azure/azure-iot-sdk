@@ -12,9 +12,8 @@ shows the mqttv3 route side by side; this is the feature where the generations d
 - Hub generation: mqttv5 (MQTT 5) only. An assignment to an mqttv3 hub fails; use the `unified/` sample instead.
 - The MQTT adapter builds an MQTT 3.1.1 client for DPS, then an MQTT 5 one for the hub, in turn in one workspace.
 - Builds its client before `open()`: an mqttv5 client records the generation it needs instead of reading it from a live connection.
-- mqttv5 asks before it calls: every invocation starts with a probe that names the method and carries the caller's timeout; only a device that accepts receives the arguments.
-- Methods are declared with `register_method()`. A probe for any other name is answered `METHOD_NOT_FOUND` by the SDK and never reaches the application.
-- The probe handler can decline a declared method with a reason (the caller gets `DEVICE_BUSY` instead of a timeout). This sample accepts every probe.
+- Each request names the method and carries the caller's response timeout. Methods are declared with `register_method()`; a request for any other name is answered `METHOD_NOT_FOUND` by the SDK and never reaches the application.
+- The SDK also answers, without running the handler, a timeout below the method's declared minimum (`INSUFFICIENT_TIME`) and a request past `limits.max_concurrent_invocations` unanswered ones (`DEVICE_BUSY`).
 - A payload larger than the default `max_result_body_size` (512 bytes), the largest result the client sends, is answered 413 with no payload.
 - Platforms: Linux and Windows.
 
@@ -87,7 +86,6 @@ Runs about 60 seconds, then closes. Exit code 0 when the hub connection was reac
 
 ```
 Connected. Listening for 'echo' invocations (~60s)...
-probe for method 'echo', caller waits 30 second(s) for a result
 method 'echo' invoked, 17 byte payload
 ```
 
@@ -106,5 +104,4 @@ method 'echo' invoked, 17 byte payload
 | --- | --- |
 | MQTT adapter and the workspace it builds each MQTT client in | `mqtt_adapter` (`az_iot_paho_get_adapter()`; az_mqtt: `az_iot_az_mqtt_get_adapter()`), `mqtt_limits`, `mqtt_workspace`; sizes in [`sample_utils.h`](../../common/sample_utils.h) |
 | Declare the method | `az_iot_mqttv5_direct_method_client_register_method()` |
-| Probe handler | `az_iot_mqttv5_direct_method_client_set_probe_handler()`, `on_probe()` |
 | Answer inline | `on_echo()` → `az_iot_mqttv5_direct_method_respond()` |
