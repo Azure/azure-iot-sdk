@@ -10533,7 +10533,9 @@ az_iot_result az_iot_connection_client__add_subscription_on_connect(
   }
   size_t const count = client->opts.limits.max_persistent_subscriptions;
   size_t slot = find_live_subscription(client, owner, topic_filter);
-  if (slot != count && client->persistent_subs[slot].qos == qos)
+  /* An entry still owed (a SUBSCRIBE that failed without a refusal, say) is written again. */
+  if (slot != count && client->persistent_subs[slot].qos == qos
+      && client->persistent_subs[slot].state != AZ_IOT_CONNECTION_SUBSCRIPTION_TO_SUBSCRIBE)
   {
     return AZ_IOT_OK;
   }
@@ -10635,6 +10637,53 @@ az_iot_result az_iot_connection_client__remove_subscription(
   release_subscription(client, slot);
   write_owed_subscriptions(client);
   return AZ_IOT_OK;
+}
+
+size_t az_iot_connection_client__count_live_subscriptions(
+    const az_iot_connection_client* client,
+    az_iot_connection_profile profile,
+    const char* filter_prefix,
+    const char* excluded_filter)
+{
+  size_t const prefix_len = filter_prefix != NULL ? strlen(filter_prefix) : 0;
+  size_t count = 0;
+  for (size_t i = 0; client && i < client->opts.limits.max_persistent_subscriptions; ++i)
+  {
+    const az_iot_connection_persistent_subscription* s = &client->persistent_subs[i];
+    if (subscription_is_live(s) && s->profile == profile
+        && strncmp(s->topic_filter, filter_prefix ? filter_prefix : "", prefix_len) == 0
+        && (excluded_filter == NULL || strcmp(s->topic_filter, excluded_filter) != 0))
+    {
+      ++count;
+    }
+  }
+  return count;
+}
+
+bool az_iot_connection_client__subscription_matches_topic(
+    const az_iot_connection_client* client,
+    const void* owner,
+    const char* topic)
+{
+  if (!client || !topic)
+  {
+    return false;
+  }
+  const char* device_id = az_iot_connection_client__device_id(client);
+  for (size_t i = 0; i < client->opts.limits.max_persistent_subscriptions; ++i)
+  {
+    const az_iot_connection_persistent_subscription* s = &client->persistent_subs[i];
+    char filter[AZ_IOT_PERSISTENT_SUB_TOPIC_MAX + AZ_IOT_DPS_DEVICE_ID_BUF];
+    if (subscription_is_live(s) && s->owner == owner
+        && az_iot_topic_template__expand(
+               s->topic_filter, device_id ? device_id : "", filter, sizeof(filter), NULL)
+            == AZ_IOT_OK
+        && az_iot_topic_filter__matches(filter, topic))
+    {
+      return true;
+    }
+  }
+  return false;
 }
 
 /* Drop persistent subscriptions that belong to a different hub generation than
