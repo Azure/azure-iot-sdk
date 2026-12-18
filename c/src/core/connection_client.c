@@ -5252,21 +5252,24 @@ static void announce_if_subscriptions_granted(az_iot_connection_client* c)
   }
 }
 
-/** @brief Tell the owner of a FAILS_SELF filter how its SUBSCRIBE ended. */
+/**
+ * @brief Tell the owner of a FAILS_SELF filter how its SUBSCRIBE ended.
+ * @param entry A copy of the slot: the callback may withdraw or re-register the filter, and a
+ *        slot released before it runs is already cleared.
+ */
 static void notify_subscription_result(
     az_iot_connection_client* c,
-    az_iot_subscription_result_callback cb,
-    const void* owner,
-    const char* topic,
+    const az_iot_connection_persistent_subscription* entry,
     az_iot_result result,
     int32_t protocol_code,
     const char* reason_string,
     size_t reason_string_len)
 {
-  if (cb)
+  if (entry->on_result)
   {
     enter_callback(c);
-    cb(topic, result, protocol_code, reason_string, reason_string_len, owner);
+    entry->on_result(
+        entry->topic_filter, result, protocol_code, reason_string, reason_string_len, entry->owner);
     leave_callback(c);
   }
 }
@@ -5287,17 +5290,14 @@ static bool settle_failed_self_subscription(
     size_t reason_string_len)
 {
   az_iot_connection_persistent_subscription* s = &c->persistent_subs[index];
-  az_iot_subscription_result_callback cb = s->on_result;
-  const void* owner = s->owner;
-  char topic[AZ_IOT_PERSISTENT_SUB_TOPIC_MAX];
-  memcpy(topic, s->topic_filter, sizeof(topic));
+  az_iot_connection_persistent_subscription const entry = *s;
 
   int const logged_reason_length
       = reason_string != NULL && reason_string_len <= INT32_MAX ? (int)reason_string_len : 0;
   AZ_IOT_LOG_WARNF(
       AZ_IOT_LOG_COMPONENT_CONNECTION,
       "subscription '%s' failed (reason_code=%d reason='%.*s'); %s, connection stays up",
-      topic,
+      entry.topic_filter,
       (int)protocol_code,
       logged_reason_length,
       logged_reason_length > 0 ? reason_string : "",
@@ -5312,8 +5312,7 @@ static bool settle_failed_self_subscription(
     release_subscription(c, index);
   }
   bool const unsubscribe = s->state == AZ_IOT_CONNECTION_SUBSCRIPTION_TO_UNSUBSCRIBE;
-  notify_subscription_result(
-      c, cb, owner, topic, reason, protocol_code, reason_string, reason_string_len);
+  notify_subscription_result(c, &entry, reason, protocol_code, reason_string, reason_string_len);
   return unsubscribe;
 }
 
@@ -5530,15 +5529,9 @@ static bool settle_subscribe_ack(az_iot_connection_client* c, const az_iot_mqtt_
     s->state = AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBED;
     if (!gated)
     {
+      az_iot_connection_persistent_subscription const entry = *s;
       notify_subscription_result(
-          c,
-          s->on_result,
-          s->owner,
-          s->topic_filter,
-          AZ_IOT_OK,
-          ack->protocol_code,
-          ack->reason_string,
-          reason_string_len);
+          c, &entry, AZ_IOT_OK, ack->protocol_code, ack->reason_string, reason_string_len);
     }
     update_subscription_deadline(c);
     announce_if_subscriptions_granted(c);
@@ -10544,6 +10537,12 @@ az_iot_result az_iot_connection_client__add_subscription_on_connect(
   {
     return AZ_IOT_OK;
   }
+  if (slot != count
+      && client->persistent_subs[slot].state == AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBING)
+  {
+    /* A new SUBSCRIBE would replace the packet id whose answer the owner awaits. */
+    return AZ_IOT_ERR_BUSY;
+  }
   if (slot == count)
   {
     slot = find_subscription_slot(client, topic_filter);
@@ -10584,13 +10583,10 @@ az_iot_result az_iot_connection_client__add_subscription_on_connect(
   if (subscriptions_can_be_written(client))
   {
     az_iot_result r = write_subscription(client, slot);
-    if (r == AZ_IOT_ERR_BUSY)
+    if (r != AZ_IOT_OK)
     {
-      client->subscription_gate.write_retry = true;
-    }
-    else if (r != AZ_IOT_OK)
-    {
-      /* Nothing reached the wire, so the registration is rolled back and the caller can unwind. */
+      /* Nothing reached the wire, so the registration is rolled back and the caller can unwind. A
+       * busy adapter too: a caller may publish next and rely on the filter being written first. */
       *s = before;
       AZ_IOT_LOG_ERRORF(AZ_IOT_LOG_COMPONENT_CONNECTION, "could not subscribe '%s'", topic_filter);
       return r;
@@ -10661,12 +10657,13 @@ static void drop_subscriptions_from_other_generations(az_iot_connection_client* 
         "dropping '%s' -- registered for a different hub generation than the one now "
         "assigned",
         s->topic_filter);
-    az_iot_subscription_result_callback cb = subscription_is_live(s) ? s->on_result : NULL;
-    const void* owner = s->owner;
-    char topic[AZ_IOT_PERSISTENT_SUB_TOPIC_MAX];
-    memcpy(topic, s->topic_filter, sizeof(topic));
+    az_iot_connection_persistent_subscription entry = *s;
+    if (!subscription_is_live(s))
+    {
+      entry.on_result = NULL;
+    }
     memset(s, 0, sizeof(*s));
-    notify_subscription_result(c, cb, owner, topic, AZ_IOT_ERR_NOT_SUPPORTED, 0, NULL, 0);
+    notify_subscription_result(c, &entry, AZ_IOT_ERR_NOT_SUPPORTED, 0, NULL, 0);
   }
 }
 

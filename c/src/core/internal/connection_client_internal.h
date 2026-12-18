@@ -553,8 +553,9 @@ extern "C"
    * Written at once when the session can carry it, else when the next one starts. The filter is
    * copied; `{deviceId}` in it is replaced with the device id each time it is sent.
    *
-   * Registering a filter @p owner already holds changes only its QoS (resent if different).
-   * Registering a filter that is being withdrawn takes that entry back.
+   * Registering a filter @p owner already holds changes only its QoS (resent if different; refused
+   * with AZ_IOT_ERR_BUSY while its SUBSCRIBE awaits the SUBACK). Registering a filter that is being
+   * withdrawn takes that entry back.
    *
    * @param owner The registering feature client; pass the same pointer to remove it.
    * @param profile The hub generation the filter is for. Entries of another generation are dropped
@@ -563,9 +564,9 @@ extern "C"
    *        connection fails rather than coming up with a dead feature. An application-supplied
    *        topic is FAILS_SELF.
    * @param on_result Told each SUBACK of a FAILS_SELF entry; NULL for FAILS_SESSION.
-   * @return AZ_IOT_ERR_NOT_ENOUGH_SPACE when the registry is full; the adapter's error when
-   *         the SUBSCRIBE could not be written (nothing registered); AZ_IOT_OK otherwise,
-   *         including when the adapter was busy (written later).
+   * @return AZ_IOT_ERR_NOT_ENOUGH_SPACE when the registry is full; AZ_IOT_ERR_BUSY for a QoS
+   *         change while the SUBSCRIBE is in flight; the adapter's error, AZ_IOT_ERR_BUSY included,
+   *         when the SUBSCRIBE could not be written (nothing registered); AZ_IOT_OK otherwise.
    */
   az_iot_result az_iot_connection_client__add_subscription_on_connect(
       az_iot_connection_client* client,
