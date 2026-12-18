@@ -117,6 +117,8 @@ extern "C"
     void* during_connect_ctx;
     /** @brief Seconds allowed for DPS provisioning; 0 keeps #E2E_DPS_PROVISIONING_TIMEOUT_S. */
     int dps_timeout_s;
+    /** @brief Replaces the default session_continuity; DEFAULT (0) keeps it. */
+    az_iot_session_continuity session_continuity;
   } e2e_device_connect_options;
 
   /** @brief A hub assignment, as saved after a connect (see e2e_device_get_hub()). */
