@@ -3786,7 +3786,13 @@ static void a_reported_reset_in_a_session_dropped_before_connected_is_adopted(vo
   /* A gated subscription holds hub CONNECTED until its SUBACK. */
   assert_int_equal(
       az_iot_connection_client__add_subscription_on_connect(
-          &fx->conn, "ut/gated", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
+          &fx->conn,
+          "ut/gated",
+          AZ_IOT_MQTT_QOS_1,
+          fx,
+          AZ_IOT_CONNECTION_PROFILE_MQTT_V5,
+          AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
+          NULL),
       AZ_IOT_OK);
   az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
 
