@@ -156,6 +156,8 @@ extern "C"
     const char* response_topic;
     const uint8_t* correlation_data;
     size_t correlation_data_len;
+    /* Payload Format Indicator: 0 = unspecified bytes (also when absent), 1 = UTF-8. */
+    uint8_t payload_format_indicator;
   } az_iot_mqtt_message;
 
   /* Signs one digest with a private key the caller never sees (D8). This is the

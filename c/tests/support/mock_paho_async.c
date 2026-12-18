@@ -75,6 +75,11 @@ static mock_paho_send s_sends[MOCK_PAHO_MAX_SENDS];
 static int s_send_count;
 static int s_properties_add_fail_at = -1;
 static int s_properties_add_calls;
+/** @brief Properties added since mock_paho_reset() or mock_paho_clear_added_properties(); their
+ * data points at the caller's storage. */
+#define MOCK_PAHO_MAX_ADDED_PROPERTIES 32
+static MQTTProperty s_added_properties[MOCK_PAHO_MAX_ADDED_PROPERTIES];
+static int s_added_property_count;
 
 void mock_paho_reset(void)
 {
@@ -113,6 +118,7 @@ void mock_paho_reset(void)
   memset(&s_last_send_response, 0, sizeof(s_last_send_response));
   s_properties_add_fail_at = -1;
   s_properties_add_calls = 0;
+  s_added_property_count = 0;
 }
 
 void mock_paho_set_create_rc(int rc) { s_create_rc = rc; }
@@ -479,9 +485,30 @@ MQTTAsync_traceCallback* mock_paho_trace_callback(void) { return s_trace_callbac
 int MQTTProperties_add(MQTTProperties* props, const MQTTProperty* prop)
 {
   (void)props;
-  (void)prop;
-  return (s_properties_add_calls++ == s_properties_add_fail_at) ? -1 : 0;
+  if (s_properties_add_calls++ == s_properties_add_fail_at)
+  {
+    return -1;
+  }
+  if (s_added_property_count < MOCK_PAHO_MAX_ADDED_PROPERTIES)
+  {
+    s_added_properties[s_added_property_count++] = *prop;
+  }
+  return 0;
 }
+
+const MQTTProperty* mock_paho_added_property(enum MQTTPropertyCodes identifier)
+{
+  for (int i = s_added_property_count - 1; i >= 0; --i)
+  {
+    if (s_added_properties[i].identifier == identifier)
+    {
+      return &s_added_properties[i];
+    }
+  }
+  return NULL;
+}
+
+void mock_paho_clear_added_properties(void) { s_added_property_count = 0; }
 
 void mock_paho_set_properties_add_fail_at(int call)
 {
