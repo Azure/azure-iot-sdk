@@ -537,6 +537,12 @@ if(AZ_IOT_BUILD_E2E_MQTTV5)
         SOURCES tests/e2e_mqttv5_custom_topic_test.c tests/e2e_device.c
         LIBS az_iot_e2e_service az_iot_mqttv5)
 
+    # mqttv5 topic-group subscribe and receive. Needs AZ_IOT_E2E_PUBSUB_TOPIC_TEMPLATE: a
+    # template the hub's topic groups let the device both publish and subscribe to.
+    az_iot_add_e2e_suite(az_iot_tests_e2e_mqttv5_topic_group_subscribe
+        SOURCES tests/e2e_mqttv5_topic_group_subscribe_test.c tests/e2e_device.c
+        LIBS az_iot_mqttv5)
+
     # mqttv5 twin: desired delivery (push and pull), reported patches, GET options, push_reported.
     az_iot_add_e2e_suite(az_iot_tests_e2e_mqttv5_twin
         SOURCES tests/e2e_mqttv5_twin_test.c tests/e2e_device.c
