@@ -1350,15 +1350,17 @@ extern "C"
     AZ_IOT_SUBSCRIPTION_FAILS_SELF
   } az_iot_subscription_failure_scope;
 
-  /* Reports that a FAILS_SELF subscription did not come up. The entry is already
-   * out of the registry when this runs, so the callback may re-register.
+  /* Reports the outcome of each SUBSCRIBE of a FAILS_SELF subscription: AZ_IOT_OK with the granted
+   * QoS in `protocol_code` when granted, an error otherwise. On AZ_IOT_ERR_SUBSCRIPTION_REFUSED the
+   * entry is already out of the registry when this runs, so the callback may re-register; on any
+   * other error the entry is kept and sent again on the next session.
    * `protocol_code` is the verbatim wire code, 0 when there was none.
    * `reason_string` is the MQTT 5 SUBACK's Reason String, verbatim: UTF-8, not
    * NUL-terminated; NULL when there was none or the adapter did not report it,
    * non-NULL with `reason_string_len` 0 when present and empty. Diagnostics
    * only. `topic_filter` and `reason_string` are valid only for the duration of
    * the call. */
-  typedef void (*az_iot_subscription_failed_callback)(
+  typedef void (*az_iot_subscription_result_callback)(
       const char* topic_filter,
       az_iot_result reason,
       int32_t protocol_code,
@@ -1480,8 +1482,8 @@ extern "C"
 #ifndef AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS
 #define AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS 60
 #endif
-/* Length of one persistent topic filter, terminator included. */
-#define AZ_IOT_PERSISTENT_SUB_TOPIC_MAX 128
+/* Length of one persistent topic filter, terminator included: 256 bytes, the mqttv5 hub limit. */
+#define AZ_IOT_PERSISTENT_SUB_TOPIC_MAX 257
 #ifndef AZ_IOT_DPS_TOPIC_BUF
 #define AZ_IOT_DPS_TOPIC_BUF 256
 #endif
@@ -1673,12 +1675,23 @@ extern "C"
     /* Identifies the publish holding the slot (see az_iot_publish_handle); 0 when none. */
     uint64_t publish_id;
   } az_iot_connection_pending_publish;
+  /* Where a persistent subscription stands with the broker. */
+  typedef enum az_iot_connection_subscription_state
+  {
+    AZ_IOT_CONNECTION_SUBSCRIPTION_FREE = 0, /* slot unused */
+    AZ_IOT_CONNECTION_SUBSCRIPTION_TO_SUBSCRIBE, /* SUBSCRIBE owed */
+    AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBING, /* SUBSCRIBE written, SUBACK awaited */
+    AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBED, /* granted in the current broker session */
+    AZ_IOT_CONNECTION_SUBSCRIPTION_TO_UNSUBSCRIBE, /* withdrawn; UNSUBSCRIBE owed */
+    AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBING /* withdrawn; UNSUBACK awaited */
+  } az_iot_connection_subscription_state;
   typedef struct az_iot_connection_persistent_subscription
   {
+    /* As registered; {deviceId} is expanded each time it is sent. */
     char topic_filter[AZ_IOT_PERSISTENT_SUB_TOPIC_MAX];
     az_iot_mqtt_qos qos;
     /* The feature client that registered this filter, so its deinit() can
-     * withdraw exactly its own entries without rebuilding the strings. */
+     * withdraw exactly its own entries without rebuilding the strings. NULL once withdrawn. */
     const void* owner;
     /* The generation this filter was built for. A reconnect that resolves a
      * different profile drops it instead of re-issuing a filter the new hub
@@ -1686,18 +1699,20 @@ extern "C"
     az_iot_connection_profile profile;
     /* Whether a refusal ends the session or only this subscription. */
     az_iot_subscription_failure_scope failure_scope;
-    /* Told when a FAILS_SELF filter fails. NULL on a FAILS_SESSION entry,
+    /* Told each SUBACK of a FAILS_SELF filter. NULL on a FAILS_SESSION entry,
      * which reports through the connection state instead. */
-    az_iot_subscription_failed_callback on_failed;
-    bool in_use;
-  } az_iot_connection_persistent_subscription;
-  /* A SUBACK still outstanding for a persistent filter issued on this session. */
-  typedef struct az_iot_connection_subscription_ack
-  {
+    az_iot_subscription_result_callback on_result;
+    /* Of the SUBSCRIBE or UNSUBSCRIBE in flight. */
     uint16_t packet_id;
-    uint8_t sub_index; /* into persistent_subs[] */
-    bool gated;
-  } az_iot_connection_subscription_ack;
+    /* az_iot_connection_subscription_state. */
+    uint8_t state;
+    /* A SUBSCRIBE of this wire filter was written in the current broker session, by this entry or
+     * by another owner that released it since, so withdrawing it needs an UNSUBSCRIBE. */
+    bool broker_may_hold;
+    /* broker_may_hold when the SUBSCRIBE in flight was written: a refusal of it is followed by an
+     * UNSUBSCRIBE, so an earlier grant does not outlive the entry. */
+    bool broker_held_before_subscribe;
+  } az_iot_connection_persistent_subscription;
   typedef struct az_iot_connection_feature_client_bind
   {
     void* owner;
@@ -1732,8 +1747,6 @@ extern "C"
        (publish_reservations) * sizeof(az_iot_connection_publish_reservation))         \
    + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                                         \
        (persistent_subscriptions) * sizeof(az_iot_connection_persistent_subscription)) \
-   + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                                         \
-       (persistent_subscriptions) * sizeof(az_iot_connection_subscription_ack))        \
    + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                                         \
        (feature_observers) * sizeof(az_iot_connection_feature_observer))               \
    + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                                         \
@@ -1849,8 +1862,6 @@ extern "C"
     az_iot_connection_pending_publish* pending_pubacks;
 
     az_iot_connection_persistent_subscription* persistent_subs;
-    /* SUBACKs outstanding for persistent filters; see subscription_gate. */
-    az_iot_connection_subscription_ack* subscription_acks;
 
     /* Effective hub hostname / device id when not caller-provided (DPS-assigned,
      * mock, or runtime-set). Inline fixed buffers in this caller-allocated struct
@@ -2072,20 +2083,20 @@ extern "C"
       uint64_t deadline_ms; /* abandon the op if no terminal response by here */
     } csr_op;
 
-    /* SUBACKs still outstanding for the persistent filters issued on this
-     * session. CONNECTED is announced once every FAILS_SESSION filter has been
-     * granted, so a feature client rebuilt from that callback never publishes a
-     * request before the subscription carrying its response exists. FAILS_SELF
-     * filters ride the same batch but never hold the transition: their outcome
-     * cannot change whether the session is honest about being live. An empty
-     * gated set announces immediately. */
+    /* The current session's side of persistent_subs[]. CONNECTED is announced once every
+     * FAILS_SESSION filter has been granted, so a feature client rebuilt from that callback never
+     * publishes a request before the subscription carrying its response exists. FAILS_SELF filters
+     * never hold the transition. The filters still awaited are counted from persistent_subs[]. */
     struct
     {
-      /* Entries in subscription_acks[]. */
-      size_t pending_count;
-      size_t gated_outstanding;
+      /* When the FAILS_SESSION SUBACKs awaited time out; 0 when none are awaited. */
       uint64_t deadline_ms;
-      bool active;
+      /* This session's CONNACK has updated persistent_subs[] (Session Present). */
+      bool connack_applied;
+      /* SUBSCRIBE and UNSUBSCRIBE can be written: restore started and the session is not ending. */
+      bool open;
+      /* A write got AZ_IOT_ERR_BUSY: do_work() writes what is still owed. */
+      bool write_retry;
     } subscription_gate;
 
     /* MQTTv5 presence (birth) handshake. After CONNACK on a HUB_MQTT_V5 (v5)

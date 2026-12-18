@@ -12,6 +12,7 @@ set(AZ_IOT_CORE_SOURCES
     core/version.c
     core/mqtt_iface.c
     core/connection_client.c
+    core/topic_template.c
     core/cert_util.c
     core/mono_time.c
     core/retry_policy.c

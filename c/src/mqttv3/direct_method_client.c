@@ -357,6 +357,7 @@ AZ_NODISCARD az_iot_result az_iot_mqttv3_direct_method_client_init(
         METHODS_REQUEST_PREFIX "#",
         AZ_IOT_MQTT_QOS_0,
         client,
+        AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
         AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
         NULL);
   }

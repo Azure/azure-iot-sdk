@@ -634,6 +634,7 @@ AZ_NODISCARD az_iot_result az_iot_mqttv3_twin_client_init(
         TWIN_RESPONSE_PREFIX "#",
         AZ_IOT_MQTT_QOS_0,
         client,
+        AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
         AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
         NULL);
   }
@@ -644,6 +645,7 @@ AZ_NODISCARD az_iot_result az_iot_mqttv3_twin_client_init(
         TWIN_DESIRED_PREFIX "#",
         AZ_IOT_MQTT_QOS_0,
         client,
+        AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
         AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
         NULL);
   }
