@@ -74,6 +74,9 @@ typedef struct
   size_t properties;
   char key[2];
   char value[VALUE_LEN + 1];
+  bool retain;
+  uint8_t payload_format_indicator;
+  char response_topic[16];
 } recorder;
 
 /* Copies NUL-terminated @p src into @p dst of @p size bytes; fails when it does not fit. */
@@ -105,6 +108,13 @@ static void on_event(const az_iot_mqtt_event* evt, void* ctx)
     assert_true(m->payload_len <= sizeof(r->payload));
     memcpy(r->payload, m->payload, m->payload_len);
     r->payload_len = m->payload_len;
+    r->retain = m->retain;
+    r->payload_format_indicator = m->payload_format_indicator;
+    r->response_topic[0] = '\0';
+    if (m->response_topic != NULL)
+    {
+      copy_text(r->response_topic, sizeof(r->response_topic), m->response_topic);
+    }
     size_t cursor = 0;
     az_iot_mqtt_user_property_view p;
     r->properties = 0;
@@ -456,6 +466,57 @@ static void run_client(az_iot_mqtt_version version)
   close_session(&s);
 }
 
+/** @brief True when @p needle occurs in the @p n bytes at @p p. */
+static bool contains_bytes(const uint8_t* p, size_t n, const uint8_t* needle, size_t needle_len)
+{
+  for (size_t i = 0; i + needle_len <= n; i++)
+  {
+    if (memcmp(p + i, needle, needle_len) == 0)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* MQTT 5: an inbound PUBLISH's Retain flag, Response Topic and Payload Format Indicator reach the
+ * application; an outbound one carries the last two. */
+static void message_retain_response_topic_and_payload_format_round_trip_v5(void** state)
+{
+  (void)state;
+  session s = open_session(AZ_IOT_MQTT_VERSION_5);
+  recorder* r = &s_recorder;
+
+  // QoS 0 PUBLISH, Retain set, topic "t", properties: Payload Format Indicator 1, Response Topic
+  // "r/t"; payload "p".
+  static const uint8_t publish[]
+      = { 0x31, 0x0D, 0x00, 0x01, 't', 0x08, 0x01, 0x01, 0x08, 0x00, 0x03, 'r', '/', 't', 'p' };
+  send_all(s.connection, publish, sizeof(publish));
+  run_until_messages(s.client, 1);
+  assert_true(r->retain);
+  assert_int_equal(r->payload_format_indicator, 1);
+  assert_string_equal(r->response_topic, "r/t");
+
+  az_iot_mqtt_message out = { 0 };
+  out.topic = "t";
+  out.payload = (const uint8_t*)"p";
+  out.payload_len = 1;
+  out.response_topic = "r/t";
+  out.payload_format_indicator = 1;
+  assert_int_equal(s.client->iface->publish(s.client, &out, NULL), AZ_IOT_OK);
+  static uint8_t packet[64];
+  size_t const n = read_packet(s.client, s.connection, packet, sizeof(packet));
+  assert_int_equal(packet[0], 0x30);
+  static const uint8_t payload_format[] = { 0x01, 0x01 };
+  static const uint8_t response_topic[] = { 0x08, 0x00, 0x03, 'r', '/', 't' };
+  assert_true(contains_bytes(packet, n, payload_format, sizeof(payload_format)));
+  assert_true(contains_bytes(packet, n, response_topic, sizeof(response_topic)));
+
+  out.payload_format_indicator = 2;
+  assert_int_equal(s.client->iface->publish(s.client, &out, NULL), AZ_IOT_ERR_INVALID_ARG);
+  close_session(&s);
+}
+
 /** @brief Writes a QoS 0 PUBLISH to topic "t" of @p total bytes into @p out; returns its size. */
 static size_t make_publish_of_size(uint8_t* out, size_t total, bool v5)
 {
@@ -595,6 +656,7 @@ int main(void)
     cmocka_unit_test(receives_a_packet_of_exactly_the_receive_size_v5),
     cmocka_unit_test(a_packet_over_the_receive_size_ends_the_session_from_its_header_v5),
     cmocka_unit_test(a_workspace_client_advertises_its_limits_v5),
+    cmocka_unit_test(message_retain_response_topic_and_payload_format_round_trip_v5),
   };
   int const failed = cmocka_run_group_tests_name("az_mqtt_adapter_sizes", tests, NULL, NULL);
 #if defined(_WIN32)

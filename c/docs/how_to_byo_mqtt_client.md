@@ -43,7 +43,7 @@ The contract is in [inc/azure/iot/az_iot_mqtt_iface.h](../inc/azure/iot/az_iot_m
 | `disconnect`      | Initiate DISCONNECT. Non-blocking. Eventually emits `EVT_DISCONNECTED` with status `AZ_IOT_OK` (only this completion uses `AZ_IOT_OK`; a lost connection or a server DISCONNECT reports an error). For v5: carry `disconnect_reason_code` from the options the session was connected with. |
 | `subscribe`       | Send SUBSCRIBE. Return `out_packet_id` synchronously; emit `EVT_SUBSCRIBE_ACK` when SUBACK arrives.   |
 | `unsubscribe`     | Send UNSUBSCRIBE. Same pattern as `subscribe`. Emit `EVT_UNSUBSCRIBE_ACK`.                            |
-| `publish`         | Send PUBLISH. For QoS>0, emit `EVT_PUBLISH_ACK` when PUBACK arrives. For v5: set `content_type`, `response_topic`, `correlation_data`, and `user_properties` from `az_iot_mqtt_message` on the outbound packet. |
+| `publish`         | Send PUBLISH. For QoS>0, emit `EVT_PUBLISH_ACK` when PUBACK arrives. For v5: set `content_type`, `response_topic`, `correlation_data`, `payload_format_indicator`, and `user_properties` from `az_iot_mqtt_message` on the outbound packet. |
 | `process_loop`    | Drive any pending I/O and dispatch queued inbound events on the calling thread.                       |
 | `set_inbound_cb`  | Register the callback the SDK uses to receive `az_iot_mqtt_event` notifications.                |
 | `destroy`         | Tear down the client. The SDK may call this even on a never-connected client.                        |
@@ -56,11 +56,13 @@ The SDK's feature clients (direct methods, twin, telemetry) use MQTT v5 properti
 - `correlation_data` / `correlation_data_len` → Correlation Data property
 - `response_topic` → Response Topic property
 - `content_type` → Content Type property
+- `payload_format_indicator` → Payload Format Indicator property, when not 0; refuse a value over 1 (`AZ_IOT_ERR_INVALID_ARG`)
 - `user_properties` → User Property pairs: read every one with `az_iot_mqtt_user_properties_next()` (UTF-8, not NUL-terminated: use the lengths) and send them in order. The view is valid only during `publish()`; serialize or copy during the call. There is no count limit; if the packet cannot carry them, fail the publish (`AZ_IOT_ERR_NOT_ENOUGH_SPACE`), never drop some.
 **On inbound MESSAGE** — extract these MQTT v5 properties from the received packet and populate the corresponding `az_iot_mqtt_message` fields before delivering `EVT_MESSAGE`:
 - Correlation Data → `correlation_data` / `correlation_data_len`
 - Response Topic → `response_topic`
 - Content Type → `content_type`
+- Payload Format Indicator → `payload_format_indicator` (0 when absent)
 - User Properties → `user_properties`, an `az_iot_mqtt_user_properties` view. Implement its `next` over your client's own storage (the received bytes, a property list), so nothing is copied and none is dropped; or, if your client already copies them into NUL-terminated pairs, use `az_iot_mqtt_user_properties_from_array()`. It must stay valid until your event callback returns. A malformed property makes `next` return `AZ_IOT_ERR_PROTOCOL`.
 
 If any property is absent in the packet, set the pointer to NULL and the length to 0; leave `user_properties` zero-initialized for none.

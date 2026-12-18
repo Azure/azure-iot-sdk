@@ -501,6 +501,7 @@ static void _azm_on_publish(_AZM(client) * client, _AZM(publish_data) const* pub
   }
   message.topic_alias = publish->topic_alias;
   message.message_expiry_seconds = publish->message_expiry_interval;
+  message.payload_format_indicator = publish->payload_format_indicator;
   if (az_span_size(publish->content_type) > 0)
   {
     message.content_type = az_iot_az_mqtt_string_writer_add(&strings, publish->content_type);
@@ -1123,6 +1124,7 @@ static az_iot_result _azm_publish(
 #if AZ_IOT_AZ_MQTT_V == 5
   // A Response Topic is a non-empty Topic Name.
   if ((msg->correlation_data == NULL && msg->correlation_data_len > 0)
+      || msg->payload_format_indicator > 1
       || (msg->response_topic != NULL
           && (msg->response_topic[0] == '\0' || strpbrk(msg->response_topic, "+#") != NULL)))
   {
@@ -1140,6 +1142,7 @@ static az_iot_result _azm_publish(
   }
   publish.topic_alias = msg->topic_alias;
   publish.message_expiry_interval = msg->message_expiry_seconds;
+  publish.payload_format_indicator = msg->payload_format_indicator;
   if (msg->content_type != NULL)
   {
     publish.content_type = az_span_create_from_str((char*)(uintptr_t)msg->content_type);
