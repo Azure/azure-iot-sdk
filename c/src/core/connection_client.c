@@ -161,7 +161,7 @@
 /* Device publishes the birth message here; the birth-ack arrives on dev/. All
  * three are "ih/" + device id + one of these suffixes. */
 #define PRESENCE_TOPIC_PREFIX "ih/"
-#define PRESENCE_TOPIC_SRV_SUFFIX "/srv/presence"
+#define PRESENCE_TOPIC_SRV_SUFFIX AZ_IOT_SERVICE_BOUND_TOPIC_SUFFIX
 #define PRESENCE_TOPIC_DEV_SUFFIX "/dev/presence"
 /* The device subscribes to the whole device-bound topic space (per RFC
  * topics.md and the .NET SDK) rather than the narrower dev/presence: one
@@ -4841,7 +4841,7 @@ static void dps_apply_deferred(az_iot_connection_client* c)
 /* a birth-ack before the SDK reports CONNECTED. MQTTv3/DPS sessions skip all */
 /* of this. Sequenced as a small sub-state machine driven from on_mqtt_event:  */
 /*   CONNACK  -> SUBSCRIBE ih/{id}/dev/#                  (phase SUBSCRIBING)   */
-/*   SUBACK   -> PUBLISH   ih/{id}/srv/presence (birth)   (phase BIRTH)         */
+/*   SUBACK   -> PUBLISH   ih/{id}/srv (birth)            (phase BIRTH)         */
 /*   birth-ack MESSAGE on ih/{id}/dev/presence, matching nonce                  */
 /*                                     -> announce CONNECTED (phase DONE)       */
 /* A stalled handshake is timed out from do_work().                            */
