@@ -1075,10 +1075,13 @@ static az_result _service_connect(az_mqtt_core* core, int64_t* deadline_ms)
 /**
  * @brief Send PINGREQ when due and detect a missing response.
  *
+ * @param[in] may_expire Whether an unanswered ping may end the session now: false before the
+ *                       packets already received are read, as one may be its PINGRESP.
  * @param[out] out_next_ms Milliseconds until keep-alive next needs attention; -1 if never.
  */
 static az_result _service_keep_alive(
     az_mqtt_core* core,
+    bool may_expire,
     int32_t* out_next_ms)
 {
   *out_next_ms = -1;
@@ -1095,7 +1098,12 @@ static az_result _service_keep_alive(
     int64_t const waited = now - _S(core).timer_ms;
     if (waited >= keep_alive_ms)
     {
-      return AZ_MQTT_ERROR_KEEP_ALIVE_TIMEOUT;
+      if (may_expire)
+      {
+        return AZ_MQTT_ERROR_KEEP_ALIVE_TIMEOUT;
+      }
+      *out_next_ms = 0;
+      return AZ_OK;
     }
     *out_next_ms = (int32_t)(keep_alive_ms - waited);
     return AZ_OK;
@@ -1140,7 +1148,7 @@ az_result _az_mqtt_core_process_loop(
   }
 
   int32_t next_keep_alive_ms;
-  az_result rc = _service_keep_alive(core, &next_keep_alive_ms);
+  az_result rc = _service_keep_alive(core, false, &next_keep_alive_ms);
   if (az_result_failed(rc))
   {
     _az_mqtt_core_close(core, rc);
@@ -1228,7 +1236,7 @@ az_result _az_mqtt_core_process_loop(
   }
 
   // The wait may have been cut to the keep-alive time: act on it now.
-  rc = _service_keep_alive(core, &next_keep_alive_ms);
+  rc = _service_keep_alive(core, true, &next_keep_alive_ms);
   if (az_result_failed(rc))
   {
     _az_mqtt_core_close(core, rc);
