@@ -14,6 +14,7 @@
 #include <math.h>
 #include <setjmp.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <cmocka.h>
 
@@ -667,6 +668,38 @@ static void az_span_atod_non_finite_not_allowed(void** state)
   assert_int_equal(az_span_atod(AZ_SPAN_FROM_STR("1.8e308"), &value), AZ_ERROR_UNEXPECTED_CHAR);
   assert_int_equal(az_span_atod(AZ_SPAN_FROM_STR("-1.8e308"), &value), AZ_ERROR_UNEXPECTED_CHAR);
   assert_int_equal(az_span_atod(AZ_SPAN_FROM_STR("1.8e309"), &value), AZ_ERROR_UNEXPECTED_CHAR);
+}
+
+static void az_span_atod_too_long_not_allowed(void** state)
+{
+  (void)state;
+  // NUL-terminated: some C runtimes' sscanf measures the whole source string first.
+  uint8_t digits[701] = { 0 };
+  memset(digits, '1', sizeof(digits) - 1);
+
+  double value = 0;
+  assert_int_equal(az_span_atod(az_span_create(digits, 99), &value), AZ_OK);
+
+  int32_t const too_long_sizes[] = { 100, 355, 675, 700 };
+  for (size_t i = 0; i < sizeof(too_long_sizes) / sizeof(too_long_sizes[0]); i++)
+  {
+    // Detects any write past the output value.
+    struct
+    {
+      double value;
+      uint8_t after_value[sizeof(digits) * 4];
+    } output;
+    memset(&output, 0xA5, sizeof(output));
+
+    assert_int_equal(
+        az_span_atod(az_span_create(digits, too_long_sizes[i]), &output.value),
+        AZ_ERROR_UNEXPECTED_CHAR);
+
+    for (size_t j = 0; j < sizeof(output.after_value); j++)
+    {
+      assert_int_equal(output.after_value[j], 0xA5);
+    }
+  }
 }
 
 static void az_span_ato_number_whitespace_or_invalid_not_allowed(void** state)
@@ -1847,6 +1880,7 @@ int test_az_span()
     cmocka_unit_test(test_az_isfinite),
     cmocka_unit_test(az_span_atod_test),
     cmocka_unit_test(az_span_atod_non_finite_not_allowed),
+    cmocka_unit_test(az_span_atod_too_long_not_allowed),
     cmocka_unit_test(az_span_ato_number_whitespace_or_invalid_not_allowed),
     cmocka_unit_test(az_span_ato_number_no_out_of_bounds_reads),
     cmocka_unit_test(az_span_i64toa_negative_number_test),
