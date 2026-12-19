@@ -673,8 +673,9 @@ static void az_span_atod_non_finite_not_allowed(void** state)
 static void az_span_atod_too_long_not_allowed(void** state)
 {
   (void)state;
-  uint8_t digits[700];
-  memset(digits, '1', sizeof(digits));
+  // NUL-terminated: some C runtimes' sscanf measures the whole source string first.
+  uint8_t digits[701] = { 0 };
+  memset(digits, '1', sizeof(digits) - 1);
 
   double value = 0;
   assert_int_equal(az_span_atod(az_span_create(digits, 99), &value), AZ_OK);
