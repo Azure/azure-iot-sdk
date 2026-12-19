@@ -32,5 +32,9 @@ runs:
           done
           return 1
         }
-        run_apt_get_with_retries update
+        # A source the packages do not need (e.g. one preinstalled on the runner image) can fail
+        # update; install still fails the job if a requested package cannot be fetched.
+        if ! run_apt_get_with_retries update; then
+          echo "::warning::apt-get update failed; installing from the package lists that did update"
+        fi
         run_apt_get_with_retries install -y "${packages[@]}"
