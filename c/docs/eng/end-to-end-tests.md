@@ -327,12 +327,11 @@ No C e2e test runs in GitHub Actions. The C workflows end with a gate job, the s
 for rulesets to require: `ci-c-gate`, `ci-c-static-analysis-gate`, `codeql-c-gate` and
 `ci-c-yocto-gate`.
 
-[`cleanup-e2e-resources.yml`](../../../.github/workflows/cleanup-e2e-resources.yml)
-is the nightly backstop: it reaps any `CSDKE2E*` (C), `DotnetE2ETestPipeline-*`
-(dotnet) or `DotnetLonghaul-*` (dotnet longhaul) group older than 8 h (via
-`Remove-LeftoverAzureResourceGroups`),
-covering what teardown structurally cannot — an asynchronous `--no-wait` delete
-failure, or a runner that dies before teardown.
+The nightly backstop for leaked e2e resource groups is the Azure Pipelines pipeline
+[`cleanup-e2e-resources.yml`](../../../.azure-pipelines/cleanup-e2e-resources.yml) (02:00 UTC):
+it deletes the groups of its prefixes older than 8 h (via `Remove-LeftoverAzureResourceGroups`),
+covering what teardown structurally cannot — an asynchronous `--no-wait` delete failure, or an
+agent that dies before teardown.
 
 ---
 
