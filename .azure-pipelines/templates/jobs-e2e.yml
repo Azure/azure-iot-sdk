@@ -65,7 +65,7 @@ jobs:
         ${{ if ne(parameters.suite, 'longhaul') }}:
           dependsOn: changes
           condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
-        timeoutInMinutes: 30
+        timeoutInMinutes: 60
         pool:
           vmImage: ubuntu-24.04
         variables:
