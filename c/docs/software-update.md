@@ -417,13 +417,13 @@ Sent on every check, so the service offers the right update:
 
 | Property | Notes |
 |---|---|
-| `manufacturer`, `model`, `custom_properties` | **Compatibility properties**: 1 to 5 in total; each must match the deployed update. A mismatch looks exactly like "no update". |
-| `installed_update_id` | What is installed (provider, name, version), or all NULL. The service does not offer that update again. After a successful update the client sends the update's id; an update whose id takes over `AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE` (192) bytes, a NUL after each part, is refused before any download (`FAILED`, `AZ_IOT_SU_MANIFEST_ERROR_UPDATE_ID_TOO_LARGE`). |
+| `manufacturer`, `model`, `custom_properties` | **Compatibility properties**: 1 to 5 in total; each must match the deployed update. A mismatch looks exactly like "no update". Names up to 32 and values up to 64 characters. The service ignores case, so names must differ in more than case; the SDK detects names that differ only in ASCII case. |
+| `installed_update_id` | What is installed (provider, name, version), or all NULL. The service does not offer that update again. Provider and name: 1 to 64 characters from `a-z`, `A-Z`, `0-9`, `.` and `-`. Version: 2 to 4 dot-separated numbers up to 2147483647, such as `1.0` or `1.2.3.4`. After a successful update the client sends the update's id; an update whose id takes over `AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE` (192) bytes, a NUL after each part, is refused before any download (`FAILED`, `AZ_IOT_SU_MANIFEST_ERROR_UPDATE_ID_TOO_LARGE`). |
 
 - They are copied at `init()`; change them with `az_iot_su_client_update_device_properties()`.
 - Size: `az_iot_su_device_properties_buffer_size()` gives the bytes needed; keep it within
   `limits.device_properties_size` (512 by default).
-- Service limits: names up to 32 and values up to 64 characters.
+- Properties the service would refuse fail locally with `AZ_IOT_ERR_INVALID_ARG`.
 
 ## Events
 
