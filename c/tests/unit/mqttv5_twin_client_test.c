@@ -1569,6 +1569,362 @@ static void a_desired_patch_before_the_birth_ack_is_delivered(void** state)
   assert_int_equal(count_gets(fx), 0);
 }
 
+/* A push and a patch before the birth-ack advance past its version: the twin was not replaced, so
+ * no fetch follows and the next patch is delivered. */
+static void a_push_and_patch_before_a_lower_birth_ack_are_kept(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+
+  /* TwinPush { 1: Section{ version=5, payload } } */
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x05, 0x12, 0x07, '{', '"', 's', '"', ':', '5', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  inject_desired(fx, 6, "{\"p\":6}");
+  assert_int_equal(rec.count, 2);
+  assert_int_equal(rec.version, 6);
+
+  ack_birth(fx, 5, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+  assert_int_equal(count_gets(fx), 0);
+
+  inject_desired(fx, 7, "{\"p\":7}");
+  assert_int_equal(rec.count, 3);
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH);
+  assert_int_equal(rec.version, 7);
+  assert_int_equal(count_gets(fx), 0);
+}
+
+/* A version delivered before the birth-ack of a connection since dropped does not exempt the next
+ * connection's lower birth-ack: the twin was replaced. */
+static void a_delivery_on_a_dropped_birth_does_not_exempt_the_next_birth_ack(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x05, 0x12, 0x07, '{', '"', 's', '"', ':', '5', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  assert_int_equal(rec.version, 5);
+
+  drop_session(fx);
+  reopen_with_versions(fx, 2, 0);
+  assert_int_equal(count_gets(fx), 1);
+
+  inject_desired(fx, 6, "{\"p\":6}"); /* not a PATCH on the old lineage */
+  assert_int_equal(rec.count, 1);
+}
+
+/* Before the birth-ack after a reconnect: a replacement push at 4 and patch 5 are not delivered
+ * over version 5, patch 6 is. */
+static void deliver_replacement_push_and_patches(fixture* fx)
+{
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x04, 0x12, 0x07, '{', '"', 'r', '"', ':', '4', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  inject_desired(fx, 5, "{\"r\":5}");
+  inject_desired(fx, 6, "{\"r\":6}");
+}
+
+/* Patches before the birth-ack that only continue the version the handler held before the
+ * reconnect do not hide a replacement: a birth-ack below that version still fetches a snapshot. */
+static void patches_before_a_birth_ack_below_the_held_version_still_fetch(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x05, 0x12, 0x07, '{', '"', 's', '"', ':', '5', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  ack_birth(fx, 5, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+  assert_int_equal(rec.version, 5);
+
+  drop_session(fx);
+  reopen_with_versions_hooked(fx, 4, 0, deliver_replacement_push_and_patches);
+  assert_int_equal(rec.version, 6);
+  assert_int_equal(count_gets(fx), 1);
+
+  answer_last_get(fx, 6, "{\"r\":6}");
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
+  assert_int_equal(rec.version, 6);
+}
+
+/* Before the birth-ack after a reconnect: a replacement push at 2. */
+static void deliver_replacement_push_at_2(fixture* fx)
+{
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x02, 0x12, 0x07, '{', '"', 'r', '"', ':', '2', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+}
+
+/* A service version seen on an earlier connection is not kept over a push and birth-ack of this
+ * one: the resent snapshot GET's answer settles it, with no GET after it. */
+static void a_service_version_from_an_earlier_birth_is_not_kept(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x01, 0x12, 0x07, '{', '"', 's', '"', ':', '1', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  ack_birth(fx, 1, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+  inject_desired(fx, 100, NULL); /* probe: GET, left unanswered */
+  assert_int_equal(count_gets(fx), 1);
+
+  drop_session(fx);
+  reopen_with_versions_hooked(fx, 2, 0, deliver_replacement_push_at_2);
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
+  assert_int_equal(rec.version, 2);
+  assert_int_equal(count_gets(fx), 1); /* the snapshot GET, sent again */
+
+  answer_last_get(fx, 2, "{\"r\":2}");
+  assert_int_equal(count_gets(fx), 1);
+}
+
+/* Before birth-ack 1: a push of the replaced twin at 1, then the answer to a GET of the dropped
+ * connection at 11. */
+static uint8_t earlier_get_correlation[16];
+static void push_replacement_then_answer_earlier_get(fixture* fx)
+{
+  const uint8_t push[] = { 0x0A, 0x0B, 0x08, 0x01, 0x12, 0x07, '{', '"', 'n', '"', ':', '1', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, push, sizeof(push));
+  const uint8_t answer[] = { 0x08, 0x0B, 0x1A, 0x08, '{', '"', 's', '"', ':', '1', '1', '}' };
+  inject_twin(fx, "get-response:1", earlier_get_correlation, answer, sizeof(answer));
+}
+
+/* A GET answer before the birth-ack may predate the birth: unlike a pushed snapshot, it does not
+ * hide a lower birth-ack, and its version is not kept, so the replaced twin is fetched once. */
+static void a_get_answer_before_a_lower_birth_ack_does_not_hide_the_replacement(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x05, 0x12, 0x07, '{', '"', 's', '"', ':', '5', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  ack_birth(fx, 5, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+  inject_desired(fx, 11, NULL); /* probe: GET, left unanswered */
+  assert_int_equal(count_gets(fx), 1);
+  memcpy(earlier_get_correlation, last_get(fx)->correlation_data, sizeof(earlier_get_correlation));
+
+  drop_session(fx);
+  reopen_with_versions_hooked(fx, 1, 0, push_replacement_then_answer_earlier_get);
+  assert_int_equal(rec.version, 11);
+  assert_int_equal(count_gets(fx), 1);
+
+  answer_last_get(fx, 1, "{\"n\":1}");
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
+  assert_int_equal(rec.version, 1);
+  assert_int_equal(count_gets(fx), 1);
+}
+
+/* Before birth-ack 6: a push at 6 of this birth, then the answer to a GET of the dropped connection
+ * at 11. */
+static void push_then_answer_earlier_get(fixture* fx)
+{
+  const uint8_t push[] = { 0x0A, 0x0B, 0x08, 0x06, 0x12, 0x07, '{', '"', 'n', '"', ':', '6', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, push, sizeof(push));
+  const uint8_t answer[] = { 0x08, 0x0B, 0x1A, 0x08, '{', '"', 's', '"', ':', '1', '1', '}' };
+  inject_twin(fx, "get-response:1", earlier_get_correlation, answer, sizeof(answer));
+}
+
+/* A GET answer of an earlier connection delivered after this birth's push is held from before the
+ * birth: a lower birth-ack fetches the current twin, and the patches after it are delivered. */
+static void a_get_answer_after_a_push_before_a_lower_birth_ack_is_replaced(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x05, 0x12, 0x07, '{', '"', 's', '"', ':', '5', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  ack_birth(fx, 5, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+  inject_desired(fx, 11, NULL); /* probe: GET, left unanswered */
+  memcpy(earlier_get_correlation, last_get(fx)->correlation_data, sizeof(earlier_get_correlation));
+
+  drop_session(fx);
+  reopen_with_versions_hooked(fx, 6, 0, push_then_answer_earlier_get);
+  assert_int_equal(rec.version, 11);
+  assert_int_equal(count_gets(fx), 1);
+
+  answer_last_get(fx, 6, "{\"n\":6}");
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
+  assert_int_equal(rec.version, 6);
+  inject_desired(fx, 7, "{\"p\":7}");
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH);
+  assert_int_equal(rec.version, 7);
+  assert_int_equal(count_gets(fx), 1);
+}
+
+/* Before birth-ack 6: a push at 6 of this birth, then the answer at 11 to an application GET of the
+ * dropped connection. */
+static get_record earlier_application_get;
+static void push_then_answer_earlier_application_get(fixture* fx)
+{
+  const uint8_t push[] = { 0x0A, 0x0B, 0x08, 0x06, 0x12, 0x07, '{', '"', 'n', '"', ':', '6', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, push, sizeof(push));
+  const uint8_t answer[] = { 0x08, 0x0B, 0x1A, 0x08, '{', '"', 's', '"', ':', '1', '1', '}' };
+  inject_twin(fx, "get-response:1", earlier_get_correlation, answer, sizeof(answer));
+  assert_true(earlier_application_get.fired);
+}
+
+/* An application GET answered before the birth-ack is from an earlier connection: its version is
+ * not kept, so the push of this birth is not followed by a GET. */
+static void an_application_get_answer_before_the_birth_ack_is_not_kept(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x05, 0x12, 0x07, '{', '"', 's', '"', ':', '5', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  ack_birth(fx, 5, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+  memset(&earlier_application_get, 0, sizeof(earlier_application_get));
+  issue_get(fx, &earlier_application_get, earlier_get_correlation);
+
+  drop_session(fx);
+  reopen_with_versions_hooked(fx, 6, 0, push_then_answer_earlier_application_get);
+  assert_int_equal(rec.version, 6);
+  assert_int_equal(count_gets(fx), 0);
+}
+
+/* A probe before the birth-ack ahead of what a push and patch delivered is kept: the snapshot is
+ * fetched at CONNECTED. */
+static void a_probe_before_the_birth_ack_still_fetches(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x05, 0x12, 0x07, '{', '"', 's', '"', ':', '5', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  inject_desired(fx, 6, "{\"p\":6}");
+  inject_desired(fx, 8, NULL);
+  assert_int_equal(rec.version, 6);
+
+  ack_birth(fx, 5, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+  assert_int_equal(count_gets(fx), 1);
+
+  answer_last_get(fx, 8, "{\"s\":8}");
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
+  assert_int_equal(rec.version, 8);
+}
+
+/* A handler set before the birth-ack keeps the version a patch showed without one: the snapshot is
+ * fetched at CONNECTED. */
+static void a_handler_set_before_the_birth_ack_fetches_what_a_patch_showed(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_birth(fx);
+  inject_desired(fx, 1, "{\"p\":1}");
+
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  ack_birth(fx, 0, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+  assert_int_equal(count_gets(fx), 1);
+
+  answer_last_get(fx, 1, "{\"p\":1}");
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
+  assert_int_equal(rec.version, 1);
+}
+
+/* Before the birth-ack after a reconnect: the patch after the announced version 5. */
+static void deliver_patch_6(fixture* fx) { inject_desired(fx, 6, "{\"p\":6}"); }
+
+/* After a reconnect announcing version 5, a patch 6 before birth-ack 5 is kept: no fetch, and the
+ * next patch is delivered. */
+static void a_patch_before_the_birth_ack_of_an_announced_version_is_kept(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x05, 0x12, 0x07, '{', '"', 's', '"', ':', '5', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  ack_birth(fx, 5, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+
+  drop_session(fx);
+  reopen_with_versions_hooked(fx, 5, 0, deliver_patch_6);
+  assert_int_equal(rec.version, 6);
+  assert_int_equal(count_gets(fx), 0);
+
+  inject_desired(fx, 7, "{\"p\":7}");
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH);
+  assert_int_equal(rec.version, 7);
+  assert_int_equal(count_gets(fx), 0);
+}
+
+/* Before the birth-ack after a reconnect: a reattached client, then a twin-push of @p body. */
+static desired_record reattached_record;
+static void reattach_then_push(fixture* fx, const uint8_t* body, size_t body_len)
+{
+  az_iot_mqttv5_twin_client_deinit(&fx->twin);
+  assert_int_equal(az_iot_mqttv5_twin_client_init(&fx->twin, &fx->conn, &fx->options), AZ_IOT_OK);
+  memset(&reattached_record, 0, sizeof(reattached_record));
+  set_desired(fx, &reattached_record);
+  inject_twin(fx, "twin-push:1", fx->nonce, body, body_len);
+}
+
+static void reattach_then_push_reported_only(fixture* fx)
+{
+  const uint8_t body[] = { 0x12, 0x0B, 0x08, 0x01, 0x12, 0x07, '{', '"', 'r', '"', ':', '1', '}' };
+  reattach_then_push(fx, body, sizeof(body));
+}
+
+static void reattach_then_push_empty_desired(fixture* fx)
+{
+  const uint8_t body[] = { 0x0A, 0x00 }; /* desired, version 0 */
+  reattach_then_push(fx, body, sizeof(body));
+}
+
+/* Hold desired version 5, then reconnect announcing it with @p before_birth_ack run before
+ * birth-ack 5: the reattached client fetches version 5. */
+static void assert_reattached_client_fetches_the_announced_version(
+    fixture* fx,
+    void (*before_birth_ack)(fixture* fx))
+{
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_birth(fx);
+  const uint8_t body[] = { 0x0A, 0x0B, 0x08, 0x05, 0x12, 0x07, '{', '"', 's', '"', ':', '5', '}' };
+  inject_twin(fx, "twin-push:1", fx->nonce, body, sizeof(body));
+  ack_birth(fx, 5, 0);
+  az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
+
+  drop_session(fx);
+  reopen_with_versions_hooked(fx, 5, 0, before_birth_ack);
+  assert_int_equal(count_gets(fx), 1);
+
+  answer_last_get(fx, 5, "{\"s\":5}");
+  assert_int_equal(reattached_record.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
+  assert_int_equal(reattached_record.version, 5);
+}
+
+/* A reported-only push before the birth-ack shows no desired version: a client reattached during a
+ * reconnect announcing version 5 still fetches it. */
+static void a_reported_only_push_before_the_birth_ack_still_fetches(void** state)
+{
+  assert_reattached_client_fetches_the_announced_version(
+      (fixture*)*state, reattach_then_push_reported_only);
+}
+
+/* An empty desired section before the birth-ack delivers nothing: a client reattached during a
+ * reconnect announcing version 5 still fetches it. */
+static void an_empty_desired_push_before_the_birth_ack_still_fetches(void** state)
+{
+  assert_reattached_client_fetches_the_announced_version(
+      (fixture*)*state, reattach_then_push_empty_desired);
+}
+
 /* Before the birth is published, even this connection's nonce is not accepted. */
 static void a_push_before_the_birth_is_dropped(void** state)
 {
@@ -4301,6 +4657,40 @@ int main(void)
         teardown),
     cmocka_unit_test_setup_teardown(
         a_desired_patch_before_the_birth_ack_is_delivered, setup_push_desired, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_push_and_patch_before_a_lower_birth_ack_are_kept, setup_push_desired, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_delivery_on_a_dropped_birth_does_not_exempt_the_next_birth_ack,
+        setup_push_desired,
+        teardown),
+    cmocka_unit_test_setup_teardown(
+        patches_before_a_birth_ack_below_the_held_version_still_fetch,
+        setup_push_desired,
+        teardown),
+    cmocka_unit_test_setup_teardown(
+        a_service_version_from_an_earlier_birth_is_not_kept, setup_push_desired, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_get_answer_before_a_lower_birth_ack_does_not_hide_the_replacement,
+        setup_push_desired,
+        teardown),
+    cmocka_unit_test_setup_teardown(
+        a_get_answer_after_a_push_before_a_lower_birth_ack_is_replaced,
+        setup_push_desired,
+        teardown),
+    cmocka_unit_test_setup_teardown(
+        an_application_get_answer_before_the_birth_ack_is_not_kept, setup_push_desired, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_probe_before_the_birth_ack_still_fetches, setup_push_desired, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_handler_set_before_the_birth_ack_fetches_what_a_patch_showed,
+        setup_push_desired,
+        teardown),
+    cmocka_unit_test_setup_teardown(
+        a_patch_before_the_birth_ack_of_an_announced_version_is_kept, setup_push_desired, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_reported_only_push_before_the_birth_ack_still_fetches, setup_push_desired, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_empty_desired_push_before_the_birth_ack_still_fetches, setup_push_desired, teardown),
     cmocka_unit_test_setup_teardown(
         a_push_before_the_birth_is_dropped, setup_push_desired, teardown),
     cmocka_unit_test_setup_teardown(

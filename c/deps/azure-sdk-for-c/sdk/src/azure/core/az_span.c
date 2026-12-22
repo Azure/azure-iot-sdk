@@ -370,12 +370,12 @@ AZ_NODISCARD az_result az_span_atod(az_span source, double* out_number)
 
   int32_t size = az_span_size(source);
 
-  _az_PRECONDITION_RANGE(1, size, _az_MAX_SIZE_FOR_PARSING_DOUBLE);
-
-  // This check is necessary to prevent sscanf from reading bytes past the end of the span, when the
-  // span might contain whitespace or other invalid bytes at the start.
+  // The size limit keeps the two-digit sscanf width below valid. The start check prevents sscanf
+  // from reading bytes past the end of the span, when the span might contain whitespace or other
+  // invalid bytes at the start.
   uint8_t* source_ptr = az_span_ptr(source);
-  if (size < 1 || !_is_valid_start_of_double(source_ptr[0]))
+  if (size < 1 || size > _az_MAX_SIZE_FOR_PARSING_DOUBLE
+      || !_is_valid_start_of_double(source_ptr[0]))
   {
     return AZ_ERROR_UNEXPECTED_CHAR;
   }

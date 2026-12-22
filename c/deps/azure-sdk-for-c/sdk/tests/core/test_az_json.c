@@ -2546,8 +2546,8 @@ static void test_az_json_token_number_too_large(void** state)
   uint64_t actual_u64 = 0;
   assert_int_equal(az_json_token_get_uint64(&json_number, &actual_u64), AZ_ERROR_UNEXPECTED_CHAR);
 
-  // double actual_d = 0;
-  // assert_int_equal(az_json_token_get_double(&json_number, &actual_d), AZ_ERROR_UNEXPECTED_CHAR);
+  double actual_d = 0;
+  assert_int_equal(az_json_token_get_double(&json_number, &actual_d), AZ_ERROR_UNEXPECTED_CHAR);
 
   az_span buffers_half[2] = { 0 };
   _az_split_buffers(json, buffers_half);
@@ -2562,7 +2562,7 @@ static void test_az_json_token_number_too_large(void** state)
   assert_int_equal(az_json_token_get_uint32(&json_number, &actual_u32), AZ_ERROR_UNEXPECTED_CHAR);
   assert_int_equal(az_json_token_get_int64(&json_number, &actual_i64), AZ_ERROR_UNEXPECTED_CHAR);
   assert_int_equal(az_json_token_get_uint64(&json_number, &actual_u64), AZ_ERROR_UNEXPECTED_CHAR);
-  // assert_int_equal(az_json_token_get_double(&json_number, &actual_d), AZ_ERROR_UNEXPECTED_CHAR);
+  assert_int_equal(az_json_token_get_double(&json_number, &actual_d), AZ_ERROR_UNEXPECTED_CHAR);
 }
 
 static void _az_json_token_literal_helper(az_span json, bool expected)
