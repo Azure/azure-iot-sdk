@@ -227,10 +227,9 @@ extern "C"
   bool az_iot_connection_client__holds_sends_for_session_end(
       const az_iot_connection_client* client);
 
-  /* Test seam: force the wait for FAILS_SESSION SUBACKs to expire on the next
-   * do_work(). No-op when none are awaited. Lets unit tests exercise the
-   * never-acked path without waiting out the configured timeout. */
-  void az_iot_connection_client__subscription_gate_force_timeout(az_iot_connection_client* client);
+  /* Test seam: make every SUBACK deadline running expire on the next do_work(). No-op when none
+   * is. Lets unit tests exercise the never-acked path without waiting out the configured timeout. */
+  void az_iot_connection_client__expire_suback_deadlines(az_iot_connection_client* client);
 
   /* Register an inbound MESSAGE handler. ConnectionClient lazily allocates a
    * dispatch table on the first call. Each registered handler is invoked

@@ -1702,6 +1702,10 @@ extern "C"
     /* Told each SUBACK of a FAILS_SELF filter. NULL on a FAILS_SESSION entry,
      * which reports through the connection state instead. */
     az_iot_subscription_result_callback on_result;
+    /* When this filter's SUBACK is overdue: set by the first attempt to write its SUBSCRIBE in a
+     * session, a busy one included, and cleared by its SUBACK and by the session's end. 0 when no
+     * SUBACK is awaited. */
+    uint64_t suback_deadline_ms;
     /* Of the SUBSCRIBE or UNSUBSCRIBE in flight. */
     uint16_t packet_id;
     /* az_iot_connection_subscription_state. */
@@ -2086,11 +2090,10 @@ extern "C"
     /* The current session's side of persistent_subs[]. CONNECTED is announced once every
      * FAILS_SESSION filter has been granted, so a feature client rebuilt from that callback never
      * publishes a request before the subscription carrying its response exists. FAILS_SELF filters
-     * never hold the transition. The filters still awaited are counted from persistent_subs[]. */
+     * never hold the transition. The filters still awaited, and their SUBACK deadlines, are read
+     * from persistent_subs[]. */
     struct
     {
-      /* When the FAILS_SESSION SUBACKs awaited time out; 0 when none are awaited. */
-      uint64_t deadline_ms;
       /* This session's CONNACK has updated persistent_subs[] (Session Present). */
       bool connack_applied;
       /* SUBSCRIBE and UNSUBSCRIBE can be written: restore started and the session is not ending. */

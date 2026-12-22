@@ -5086,7 +5086,6 @@ static void announce_connected(az_iot_connection_client* c)
 static void fail_subscription_restore(az_iot_connection_client* c, az_iot_result reason)
 {
   c->subscription_gate.open = false;
-  c->subscription_gate.deadline_ms = 0;
   c->subscription_gate.write_retry = false;
   c->deferred = (reason != AZ_IOT_ERR_SUBSCRIPTION_REFUSED
                  && az_iot_retry_policy_is_enabled(&c->opts.reconnection_policy) && !c->user_close)
@@ -5095,7 +5094,7 @@ static void fail_subscription_restore(az_iot_connection_client* c, az_iot_result
   c->deferred_reason = reason;
 }
 
-/* Deadline for the SUBACKs of the filters just handed to the adapter. */
+/* How long a SUBACK may take: a FAILS_SESSION filter's, or the MQTTv5 presence one. */
 static uint32_t subscription_ack_timeout_seconds(const az_iot_connection_client* c)
 {
   return c->opts.subscription_ack_timeout_seconds ? c->opts.subscription_ack_timeout_seconds
@@ -5224,21 +5223,22 @@ static bool subscriptions_can_be_written(const az_iot_connection_client* c)
       && c->deferred == DEFER_NONE && !c->user_close;
 }
 
-/** @brief Start the FAILS_SESSION SUBACK deadline when one is awaited; clear it when none is. */
-static void update_subscription_deadline(az_iot_connection_client* c)
+/** @brief Whether a FAILS_SESSION filter not yet granted is past its SUBACK deadline. */
+static bool gated_subscription_ack_overdue(const az_iot_connection_client* c)
 {
-  if (!c->subscription_gate.open)
+  uint64_t const now = az_iot_time_mono_ms();
+  for (size_t i = 0; i < c->opts.limits.max_persistent_subscriptions; ++i)
   {
-    return;
+    const az_iot_connection_persistent_subscription* s = &c->persistent_subs[i];
+    if (s->failure_scope == AZ_IOT_SUBSCRIPTION_FAILS_SESSION
+        && (s->state == AZ_IOT_CONNECTION_SUBSCRIPTION_TO_SUBSCRIBE
+            || s->state == AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBING)
+        && s->suback_deadline_ms != 0 && now >= s->suback_deadline_ms)
+    {
+      return true;
+    }
   }
-  if (gated_subscriptions_awaited(c) == 0)
-  {
-    c->subscription_gate.deadline_ms = 0;
-  }
-  else if (c->subscription_gate.deadline_ms == 0)
-  {
-    c->subscription_gate.deadline_ms = subscription_ack_deadline(c);
-  }
+  return false;
 }
 
 /** @brief Announce CONNECTED once the session's FAILS_SESSION filters are all granted. */
@@ -5350,6 +5350,11 @@ static az_iot_result write_subscription(az_iot_connection_client* c, size_t inde
       s->packet_id = pid;
     }
     return r;
+  }
+  if (s->suback_deadline_ms == 0)
+  {
+    /* Not moved by a retry, so an adapter that stays busy still times out. */
+    s->suback_deadline_ms = subscription_ack_deadline(c);
   }
   r = c->active_client->iface->subscribe(c->active_client, filter, s->qos, &pid);
   if (r == AZ_IOT_OK)
@@ -5474,6 +5479,7 @@ static void end_subscription_session(az_iot_connection_client* c)
     {
       s->state = AZ_IOT_CONNECTION_SUBSCRIPTION_TO_UNSUBSCRIBE;
     }
+    s->suback_deadline_ms = 0;
   }
   memset(&c->subscription_gate, 0, sizeof(c->subscription_gate));
 }
@@ -5483,7 +5489,6 @@ static void end_subscription_session(az_iot_connection_client* c)
  * connection whose feature clients are built after open(). */
 static void begin_feature_subscriptions(az_iot_connection_client* c)
 {
-  c->subscription_gate.deadline_ms = 0;
   c->subscription_gate.write_retry = false;
   c->subscription_gate.open = false;
 
@@ -5495,15 +5500,7 @@ static void begin_feature_subscriptions(az_iot_connection_client* c)
 
   c->subscription_gate.open = true;
   write_owed_subscriptions(c);
-  if (!c->subscription_gate.open)
-  {
-    return;
-  }
-  if (gated_subscriptions_awaited(c) == 0)
-  {
-    announce_connected(c);
-  }
-  update_subscription_deadline(c);
+  announce_if_subscriptions_granted(c);
 }
 
 /* Returns true when @p ack answers a SUBSCRIBE of a persistent filter. */
@@ -5523,6 +5520,7 @@ static bool settle_subscribe_ack(az_iot_connection_client* c, const az_iot_mqtt_
   az_iot_connection_persistent_subscription* s = &c->persistent_subs[i];
   const bool gated = s->failure_scope == AZ_IOT_SUBSCRIPTION_FAILS_SESSION;
   size_t const reason_string_len = ack->reason_string != NULL ? ack->reason_string_len : 0;
+  s->suback_deadline_ms = 0;
 
   if (ack->status == AZ_IOT_OK)
   {
@@ -5533,7 +5531,6 @@ static bool settle_subscribe_ack(az_iot_connection_client* c, const az_iot_mqtt_
       notify_subscription_result(
           c, &entry, AZ_IOT_OK, ack->protocol_code, ack->reason_string, reason_string_len);
     }
-    update_subscription_deadline(c);
     announce_if_subscriptions_granted(c);
     return true;
   }
@@ -8993,7 +8990,6 @@ static az_iot_result do_work_pass(az_iot_connection_client* client, uint32_t tim
   /* A gated filter withdrawn or dropped while its ack was still outstanding stops holding
    * the transition -- but the ack that would have announced CONNECTED is never
    * coming, so the release has to be noticed here. */
-  update_subscription_deadline(client);
   announce_if_subscriptions_granted(client);
 
   /* Fail a gate whose SUBACKs never arrived, so a broker that accepts the
@@ -9007,15 +9003,12 @@ static az_iot_result do_work_pass(az_iot_connection_client* client, uint32_t tim
    * down only when the peer's DISCONNECT arrives, so the gate outlives it for a
    * moment; without this the deadline could fault a connection that was
    * shutting down cleanly. */
-  if (client->subscription_gate.open && client->subscription_gate.deadline_ms != 0
-      && !client->user_close
+  if (client->subscription_gate.open && !client->user_close
       && (client->state[AZ_IOT_CONN_SCOPE_HUB] == AZ_IOT_CONN_STATE_CONNECTING
           || client->state[AZ_IOT_CONN_SCOPE_HUB] == AZ_IOT_CONN_STATE_CONNECTED)
-      && az_iot_time_mono_ms() >= client->subscription_gate.deadline_ms
-      && gated_subscriptions_awaited(client) > 0)
+      && gated_subscription_ack_overdue(client))
   {
     client->subscription_gate.open = false;
-    client->subscription_gate.deadline_ms = 0;
     if (az_iot_retry_policy_is_enabled(&client->opts.reconnection_policy) && !client->user_close)
     {
       schedule_reconnect(client, AZ_IOT_CONN_SCOPE_HUB, AZ_IOT_ERR_TIMEOUT);
@@ -9537,11 +9530,14 @@ bool az_iot_connection_client__twin_push_reported(const az_iot_connection_client
   return client && client->opts.twin_push.push_reported;
 }
 
-void az_iot_connection_client__subscription_gate_force_timeout(az_iot_connection_client* client)
+void az_iot_connection_client__expire_suback_deadlines(az_iot_connection_client* client)
 {
-  if (client && client->subscription_gate.deadline_ms != 0)
+  for (size_t i = 0; client && i < client->opts.limits.max_persistent_subscriptions; ++i)
   {
-    client->subscription_gate.deadline_ms = 1;
+    if (client->persistent_subs[i].suback_deadline_ms != 0)
+    {
+      client->persistent_subs[i].suback_deadline_ms = 1;
+    }
   }
 }
 
@@ -10575,6 +10571,7 @@ az_iot_result az_iot_connection_client__add_subscription_on_connect(
   s->profile = profile;
   s->failure_scope = failure_scope;
   s->on_result = on_result;
+  s->suback_deadline_ms = 0;
   s->state = AZ_IOT_CONNECTION_SUBSCRIPTION_TO_SUBSCRIBE;
 
   /* Written now when the session can carry it -- the connection is up, or its restore is still in
@@ -10592,7 +10589,6 @@ az_iot_result az_iot_connection_client__add_subscription_on_connect(
       return r;
     }
   }
-  update_subscription_deadline(client);
   return AZ_IOT_OK;
 }
 

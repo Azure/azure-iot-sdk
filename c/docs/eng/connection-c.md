@@ -996,7 +996,7 @@ a slow path. Constants are `#ifndef`-guarded and can be raised at build time, ex
 | CSR slot | 1 | In-flight hub CSR renewals | `AZ_IOT_ERR_BUSY` |
 | `AZ_IOT_DEFAULT_CONNECT_TIMEOUT_SECONDS` | 30 | Connect attempt, hub and DPS alike | Adapter-reported failure → `AZ_IOT_ERR_MQTT` |
 | `AZ_IOT_DEFAULT_KEEP_ALIVE_SECONDS` | 30 | MQTT keep-alive in CONNECT | — |
-| `AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS` | 60 | The subscription gate and the MQTTv5 presence SUBACK: how long the SUBACKs of one batch may take | `AZ_IOT_ERR_TIMEOUT` |
+| `AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS` | 60 | A `FAILS_SESSION` filter and the MQTTv5 presence SUBACK: how long each SUBACK may take | `AZ_IOT_ERR_TIMEOUT` |
 | `az_iot_defensive_timeout__ms()` | 5–15 min | MQTTv5 birth-ack: 5, 6, 8, then 10 min base per consecutive miss, plus 0–5 min jitter | `AZ_IOT_ERR_TIMEOUT` |
 | `AZ_IOT_DPS_HOLD_TIMEOUT_MS` | 60000 | How long registration may be held for a pre-registration exchange | the hold expires and registration proceeds |
 | `AZ_IOT_DEFAULT_MAX_HUB_CONNECT_ATTEMPTS_BEFORE_REPROVISION` | 50 | Consecutive hub connect failures before the client re-provisions | `needs_reprovision` set; not an error |
@@ -1083,13 +1083,13 @@ connection client itself, or a feature client.
 | Birth | Birth-ack arrives while still subscribing | ignored as a birth-ack | connection client | falls through to `az_iot_dispatch_route()`, and is dropped if no prefix matches | The interception is guarded on `presence.phase == PRESENCE_PHASE_BIRTH`. Correct. |
 | Birth | Birth-ack carries a correlation value from an earlier attempt | ignored as a birth-ack | `presence_is_birth_ack()` | routed to dispatch, then dropped | A fresh 16-byte nonce is generated per attempt and compared with `memcmp`. This is the epoch guard; there is no separate generation counter. |
 | Birth | Birth-ack arrives after `close()` | ignored | connection client | logged at debug, `break` | Same guard as the late CONNACK. |
-| SUBACK | A SUBACK whose packet id is not the presence subscribe | handed to the gate | connection client | `subscription_gate_settle()` | The presence SUBACK is matched first by packet id; everything else goes to the subscription gate of [§9.5.6](#956-phase-6--subscription-gate). |
+| SUBACK | A SUBACK whose packet id is not the presence subscribe | handed to the gate | connection client | `settle_subscribe_ack()` | The presence SUBACK is matched first by packet id; everything else goes to the subscription gate of [§9.5.6](#956-phase-6--subscription-gate). |
 
 #### 9.5.6 Phase 6 — subscription gate
 
-The gate is **implemented**. `begin_feature_subscriptions()` issues every persistent filter, tracks
-the packet ids of the ones scoped `AZ_IOT_SUBSCRIPTION_FAILS_SESSION`, and `announce_connected()`
-runs only once none are outstanding. Filters registered after that are written at once; the gate
+The gate is **implemented**. `begin_feature_subscriptions()` issues every persistent filter; each
+entry keeps its own packet id and SUBACK deadline, and `announce_connected()` runs only once no
+entry scoped `AZ_IOT_SUBSCRIPTION_FAILS_SESSION` is still awaited. Filters registered after that are written at once; the gate
 stays open until the session ends. Each entry declares its own blast radius at registration:
 
 | Scope | Meaning | On refusal |
@@ -1113,7 +1113,7 @@ registry carries MQTTv3 feature filters and application custom topics.
 | UNSUBACK | Accepted | `AZ_IOT_OK` | `settle_unsubscribe_ack()` | the entry is freed | |
 | UNSUBACK | Failed | `AZ_IOT_ERR_MQTT` | `settle_unsubscribe_ack()` | the UNSUBSCRIBE is owed again, and sent on the next session that keeps this one | |
 | SUBSCRIBE | The subscribe call fails synchronously | the adapter's result | connection client | scoped the same way its refusal would be | A SUBSCRIBE that could not be written is not treated more leniently than one the broker refused. |
-| SUBACK | No SUBACK within `subscription_ack_timeout_seconds` (default 60) | `AZ_IOT_ERR_TIMEOUT` | connection client | `DEFER_RECONNECT` — transient, so a policy retries it | The gate is cleared first, so the next attempt starts a fresh batch. |
+| SUBACK | No SUBACK within `subscription_ack_timeout_seconds` (default 60) | `AZ_IOT_ERR_TIMEOUT` | connection client | `DEFER_RECONNECT` — transient, so a policy retries it | Each `FAILS_SESSION` filter has its own deadline, started by the first attempt to write its SUBSCRIBE in the session (a busy one included, so an adapter that stays busy times out too) and ended by its SUBACK or the session. A filter registered later waits its full timeout. |
 | Registry | Persistent-subscription registry full (one past `limits.max_persistent_subscriptions`, 8 by default) | `AZ_IOT_ERR_NOT_ENOUGH_SPACE` | connection client | the registration call fails; the connection is unaffected | A withdrawn entry keeps its slot until its UNSUBACK or a fresh session settles it, so the call can fail while UNSUBACKs are pending; registering the same wire filter again takes a withdrawn slot back. |
 | Registry | Topic filter longer than 256 bytes | `AZ_IOT_ERR_INVALID_ARG` | connection client | as above | Rejected before the transport is touched; never truncated. |
 | SUBACK, UNSUBACK | Packet id no entry is waiting on | ignored | `settle_subscribe_ack()`, `settle_unsubscribe_ack()` | logged at debug | An ack for a SUBSCRIBE this connection never issued, or one left over from a session that has gone. There is no owner to tell and nothing to release. |

@@ -45,6 +45,8 @@ struct az_iot_mock_mqtt_client
    * is encoded as has_override[kind] == false. */
   bool has_override[AZ_IOT_MOCK_CALL_KIND_COUNT];
   az_iot_result override_result[AZ_IOT_MOCK_CALL_KIND_COUNT];
+  /* The override applies to every call of the kind until replaced. */
+  bool override_persists[AZ_IOT_MOCK_CALL_KIND_COUNT];
 
   queued_event pending[AZ_IOT_MOCK_EVENT_QUEUE_MAX];
   size_t pending_head;
@@ -147,7 +149,7 @@ static az_iot_result take_override(az_iot_mock_mqtt_client* m, az_iot_mock_call_
 {
   if (m->has_override[k])
   {
-    m->has_override[k] = false;
+    m->has_override[k] = m->override_persists[k];
     return m->override_result[k];
   }
   return AZ_IOT_OK;
@@ -757,6 +759,21 @@ void az_iot_mock_mqtt_client_set_next_result(
   }
   m->has_override[kind] = true;
   m->override_result[kind] = result;
+  m->override_persists[kind] = false;
+}
+
+void az_iot_mock_mqtt_client_set_result(
+    az_iot_mock_mqtt_client* m,
+    az_iot_mock_call_kind kind,
+    az_iot_result result)
+{
+  if (!m || kind >= AZ_IOT_MOCK_CALL_KIND_COUNT)
+  {
+    return;
+  }
+  m->has_override[kind] = result != AZ_IOT_OK;
+  m->override_result[kind] = result;
+  m->override_persists[kind] = true;
 }
 
 bool az_iot_mock_mqtt_client_inject_event(az_iot_mock_mqtt_client* m, const az_iot_mqtt_event* evt)
