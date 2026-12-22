@@ -121,7 +121,8 @@ extern "C"
       const az_iot_mqttv5_custom_topic_received_message* message,
       void* user_ctx);
 
-  /** @brief The broker's answer to one subscription. Valid only during the callback. */
+  /** @brief The outcome of one SUBSCRIBE: the broker's answer, or the SDK's failure to send it.
+   * Valid only during the callback. */
   typedef struct az_iot_mqttv5_custom_topic_subscription_result
   {
     /** The filter as passed to az_iot_mqttv5_custom_topic_client_subscribe(). */
@@ -132,7 +133,9 @@ extern "C"
      *   dropped: it is not sent again.
      * - AZ_IOT_ERR_NOT_SUPPORTED: dropped, as the device was provisioned to an mqttv3 hub.
      * - Any other error (e.g. AZ_IOT_ERR_MQTT for 0x80 or 0x97): kept, and sent again on a later
-     *   session or subscribe.
+     *   session or subscribe; except when the SDK could not send a queued or restored SUBSCRIBE
+     *   (the adapter's error, @p reason_code 0), which drops it. Subscribing again restores the
+     *   subscription in both cases.
      */
     az_iot_result status;
     /** The SUBACK reason code: the granted QoS (0 or 1) or the failure. 0 when none. */
@@ -143,8 +146,8 @@ extern "C"
   } az_iot_mqttv5_custom_topic_subscription_result;
 
   /**
-   * @brief The broker answered a subscription: once per SUBSCRIBE the SDK sends for it, so again
-   *        each time a new session restores it.
+   * @brief A subscription's SUBSCRIBE was answered, or could not be sent: once per SUBSCRIBE, so
+   *        again each time a new session restores it.
    *
    * @param result   Valid only during the call.
    * @param user_ctx az_iot_mqttv5_custom_topic_client_options::user_ctx.
@@ -272,7 +275,7 @@ extern "C"
    *
    * Works online or offline: the SUBSCRIBE is sent now when the session is up, else when it next
    * comes up. Each new session sends it again, unless the broker kept the session (CONNACK Session
-   * Present). Each broker answer reaches
+   * Present). Each broker answer, and each failure to send it later, reaches
    * az_iot_mqttv5_custom_topic_client_options::on_subscription; a refusal does not end the
    * connection. Subscribing to a filter the client already holds only changes its QoS. The SDK
    * never subscribes to a custom topic by itself.
