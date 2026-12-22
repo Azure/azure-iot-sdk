@@ -227,10 +227,10 @@ extern "C"
   bool az_iot_connection_client__holds_sends_for_session_end(
       const az_iot_connection_client* client);
 
-  /* Test seam: force a pending subscription gate to expire on the next
-   * do_work(). No-op when no gate is armed. Lets unit tests exercise the
-   * never-acked path without waiting out the configured timeout. */
-  void az_iot_connection_client__subscription_gate_force_timeout(az_iot_connection_client* client);
+  /* Test seam: make every SUBACK deadline running expire on the next do_work(). No-op when none
+   * is. Lets unit tests exercise the never-acked path without waiting out the configured timeout.
+   */
+  void az_iot_connection_client__expire_suback_deadlines(az_iot_connection_client* client);
 
   /* Register an inbound MESSAGE handler. ConnectionClient lazily allocates a
    * dispatch table on the first call. Each registered handler is invoked
@@ -546,50 +546,63 @@ extern "C"
       az_iot_mqtt_qos qos,
       uint16_t* out_packet_id);
 
-  /* Register a persistent subscription that is (re)issued on every CONNECTED
-   * transition. Feature clients call this at create time so the SUBSCRIBE is
-   * automatically refreshed across reconnects. The topic_filter string is
-   * copied. Returns ERR_NOT_ENOUGH_SPACE if the persistent-subscription registry
-   * is full (current bound: 8). If the client is already CONNECTED, the
-   * SUBSCRIBE is also issued immediately.
+  /**
+   * @brief Register a persistent subscription: subscribed on every session the broker does not
+   * already hold it in (Session Present), until withdrawn.
    *
-   * `owner` identifies the registering feature client so it can withdraw its
-   * own entries later; pass the same pointer used for the inbound handlers.
+   * Written at once when the session can carry it, else when the next one starts. The filter is
+   * copied; `{deviceId}` in it is replaced with the device id each time it is sent.
    *
-   * `failure_scope` says what a refusal costs. A feature client's own filter is
-   * AZ_IOT_SUBSCRIPTION_FAILS_SESSION: it cannot work without it, so the
-   * connection fails rather than coming up with a dead feature. An
-   * application-supplied topic is AZ_IOT_SUBSCRIPTION_FAILS_SELF, and
-   * `on_failed` is how its owner is told; pass NULL for a gated filter, which
-   * reports through the connection state instead. */
+   * Registering a filter @p owner already holds changes only its QoS (resent if different; refused
+   * with AZ_IOT_ERR_BUSY while its SUBSCRIBE awaits the SUBACK). Registering a filter that is being
+   * withdrawn takes that entry back.
+   *
+   * The filter is for the hub generation the owner required with
+   * az_iot_connection_client__require_profile(), or else the connection's. Filters of another
+   * generation are dropped when DPS assigns a hub; a FAILS_SELF one is reported with
+   * AZ_IOT_ERR_NOT_SUPPORTED.
+   *
+   * @param owner The registering feature client; pass the same pointer to remove it.
+   * @param failure_scope What a refusal costs. A feature client's own filter is FAILS_SESSION: the
+   *        connection fails rather than coming up with a dead feature. An application-supplied
+   *        topic is FAILS_SELF.
+   * @param on_result Told each SUBACK of a FAILS_SELF entry; NULL for FAILS_SESSION.
+   * @return AZ_IOT_ERR_NOT_ENOUGH_SPACE when the registry is full; AZ_IOT_ERR_BUSY for a QoS
+   *         change while the SUBSCRIBE is in flight; the adapter's error, AZ_IOT_ERR_BUSY included,
+   *         when the SUBSCRIBE could not be written (nothing registered); AZ_IOT_OK otherwise.
+   */
   az_iot_result az_iot_connection_client__add_subscription_on_connect(
       az_iot_connection_client* client,
       const char* topic_filter,
       az_iot_mqtt_qos qos,
       const void* owner,
       az_iot_subscription_failure_scope failure_scope,
-      az_iot_subscription_failed_callback on_failed);
+      az_iot_subscription_result_callback on_result);
 
-  /* Withdraw every persistent subscription registered by `owner`. Returns the
-   * number removed.
+  /**
+   * @brief Withdraw every persistent subscription registered by @p owner.
    *
-   * Each removed entry is also UNSUBSCRIBEd when connected, on both
-   * generations. MQTTv5's device-wide `ih/{device_id}/dev/#` subscription is not
-   * at risk from this: the presence handshake takes it out directly rather than
-   * through the persistent-subscription registry, so it has no owner and this
-   * function can never select it. Withdrawing an entry underneath it does not
-   * disturb it either -- the wildcard keeps matching.
+   * An entry the broker may hold is UNSUBSCRIBEd (now, or on the next session that resumes the
+   * broker session) unless another owner holds the same filter; any other entry is freed at once.
+   * Either way it is never subscribed again and its callback is never called again. MQTTv5's
+   * `ih/{device_id}/dev/#` subscription is not in the registry, so it is never affected.
    *
-   * On MQTTv5 this is now a registry removal in practice, because no feature
-   * client registers a filter there any more: the wildcard covers them all. It
-   * still issues the UNSUBSCRIBE for anything that is registered, which is what
-   * an application custom topic will be.
-   *
-   * Safe to call when disconnected: the entries are dropped either way, so a
-   * later reconnect does not resurrect them. */
+   * @return The number withdrawn.
+   */
   size_t az_iot_connection_client__remove_subscriptions_for(
       az_iot_connection_client* client,
       const void* owner);
+
+  /**
+   * @brief Withdraw @p owner's persistent subscription to @p topic_filter, as
+   * az_iot_connection_client__remove_subscriptions_for() does.
+   *
+   * @return AZ_IOT_OK; AZ_IOT_ERR_NOT_FOUND when @p owner does not hold @p topic_filter.
+   */
+  az_iot_result az_iot_connection_client__remove_subscription(
+      az_iot_connection_client* client,
+      const void* owner,
+      const char* topic_filter);
 
   /* Build the topics a feature client needs, once the connection knows the
    * device id and generation it will actually use.

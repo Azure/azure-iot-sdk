@@ -999,7 +999,7 @@ static void a_gate_that_is_never_acked_times_out(void** state)
   (void)open_to_pending_gate(fx, "restored/#");
   assert_false(az_iot_connection_client__is_connected(fx->client));
 
-  az_iot_connection_client__subscription_gate_force_timeout(fx->client);
+  az_iot_connection_client__expire_suback_deadlines(fx->client);
   (void)az_iot_connection_client_do_work(fx->client, 0);
 
   assert_false(az_iot_connection_client__is_connected(fx->client));
@@ -1328,7 +1328,7 @@ static void a_gate_deadline_does_not_fault_a_closing_client(void** state)
   assert_false(az_iot_connection_client__is_connected(fx->client));
 
   assert_int_equal(az_iot_connection_client_close(fx->client), AZ_IOT_OK);
-  az_iot_connection_client__subscription_gate_force_timeout(fx->client);
+  az_iot_connection_client__expire_suback_deadlines(fx->client);
   (void)az_iot_connection_client_do_work(fx->client, 0);
 
   assert_int_not_equal(az_iot_test_last_state(&fx->log), AZ_IOT_CONN_STATE_FAULTED);
@@ -1372,7 +1372,7 @@ static void a_dropped_session_clears_the_gate(void** state)
   (void)az_iot_connection_client_do_work(fx->client, 0);
 
   /* Nothing to expire: the gate went with the session. */
-  az_iot_connection_client__subscription_gate_force_timeout(fx->client);
+  az_iot_connection_client__expire_suback_deadlines(fx->client);
   (void)az_iot_connection_client_do_work(fx->client, 0);
   assert_int_not_equal(az_iot_test_last_state(&fx->log), AZ_IOT_CONN_STATE_FAULTED);
 
@@ -1386,6 +1386,119 @@ static void a_dropped_session_clears_the_gate(void** state)
       az_iot_mock_mqtt_client_inject_suback(m2, subscribe_pid_for(m2, "restored/#"), AZ_IOT_OK));
   (void)az_iot_connection_client_do_work(fx->client, 0);
   assert_true(az_iot_connection_client__is_connected(fx->client));
+}
+
+/* A SUBACK deadline belongs to the session that wrote the SUBSCRIBE: the next session gives the
+ * same filter a full timeout of its own instead of inheriting one already running down. */
+static void a_new_session_gives_the_subscribe_a_full_deadline(void** state)
+{
+  az_iot_test_conn* fx = (az_iot_test_conn*)*state;
+  az_iot_mock_mqtt_client* m = open_to_pending_gate(fx, "restored/#");
+
+  az_iot_test_wait_ms(700u);
+  assert_true(az_iot_mock_mqtt_client_inject_disconnected(m));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  az_iot_test_make_retry_due_now(fx->client);
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  az_iot_mock_mqtt_client* m2 = az_iot_mock_mqtt_adapter_last_client();
+  assert_non_null(m2);
+  assert_true(az_iot_mock_mqtt_client_inject_connected(m2, AZ_IOT_OK));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+
+  /* Past the first session's deadline, within the second's. */
+  az_iot_test_wait_ms(500u);
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  assert_int_equal(az_iot_test_last_state(&fx->log), AZ_IOT_CONN_STATE_CONNECTING);
+
+  assert_true(
+      az_iot_mock_mqtt_client_inject_suback(m2, subscribe_pid_for(m2, "restored/#"), AZ_IOT_OK));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  assert_true(az_iot_connection_client__is_connected(fx->client));
+}
+
+/* Each filter waits its own timeout for its SUBACK: one registered while another is awaited does
+ * not inherit the deadline already running. */
+static void a_filter_registered_later_gets_its_own_suback_deadline(void** state)
+{
+  az_iot_test_conn* fx = (az_iot_test_conn*)*state;
+  az_iot_mock_mqtt_client* m = open_to_pending_gate(fx, "restored/#");
+
+  az_iot_test_wait_ms(700u);
+  assert_int_equal(
+      az_iot_connection_client__add_subscription_on_connect(
+          fx->client, "later/#", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
+      AZ_IOT_OK);
+  assert_true(
+      az_iot_mock_mqtt_client_inject_suback(m, subscribe_pid_for(m, "restored/#"), AZ_IOT_OK));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+
+  /* Past the first filter's deadline, within the second's. */
+  az_iot_test_wait_ms(500u);
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  assert_int_equal(az_iot_test_last_state(&fx->log), AZ_IOT_CONN_STATE_CONNECTING);
+
+  az_iot_test_wait_ms(700u);
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  assert_int_equal(az_iot_test_last_state(&fx->log), AZ_IOT_CONN_STATE_RETRY_PENDING);
+  assert_int_equal(
+      az_iot_test_reason_for(&fx->log, AZ_IOT_CONN_STATE_RETRY_PENDING), AZ_IOT_ERR_TIMEOUT);
+}
+
+/* A SUBSCRIBE the adapter never accepts is as stuck as one the broker never answers: the deadline
+ * starts at the first attempt and a retry does not move it. */
+static void an_adapter_that_stays_busy_still_times_out(void** state)
+{
+  az_iot_test_conn* fx = (az_iot_test_conn*)*state;
+  assert_int_equal(
+      az_iot_connection_client__add_subscription_on_connect(
+          fx->client, "restored/#", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
+      AZ_IOT_OK);
+  assert_int_equal(az_iot_connection_client_open(fx->client), AZ_IOT_OK);
+  az_iot_mock_mqtt_client* m = az_iot_mock_mqtt_adapter_last_client();
+  az_iot_mock_mqtt_client_set_result(m, AZ_IOT_MOCK_CALL_SUBSCRIBE, AZ_IOT_ERR_BUSY);
+  assert_true(az_iot_mock_mqtt_client_inject_connected(m, AZ_IOT_OK));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  assert_int_equal(az_iot_test_last_state(&fx->log), AZ_IOT_CONN_STATE_CONNECTING);
+
+  az_iot_test_wait_ms(1200u);
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  assert_true(az_iot_mock_mqtt_client_count_of(m, AZ_IOT_MOCK_CALL_SUBSCRIBE) >= 2);
+  assert_int_equal(az_iot_test_last_state(&fx->log), AZ_IOT_CONN_STATE_RETRY_PENDING);
+  assert_int_equal(
+      az_iot_test_reason_for(&fx->log, AZ_IOT_CONN_STATE_RETRY_PENDING), AZ_IOT_ERR_TIMEOUT);
+}
+
+/* A filter queued behind one the adapter stays busy for is never written, yet its deadline still
+ * runs: the session times out instead of staying CONNECTING. */
+static void a_filter_queued_behind_a_busy_one_still_times_out(void** state)
+{
+  az_iot_test_conn* fx = (az_iot_test_conn*)*state;
+  sub_failure_probe probe = { 0 };
+  assert_int_equal(
+      az_iot_connection_client__add_subscription_on_connect(
+          fx->client,
+          "custom/topic/#",
+          AZ_IOT_MQTT_QOS_1,
+          &probe,
+          AZ_IOT_SUBSCRIPTION_FAILS_SELF,
+          on_sub_failed),
+      AZ_IOT_OK);
+  assert_int_equal(
+      az_iot_connection_client__add_subscription_on_connect(
+          fx->client, "restored/#", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
+      AZ_IOT_OK);
+  assert_int_equal(az_iot_connection_client_open(fx->client), AZ_IOT_OK);
+  az_iot_mock_mqtt_client* m = az_iot_mock_mqtt_adapter_last_client();
+  az_iot_mock_mqtt_client_set_result(m, AZ_IOT_MOCK_CALL_SUBSCRIBE, AZ_IOT_ERR_BUSY);
+  assert_true(az_iot_mock_mqtt_client_inject_connected(m, AZ_IOT_OK));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  assert_int_equal(az_iot_test_last_state(&fx->log), AZ_IOT_CONN_STATE_CONNECTING);
+
+  az_iot_test_wait_ms(1200u);
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  assert_int_equal(az_iot_test_last_state(&fx->log), AZ_IOT_CONN_STATE_RETRY_PENDING);
+  assert_int_equal(
+      az_iot_test_reason_for(&fx->log, AZ_IOT_CONN_STATE_RETRY_PENDING), AZ_IOT_ERR_TIMEOUT);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2145,6 +2258,16 @@ int main(void)
         a_failed_immediate_subscribe_registers_nothing, setup_two_attempts, teardown),
     cmocka_unit_test_setup_teardown(
         a_dropped_session_clears_the_gate, setup_two_attempts, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_new_session_gives_the_subscribe_a_full_deadline, setup_short_gate_deadline, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_filter_registered_later_gets_its_own_suback_deadline,
+        setup_short_gate_deadline,
+        teardown),
+    cmocka_unit_test_setup_teardown(
+        an_adapter_that_stays_busy_still_times_out, setup_short_gate_deadline, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_filter_queued_behind_a_busy_one_still_times_out, setup_short_gate_deadline, teardown),
     cmocka_unit_test_setup_teardown(
         a_gate_deadline_does_not_fault_a_closing_client, setup_two_attempts, teardown),
     cmocka_unit_test_setup_teardown(

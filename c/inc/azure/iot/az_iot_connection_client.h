@@ -1350,15 +1350,18 @@ extern "C"
     AZ_IOT_SUBSCRIPTION_FAILS_SELF
   } az_iot_subscription_failure_scope;
 
-  /* Reports that a FAILS_SELF subscription did not come up. The entry is already
-   * out of the registry when this runs, so the callback may re-register.
+  /* Reports the outcome of each SUBSCRIBE of a FAILS_SELF subscription: AZ_IOT_OK with the granted
+   * QoS in `protocol_code` when granted, an error otherwise. On AZ_IOT_ERR_SUBSCRIPTION_REFUSED the
+   * entry is already out of the registry when this runs, so the callback may re-register; on any
+   * other error the entry is kept and its SUBSCRIBE is sent again by the next write pass of
+   * subscriptions, on the next session at the latest.
    * `protocol_code` is the verbatim wire code, 0 when there was none.
    * `reason_string` is the MQTT 5 SUBACK's Reason String, verbatim: UTF-8, not
    * NUL-terminated; NULL when there was none or the adapter did not report it,
    * non-NULL with `reason_string_len` 0 when present and empty. Diagnostics
    * only. `topic_filter` and `reason_string` are valid only for the duration of
    * the call. */
-  typedef void (*az_iot_subscription_failed_callback)(
+  typedef void (*az_iot_subscription_result_callback)(
       const char* topic_filter,
       az_iot_result reason,
       int32_t protocol_code,
@@ -1480,8 +1483,9 @@ extern "C"
 #ifndef AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS
 #define AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS 60
 #endif
-/* Length of one persistent topic filter, terminator included. */
-#define AZ_IOT_PERSISTENT_SUB_TOPIC_MAX 128
+/* Length of one persistent topic filter, terminator included: 256 bytes, the mqttv5 hub limit. The
+ * limit holds after `{deviceId}` is replaced. */
+#define AZ_IOT_PERSISTENT_SUB_TOPIC_MAX 257
 #ifndef AZ_IOT_DPS_TOPIC_BUF
 #define AZ_IOT_DPS_TOPIC_BUF 256
 #endif
@@ -1673,31 +1677,100 @@ extern "C"
     /* Identifies the publish holding the slot (see az_iot_publish_handle); 0 when none. */
     uint64_t publish_id;
   } az_iot_connection_pending_publish;
+  /* The step a persistent subscription is at with the broker. A filter goes
+   * SUBSCRIBE_PENDING -> SUBSCRIBING -> SUBSCRIBED while its owner wants it, and
+   * UNSUBSCRIBE_PENDING -> UNSUBSCRIBING -> FREE after its owner withdraws it. A session that
+   * ends moves SUBSCRIBING back to SUBSCRIBE_PENDING and UNSUBSCRIBING back to
+   * UNSUBSCRIBE_PENDING, because a packet with no ack may not have reached the broker. */
+  typedef enum az_iot_connection_subscription_state
+  {
+    /* The slot holds no filter and can take a new registration. */
+    AZ_IOT_CONNECTION_SUBSCRIPTION_FREE = 0,
+    /* The owner wants the filter, and the next write pass sends its SUBSCRIBE. */
+    AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBE_PENDING,
+    /* The SUBSCRIBE was sent; its SUBACK has not arrived yet. */
+    AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBING,
+    /* The broker granted the filter in the current broker session. */
+    AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBED,
+    /* The owner withdrew the filter while the broker may hold it, and the next write pass sends
+     * its UNSUBSCRIBE. */
+    AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING,
+    /* The UNSUBSCRIBE was sent; its UNSUBACK has not arrived yet. */
+    AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBING
+  } az_iot_connection_subscription_state;
+  /* Whether the broker may hold a persistent subscription's filter, and why. It decides whether
+   * withdrawing the filter needs an UNSUBSCRIBE, and what a refused SUBSCRIBE leaves behind. */
+  typedef enum az_iot_connection_broker_hold
+  {
+    /* No SUBSCRIBE of the filter was sent in the current broker session: withdrawing it needs no
+     * UNSUBSCRIBE. Set on a fresh broker session and on an identity change. */
+    AZ_IOT_CONNECTION_BROKER_HOLDS_NOTHING = 0,
+    /* Only while SUBSCRIBING: the first SUBSCRIBE of the filter in this broker session was sent.
+     * A refusal makes it HOLDS_NOTHING; a grant, or an end without the broker's verdict (no
+     * SUBACK, or a failure that is not a refusal), makes it MAY_HOLD_FROM_EARLIER_GRANT. */
+    AZ_IOT_CONNECTION_BROKER_MAY_HOLD_FROM_SUBSCRIBE_IN_FLIGHT,
+    /* A SUBSCRIBE of the filter was granted in this broker session, or may have been (it ended
+     * without the broker's verdict). A later refused SUBSCRIBE does not undo it, so withdrawing
+     * the filter still needs an UNSUBSCRIBE. */
+    AZ_IOT_CONNECTION_BROKER_MAY_HOLD_FROM_EARLIER_GRANT
+  } az_iot_connection_broker_hold;
+  /* One filter a feature client or the application asked the connection to keep subscribed,
+   * across reconnects, until it is withdrawn. */
   typedef struct az_iot_connection_persistent_subscription
   {
+    /* The filter as registered. `{deviceId}` in it is replaced with the device id each time it is
+     * sent, so it stays right after DPS assigns a new id. */
     char topic_filter[AZ_IOT_PERSISTENT_SUB_TOPIC_MAX];
+    /* The QoS the SUBSCRIBE asks for. */
     az_iot_mqtt_qos qos;
-    /* The feature client that registered this filter, so its deinit() can
-     * withdraw exactly its own entries without rebuilding the strings. */
+    /* The feature client or application object that registered the filter. Its deinit() passes it
+     * to withdraw exactly its own filters. NULL once withdrawn. */
     const void* owner;
-    /* The generation this filter was built for. A reconnect that resolves a
-     * different profile drops it instead of re-issuing a filter the new hub
-     * will not recognise -- see docs/eng/connection-c.md section 5.3. */
+    /* The hub generation the filter was built for. When DPS assigns a hub of the other
+     * generation, the filter is dropped rather than sent to a hub that does not know it; see
+     * docs/eng/connection-c.md section 5.3. */
     az_iot_connection_profile profile;
-    /* Whether a refusal ends the session or only this subscription. */
+    /* What a refusal costs: the whole session (a feature client's own filter) or only this
+     * filter (an application topic). */
     az_iot_subscription_failure_scope failure_scope;
-    /* Told when a FAILS_SELF filter fails. NULL on a FAILS_SESSION entry,
-     * which reports through the connection state instead. */
-    az_iot_subscription_failed_callback on_failed;
-    bool in_use;
-  } az_iot_connection_persistent_subscription;
-  /* A SUBACK still outstanding for a persistent filter issued on this session. */
-  typedef struct az_iot_connection_subscription_ack
-  {
+    /* Told the outcome of each SUBSCRIBE of a FAILS_SELF filter. NULL for a FAILS_SESSION filter,
+     * whose refusal fails the session instead. */
+    az_iot_subscription_result_callback on_result;
+    /* The time (az_iot_time_mono_ms()) by which the SUBACK must arrive, or a FAILS_SESSION
+     * filter fails the session. Set by the first pass that owes the SUBSCRIBE in a session, written
+     * or not (so a filter the adapter stays busy for, or queued behind one, still times out).
+     * Cleared to 0 by the SUBACK, by the end of the session and by a new registration. */
+    uint64_t suback_deadline_ms;
+    /* The packet id of the SUBSCRIBE or UNSUBSCRIBE in flight, matched against its ack. */
     uint16_t packet_id;
-    uint8_t sub_index; /* into persistent_subs[] */
-    bool gated;
-  } az_iot_connection_subscription_ack;
+    /* The step the filter is at with the broker. */
+    az_iot_connection_subscription_state state;
+    /* Whether the broker may hold the filter from a SUBSCRIBE in the current broker session, sent
+     * by this entry or by another owner of the same filter that released it since. */
+    az_iot_connection_broker_hold broker_hold;
+  } az_iot_connection_persistent_subscription;
+  /* Every persistent subscription of a connection, and whether the current session can carry
+   * their SUBSCRIBE and UNSUBSCRIBE packets. Managed by src/core/subscription_registry.c. The
+   * connection announces CONNECTED only once every FAILS_SESSION filter is granted, so a feature
+   * client rebuilt from that callback never sends a request before the subscription that carries
+   * its response exists. FAILS_SELF filters never hold CONNECTED back. */
+  typedef struct az_iot_subscription_registry
+  {
+    /* The persistent subscriptions, in a caller-owned array of `capacity` slots. */
+    az_iot_connection_persistent_subscription* entries;
+    /* The number of slots in `entries`. */
+    size_t capacity;
+    /* Set once this session's CONNACK has told the registry whether the broker kept its session
+     * (Session Present). A session that ends before that leaves what the broker holds unknown, so
+     * granted filters are subscribed again on the next session. */
+    bool connack_applied;
+    /* Set while SUBSCRIBE and UNSUBSCRIBE packets can be sent: from the start of the session's
+     * subscription restore until the session ends or starts failing. */
+    bool writable;
+    /* Set when a write pass stopped early (the adapter was busy, or an owner's callback ran) or a
+     * refused filter left an UNSUBSCRIBE pending: do_work() runs another write pass. */
+    bool write_pass_pending;
+  } az_iot_subscription_registry;
   typedef struct az_iot_connection_feature_client_bind
   {
     void* owner;
@@ -1732,8 +1805,6 @@ extern "C"
        (publish_reservations) * sizeof(az_iot_connection_publish_reservation))         \
    + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                                         \
        (persistent_subscriptions) * sizeof(az_iot_connection_persistent_subscription)) \
-   + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                                         \
-       (persistent_subscriptions) * sizeof(az_iot_connection_subscription_ack))        \
    + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                                         \
        (feature_observers) * sizeof(az_iot_connection_feature_observer))               \
    + AZ_IOT_CONNECTION_CLIENT_WORKSPACE_ALIGN(                                         \
@@ -1848,9 +1919,7 @@ extern "C"
 
     az_iot_connection_pending_publish* pending_pubacks;
 
-    az_iot_connection_persistent_subscription* persistent_subs;
-    /* SUBACKs outstanding for persistent filters; see subscription_gate. */
-    az_iot_connection_subscription_ack* subscription_acks;
+    az_iot_subscription_registry subscriptions;
 
     /* Effective hub hostname / device id when not caller-provided (DPS-assigned,
      * mock, or runtime-set). Inline fixed buffers in this caller-allocated struct
@@ -2071,22 +2140,6 @@ extern "C"
       void* user_ctx;
       uint64_t deadline_ms; /* abandon the op if no terminal response by here */
     } csr_op;
-
-    /* SUBACKs still outstanding for the persistent filters issued on this
-     * session. CONNECTED is announced once every FAILS_SESSION filter has been
-     * granted, so a feature client rebuilt from that callback never publishes a
-     * request before the subscription carrying its response exists. FAILS_SELF
-     * filters ride the same batch but never hold the transition: their outcome
-     * cannot change whether the session is honest about being live. An empty
-     * gated set announces immediately. */
-    struct
-    {
-      /* Entries in subscription_acks[]. */
-      size_t pending_count;
-      size_t gated_outstanding;
-      uint64_t deadline_ms;
-      bool active;
-    } subscription_gate;
 
     /* MQTTv5 presence (birth) handshake. After CONNACK on a HUB_MQTT_V5 (v5)
      * session the client SUBSCRIBEs to ih/{deviceId}/dev/#, PUBLISHes a birth
