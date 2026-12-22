@@ -1208,7 +1208,8 @@ static void a_refused_subscription_is_reported_and_not_restored(void** state)
   assert_string_equal(g_received.filter, "granted/#");
 }
 
-/* A SUBSCRIBE that failed without a refusal stays owed; subscribing again sends it again at once.
+/* A SUBSCRIBE that failed without a refusal stays pending; subscribing again sends it again at
+ * once.
  */
 static void a_failed_subscription_can_be_retried_at_once(void** state)
 {
