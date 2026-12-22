@@ -422,7 +422,7 @@ size_t az_iot_subscription_registry__remove_owner(
   return removed;
 }
 
-size_t az_iot_subscription_registry__count_live(
+size_t az_iot_subscription_registry__count_in_use(
     const az_iot_subscription_registry* registry,
     az_iot_connection_profile profile,
     const char* filter_prefix,
@@ -433,7 +433,7 @@ size_t az_iot_subscription_registry__count_live(
   for (size_t i = 0; i < registry->capacity; ++i)
   {
     const az_iot_connection_persistent_subscription* s = &registry->entries[i];
-    if (subscription_is_live(s) && s->profile == profile
+    if (s->state != AZ_IOT_CONNECTION_SUBSCRIPTION_FREE && s->profile == profile
         && (prefix_len == 0 || strncmp(s->topic_filter, filter_prefix, prefix_len) == 0)
         && (excluded_filter == NULL || strcmp(s->topic_filter, excluded_filter) != 0))
     {

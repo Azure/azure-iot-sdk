@@ -10127,13 +10127,13 @@ az_iot_result az_iot_connection_client__remove_subscription(
   return result;
 }
 
-size_t az_iot_connection_client__count_live_subscriptions(
+size_t az_iot_connection_client__count_subscriptions_in_use(
     const az_iot_connection_client* client,
     az_iot_connection_profile profile,
     const char* filter_prefix,
     const char* excluded_filter)
 {
-  return client != NULL ? az_iot_subscription_registry__count_live(
+  return client != NULL ? az_iot_subscription_registry__count_in_use(
                               &client->subscriptions, profile, filter_prefix, excluded_filter)
                         : 0;
 }

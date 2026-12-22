@@ -295,7 +295,8 @@ extern "C"
    *         on_message.
    * @retval AZ_IOT_ERR_NOT_ENOUGH_SPACE The device would hold more than
    *         AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SUBSCRIPTIONS filters, or more than
-   *         AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SHARED_SUBSCRIPTIONS shared ones, or the connection's
+   *         AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SHARED_SUBSCRIPTIONS shared ones (an unsubscribed filter
+   *         counts until its UNSUBACK or a fresh session), or the connection's
    *         az_iot_connection_client_limits::max_persistent_subscriptions (default 8) are in use.
    * @retval AZ_IOT_ERR_BUSY Another QoS for a filter whose SUBSCRIBE still awaits its answer: retry
    *         after on_subscription reports it. Also the adapter being busy; nothing was registered.

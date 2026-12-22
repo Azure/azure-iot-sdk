@@ -605,13 +605,14 @@ extern "C"
       const char* topic_filter);
 
   /**
-   * @brief Live persistent subscriptions of @p profile: not withdrawn, whatever their state.
+   * @brief Persistent subscriptions of @p profile the broker may hold or will be sent: live ones,
+   *        and withdrawn ones until their UNSUBSCRIBE is acknowledged or made moot.
    *
    * @param filter_prefix Count only filters starting with it; NULL for all.
    * @param excluded_filter A filter not to count, so re-registering it is not counted twice; may
    *        be NULL.
    */
-  size_t az_iot_connection_client__count_live_subscriptions(
+  size_t az_iot_connection_client__count_subscriptions_in_use(
       const az_iot_connection_client* client,
       az_iot_connection_profile profile,
       const char* filter_prefix,

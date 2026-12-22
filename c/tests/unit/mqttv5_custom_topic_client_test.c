@@ -1500,6 +1500,35 @@ static void subscriptions_are_limited_as_the_broker_does(void** state)
       AZ_IOT_OK);
 }
 
+/* A filter whose UNSUBSCRIBE the broker has not acknowledged may still be held, so it counts
+ * against the broker's limit until its UNSUBACK. */
+static void an_unacknowledged_unsubscribe_still_counts_against_the_limit(void** state)
+{
+  fixture* test = (fixture*)*state;
+  open_v5(test);
+  char filter[32];
+  for (int i = 0; i < AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SUBSCRIPTIONS; ++i)
+  {
+    (void)snprintf(filter, sizeof(filter), "t%d", i);
+    assert_int_equal(
+        az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, filter, AZ_IOT_MQTT_QOS_0),
+        AZ_IOT_OK);
+  }
+  az_iot_mock_mqtt_client_set_next_result(
+      test->mock, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, AZ_IOT_ERR_BUSY);
+  assert_int_equal(az_iot_mqttv5_custom_topic_client_unsubscribe(&test->custom, "t0"), AZ_IOT_OK);
+
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, "other", AZ_IOT_MQTT_QOS_0),
+      AZ_IOT_ERR_NOT_ENOUGH_SPACE);
+
+  pump(test);
+  ack(test, AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK, "t0", AZ_IOT_OK, 0, NULL);
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, "other", AZ_IOT_MQTT_QOS_0),
+      AZ_IOT_OK);
+}
+
 static void topic_filters_match_as_mqtt_defines(void** state)
 {
   (void)state;
@@ -1586,6 +1615,8 @@ int main(void)
         receiving_needs_on_message_on_one_client, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
         subscriptions_are_limited_as_the_broker_does, setup_receive, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_unacknowledged_unsubscribe_still_counts_against_the_limit, setup_receive, teardown),
     cmocka_unit_test(topic_filters_match_as_mqtt_defines),
   };
   return cmocka_run_group_tests_name("mqttv5_custom_topic_client", tests, NULL, NULL);
