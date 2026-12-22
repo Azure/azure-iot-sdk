@@ -127,13 +127,14 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_custom_topic_client_subscribe(
     return AZ_IOT_ERR_INVALID_ARG;
   }
 
-  /* The broker's limits are per session, so every custom topic client on the connection counts. */
+  /* The broker's limits are per session, so every custom topic client on the connection counts,
+   * and so does a withdrawn filter the broker may still hold until its UNSUBACK. */
   bool const shared = az_iot_topic_filter__skip_share(topic_filter) != topic_filter;
-  if (az_iot_connection_client__count_live_subscriptions(
+  if (az_iot_connection_client__count_subscriptions_in_use(
           client->_internal.conn, AZ_IOT_CONNECTION_PROFILE_MQTT_V5, NULL, topic_filter)
           >= AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SUBSCRIPTIONS
       || (shared
-          && az_iot_connection_client__count_live_subscriptions(
+          && az_iot_connection_client__count_subscriptions_in_use(
                  client->_internal.conn,
                  AZ_IOT_CONNECTION_PROFILE_MQTT_V5,
                  AZ_IOT_TOPIC_FILTER_SHARE_PREFIX,
