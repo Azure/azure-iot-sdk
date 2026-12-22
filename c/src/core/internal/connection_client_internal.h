@@ -557,9 +557,12 @@ extern "C"
    * with AZ_IOT_ERR_BUSY while its SUBSCRIBE awaits the SUBACK). Registering a filter that is being
    * withdrawn takes that entry back.
    *
+   * The filter is for the hub generation the owner required with
+   * az_iot_connection_client__require_profile(), or else the connection's. Filters of another
+   * generation are dropped when DPS assigns a hub; a FAILS_SELF one is reported with
+   * AZ_IOT_ERR_NOT_SUPPORTED.
+   *
    * @param owner The registering feature client; pass the same pointer to remove it.
-   * @param profile The hub generation the filter is for. Entries of another generation are dropped
-   *        when DPS assigns a hub; a FAILS_SELF one is reported with AZ_IOT_ERR_NOT_SUPPORTED.
    * @param failure_scope What a refusal costs. A feature client's own filter is FAILS_SESSION: the
    *        connection fails rather than coming up with a dead feature. An application-supplied
    *        topic is FAILS_SELF.
@@ -573,7 +576,6 @@ extern "C"
       const char* topic_filter,
       az_iot_mqtt_qos qos,
       const void* owner,
-      az_iot_connection_profile profile,
       az_iot_subscription_failure_scope failure_scope,
       az_iot_subscription_result_callback on_result);
 

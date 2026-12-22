@@ -616,7 +616,6 @@ static void an_identity_change_forgets_what_the_previous_broker_session_held(voi
           "app/{deviceId}/#",
           AZ_IOT_MQTT_QOS_1,
           &owner,
-          fx->client->connection_profile,
           AZ_IOT_SUBSCRIPTION_FAILS_SELF,
           NULL),
       AZ_IOT_OK);
@@ -3829,7 +3828,6 @@ static void reassignment_to_another_generation_drops_the_old_filters(void** stat
           "$iothub/twin/res/#",
           AZ_IOT_MQTT_QOS_1,
           &owner,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
@@ -3892,7 +3890,6 @@ static void reassignment_to_another_generation_reports_the_dropped_application_f
           "app/#",
           AZ_IOT_MQTT_QOS_1,
           &reported,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SELF,
           record_subscription_result),
       AZ_IOT_OK);
@@ -3935,7 +3932,6 @@ static void removal_on_mqttv5_unsubscribes_only_the_owners_filter(void** state)
           "ih/assigned-device/dev/twin/desired",
           AZ_IOT_MQTT_QOS_1,
           &owner,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V5,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);

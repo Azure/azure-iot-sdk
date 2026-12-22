@@ -209,24 +209,26 @@ static void unsuback(registry_fixture* fx, const char* topic, az_iot_result stat
   pump(fx);
 }
 
-/**
- * @brief Delivers the newest session's CONNACK with @p session_present and, on mqttv5, completes
- * the presence handshake, so the registry has written what it owes.
- */
-static void connect_with(registry_fixture* fx, bool session_present)
+/** @brief Delivers the newest session's CONNACK with @p session_present. */
+static void deliver_connack(registry_fixture* fx, bool session_present)
 {
-  az_iot_mock_mqtt_client* m = session_mock();
   az_iot_mqtt_event connected = { 0 };
   connected.kind = AZ_IOT_MQTT_EVT_CONNECTED;
   connected.status = AZ_IOT_OK;
   connected.session_present = session_present;
-  assert_true(az_iot_mock_mqtt_client_inject_event(m, &connected));
+  assert_true(az_iot_mock_mqtt_client_inject_event(session_mock(), &connected));
   pump(fx);
+}
+
+/** @brief On mqttv5, completes the presence handshake after the CONNACK, so the registry has sent
+ *  what is pending. */
+static void finish_presence(registry_fixture* fx)
+{
   if (fx->profile != AZ_IOT_CONNECTION_PROFILE_MQTT_V5)
   {
     return;
   }
-
+  az_iot_mock_mqtt_client* m = session_mock();
   grant(fx, PRESENCE_FILTER);
   const az_iot_mock_call* birth = az_iot_mock_mqtt_client_last_of(m, AZ_IOT_MOCK_CALL_PUBLISH);
   assert_non_null(birth);
@@ -244,6 +246,13 @@ static void connect_with(registry_fixture* fx, bool session_present)
   ack.message = &message;
   assert_true(az_iot_mock_mqtt_client_inject_event(m, &ack));
   pump(fx);
+}
+
+/** @brief Connects the newest session with @p session_present, the presence handshake included. */
+static void connect_with(registry_fixture* fx, bool session_present)
+{
+  deliver_connack(fx, session_present);
+  finish_presence(fx);
 }
 
 static void open_with(registry_fixture* fx, bool session_present)
@@ -273,7 +282,7 @@ static void add_app(
 {
   assert_int_equal(
       az_iot_connection_client__add_subscription_on_connect(
-          &fx->conn, filter, qos, owner, fx->profile, AZ_IOT_SUBSCRIPTION_FAILS_SELF, on_result),
+          &fx->conn, filter, qos, owner, AZ_IOT_SUBSCRIPTION_FAILS_SELF, on_result),
       AZ_IOT_OK);
 }
 
@@ -358,7 +367,8 @@ static void a_suback_error_that_is_not_a_refusal_keeps_the_filter(void** state)
       0);
   pump(fx);
   assert_int_equal(fx->app.result, AZ_IOT_ERR_MQTT);
-  assert_int_equal(entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_TO_SUBSCRIBE);
+  assert_int_equal(
+      entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBE_PENDING);
 
   drop_and_retry(fx);
   connect_with(fx, true);
@@ -439,10 +449,30 @@ static void a_subscribe_in_flight_at_a_drop_is_sent_again(void** state)
   assert_int_equal(entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBING);
 
   drop_and_retry(fx);
-  assert_int_equal(entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_TO_SUBSCRIBE);
+  assert_int_equal(
+      entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBE_PENDING);
   connect_with(fx, true);
 
   assert_int_equal(count_calls(session_mock(), AZ_IOT_MOCK_CALL_SUBSCRIBE, APP_FILTER_EXPANDED), 1);
+}
+
+/* A SUBSCRIBE with no SUBACK before the drop may have been granted, and the resumed broker session
+ * may still hold it: dropping the filter when its rewrite fails still unsubscribes it. */
+static void a_filter_unanswered_at_a_drop_and_then_dropped_is_unsubscribed(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  add_app(fx, APP_FILTER, &fx->app, AZ_IOT_MQTT_QOS_1);
+  open_with(fx, false);
+  drop_and_retry(fx);
+  deliver_connack(fx, true);
+  az_iot_mock_mqtt_client_set_next_result(
+      session_mock(), AZ_IOT_MOCK_CALL_SUBSCRIBE, AZ_IOT_ERR_MQTT);
+  finish_presence(fx);
+
+  assert_int_equal(fx->app.calls, 1);
+  assert_int_equal(fx->app.result, AZ_IOT_ERR_MQTT);
+  assert_int_equal(
+      count_calls(session_mock(), AZ_IOT_MOCK_CALL_UNSUBSCRIBE, APP_FILTER_EXPANDED), 1);
 }
 
 /* A session whose CONNACK was never applied may have been a fresh broker session that lost every
@@ -475,7 +505,8 @@ static void a_withdrawal_while_offline_is_sent_on_a_kept_mqttv5_session(void** s
 
   assert_int_equal(
       az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
-  assert_int_equal(entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_TO_UNSUBSCRIBE);
+  assert_int_equal(
+      entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING);
 
   az_iot_test_make_retry_due_now(&fx->conn);
   pump(fx);
@@ -545,7 +576,8 @@ static void a_failed_unsuback_owes_the_unsubscribe_again(void** state)
   assert_int_equal(
       az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
   unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_ERR_MQTT);
-  assert_int_equal(entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_TO_UNSUBSCRIBE);
+  assert_int_equal(
+      entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING);
 
   drop_and_retry(fx);
   connect_with(fx, true);
@@ -604,12 +636,12 @@ static void a_full_registry_keeps_a_withdrawal_awaiting_its_unsuback(void** stat
           OTHER_FILTER,
           AZ_IOT_MQTT_QOS_1,
           &fx->other,
-          fx->profile,
           AZ_IOT_SUBSCRIPTION_FAILS_SELF,
           on_result),
       AZ_IOT_ERR_NOT_ENOUGH_SPACE);
   unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_ERR_MQTT);
-  assert_int_equal(entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_TO_UNSUBSCRIBE);
+  assert_int_equal(
+      entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING);
 
   drop_and_retry(fx);
   connect_with(fx, true);
@@ -628,7 +660,8 @@ static void a_withdrawal_the_adapter_could_not_write_is_owed_again(void** state)
       session_mock(), AZ_IOT_MOCK_CALL_UNSUBSCRIBE, AZ_IOT_ERR_MQTT);
   assert_int_equal(
       az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
-  assert_int_equal(entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_TO_UNSUBSCRIBE);
+  assert_int_equal(
+      entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING);
 
   drop_and_retry(fx);
   connect_with(fx, true);
@@ -672,7 +705,8 @@ static void the_last_owner_to_withdraw_unsubscribes_a_grant_it_inherited(void** 
       az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
   assert_int_equal(
       az_iot_connection_client__remove_subscription(&fx->conn, &fx->other, APP_FILTER), AZ_IOT_OK);
-  assert_int_equal(entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_TO_UNSUBSCRIBE);
+  assert_int_equal(
+      entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING);
 
   az_iot_test_make_retry_due_now(&fx->conn);
   pump(fx);
@@ -729,6 +763,25 @@ static void a_busy_adapter_during_restore_is_retried_by_do_work(void** state)
   assert_int_equal(fx->app.result, AZ_IOT_OK);
 }
 
+/* The write pass stops after telling an owner its filter could not be sent, since the callback may
+ * change the registry; do_work() sends the rest. */
+static void a_filter_that_cannot_be_sent_does_not_hold_back_the_others(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  add_app(fx, APP_FILTER, &fx->app, AZ_IOT_MQTT_QOS_1);
+  add_app(fx, OTHER_FILTER, &fx->other, AZ_IOT_MQTT_QOS_0);
+  assert_int_equal(az_iot_connection_client_open(&fx->conn), AZ_IOT_OK);
+  az_iot_mock_mqtt_client_set_next_result(
+      session_mock(), AZ_IOT_MOCK_CALL_SUBSCRIBE, AZ_IOT_ERR_MQTT);
+  deliver_connack(fx, false);
+
+  assert_int_equal(fx->app.result, AZ_IOT_ERR_MQTT);
+  assert_null(entry_of(fx, APP_FILTER));
+  assert_int_equal(count_calls(session_mock(), AZ_IOT_MOCK_CALL_SUBSCRIBE, OTHER_FILTER), 1);
+  grant(fx, OTHER_FILTER);
+  assert_int_equal(fx->other.result, AZ_IOT_OK);
+}
+
 static void a_busy_adapter_rolls_the_registration_back(void** state)
 {
   registry_fixture* fx = (registry_fixture*)*state;
@@ -741,7 +794,6 @@ static void a_busy_adapter_rolls_the_registration_back(void** state)
           APP_FILTER,
           AZ_IOT_MQTT_QOS_1,
           &fx->app,
-          fx->profile,
           AZ_IOT_SUBSCRIPTION_FAILS_SELF,
           on_result),
       AZ_IOT_ERR_BUSY);
@@ -760,7 +812,6 @@ static void a_busy_adapter_rolls_the_registration_back(void** state)
           APP_FILTER,
           AZ_IOT_MQTT_QOS_0,
           &fx->app,
-          fx->profile,
           AZ_IOT_SUBSCRIPTION_FAILS_SELF,
           on_result),
       AZ_IOT_ERR_BUSY);
@@ -779,7 +830,6 @@ static void a_qos_change_waits_for_the_subscribe_in_flight(void** state)
           APP_FILTER,
           AZ_IOT_MQTT_QOS_0,
           &fx->app,
-          fx->profile,
           AZ_IOT_SUBSCRIPTION_FAILS_SELF,
           on_result),
       AZ_IOT_ERR_BUSY);
@@ -823,7 +873,6 @@ static void a_grant_callback_that_withdraws_still_sees_its_filter(void** state)
           APP_FILTER,
           AZ_IOT_MQTT_QOS_0,
           &fx->app,
-          fx->profile,
           AZ_IOT_SUBSCRIPTION_FAILS_SELF,
           on_result_withdrawing),
       AZ_IOT_OK);
@@ -853,6 +902,8 @@ int main(void)
     cmocka_unit_test_setup_teardown(
         a_subscribe_in_flight_at_a_drop_is_sent_again, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(
+        a_filter_unanswered_at_a_drop_and_then_dropped_is_unsubscribed, setup_v5, teardown),
+    cmocka_unit_test_setup_teardown(
         a_session_with_no_applied_connack_forgets_the_grants, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(
         a_withdrawal_while_offline_is_sent_on_a_kept_mqttv5_session, setup_v5, teardown),
@@ -880,6 +931,8 @@ int main(void)
         a_template_and_its_expansion_are_one_filter, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(
         a_busy_adapter_during_restore_is_retried_by_do_work, setup_v3, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_filter_that_cannot_be_sent_does_not_hold_back_the_others, setup_v3, teardown),
     cmocka_unit_test_setup_teardown(a_busy_adapter_rolls_the_registration_back, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(
         a_qos_change_waits_for_the_subscribe_in_flight, setup_v5, teardown),

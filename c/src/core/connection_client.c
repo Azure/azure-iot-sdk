@@ -4598,7 +4598,7 @@ static void dps_apply_deferred(az_iot_connection_client* c)
      * most transient failure a device meets: the enrollment may not have been
      * created yet, the DPS may not have a linked IoT Hub yet, or the service
      * may simply have been unavailable. Every other failure path -- hub CONNACK
-     * failures, unexpected drops, presence timeouts, subscription-gate timeouts
+     * failures, unexpected drops, presence timeouts, SUBACK timeouts
      * -- consults the reconnection policy first, and this one used to be the
      * single exception: it faulted unconditionally, so a device configured to
      * retry forever still ended terminally on a first boot that ran slightly
@@ -5101,8 +5101,8 @@ static uint32_t subscription_ack_timeout_seconds(const az_iot_connection_client*
                                                   : AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS;
 }
 
-/* What the current session lets the registry write; no adapter while the session is failing or
- * close() is disconnecting it. */
+/* The current session as the subscription registry sees it. The adapter is left out (so the
+ * registry sends nothing) while the session is failing or close() is disconnecting it. */
 static az_iot_subscription_registry_session subscription_session_of(az_iot_connection_client* c)
 {
   const char* device_id = az_iot_connection_client__device_id(c);
@@ -5119,7 +5119,8 @@ static az_iot_subscription_registry_session subscription_session_of(az_iot_conne
   return session;
 }
 
-/** @brief Announce CONNECTED once the session's FAILS_SESSION filters are all granted. */
+/* Announce CONNECTED when the session is still connecting, is not failing or being closed, and
+ * every FAILS_SESSION filter is granted. Called after each event that can grant the last one. */
 static void announce_if_subscriptions_granted(az_iot_connection_client* c)
 {
   if (c->deferred == DEFER_NONE && !c->user_close
@@ -5130,14 +5131,13 @@ static void announce_if_subscriptions_granted(az_iot_connection_client* c)
   }
 }
 
-/* Write every SUBSCRIBE and UNSUBSCRIBE owed, while the session can carry them. An adapter that is
- * busy stops the pass; do_work() resumes it. A FAILS_SESSION filter that cannot be written fails
- * the session. */
-static void write_owed_subscriptions(az_iot_connection_client* c)
+/* Run a write pass of the subscription registry: send every pending SUBSCRIBE and UNSUBSCRIBE.
+ * A FAILS_SESSION filter that cannot be sent fails the session. */
+static void write_pending_subscriptions(az_iot_connection_client* c)
 {
   az_iot_subscription_registry_session const session = subscription_session_of(c);
   az_iot_result const result
-      = az_iot_subscription_registry__write_owed(&c->subscriptions, &session);
+      = az_iot_subscription_registry__write_pending(&c->subscriptions, &session);
   if (result != AZ_IOT_OK)
   {
     stage_local_error(c, AZ_IOT_CONN_SCOPE_HUB, result, "re-subscribe() failed on connect");
@@ -5145,9 +5145,9 @@ static void write_owed_subscriptions(az_iot_connection_client* c)
   }
 }
 
-/* Write what the registry owes this session and gate CONNECTED on the SUBACKs of those that the
- * session depends on. Announces immediately when none is awaited, which is the common case for a
- * connection whose feature clients are built after open(). */
+/* Start restoring subscriptions once the session's CONNACK is applied: send what is pending, and
+ * announce CONNECTED now when no FAILS_SESSION filter awaits its SUBACK (the common case when
+ * feature clients are created after open()); else the last SUBACK announces it. */
 static void begin_feature_subscriptions(az_iot_connection_client* c)
 {
   if (!c->active_client || !c->active_client->iface)
@@ -5157,11 +5157,13 @@ static void begin_feature_subscriptions(az_iot_connection_client* c)
     return;
   }
   az_iot_subscription_registry__begin_session(&c->subscriptions);
-  write_owed_subscriptions(c);
+  write_pending_subscriptions(c);
   announce_if_subscriptions_granted(c);
 }
 
-/* Returns true when @p ack answers a SUBSCRIBE of a persistent filter. */
+/* Apply a SUBACK to the subscription registry and act on it: fail the session when a FAILS_SESSION
+ * filter was refused, else send what the ack left pending and announce CONNECTED if it was the
+ * last FAILS_SESSION filter awaited. Returns false when the ack is not for a registry filter. */
 static bool settle_subscribe_ack(az_iot_connection_client* c, const az_iot_mqtt_event* ack)
 {
   az_iot_subscription_registry_session const session = subscription_session_of(c);
@@ -5170,8 +5172,8 @@ static bool settle_subscribe_ack(az_iot_connection_client* c, const az_iot_mqtt_
     case AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_UNTRACKED:
       return false;
     case AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_REQUIRED_REFUSED:
-      /* A session-ending transition is pending, or close() is disconnecting: a gated ack belongs
-       * to the ending session and must neither replace that transition nor its detail. */
+      /* When the session is already failing or being closed, this ack belongs to an ending
+       * session: it must not replace that failure or its detail. */
       if (c->deferred == DEFER_NONE && !c->user_close)
       {
         stage_error_codes_from_event(c, AZ_IOT_CONN_SCOPE_HUB, ack);
@@ -5180,9 +5182,9 @@ static bool settle_subscribe_ack(az_iot_connection_client* c, const az_iot_mqtt_
       return true;
     case AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_SETTLED:
     default:
-      if (az_iot_subscription_registry__has_write_retry(&c->subscriptions))
+      if (az_iot_subscription_registry__write_pass_pending(&c->subscriptions))
       {
-        write_owed_subscriptions(c);
+        write_pending_subscriptions(c);
       }
       announce_if_subscriptions_granted(c);
       return true;
@@ -8582,27 +8584,24 @@ static az_iot_result do_work_pass(az_iot_connection_client* client, uint32_t tim
     }
   }
 
-  /* Writes an adapter was too busy for, or that a failed write left owed. */
-  if (az_iot_subscription_registry__has_write_retry(&client->subscriptions))
+  /* The rest of a write pass that stopped early, or an UNSUBSCRIBE a refusal left pending. */
+  if (az_iot_subscription_registry__write_pass_pending(&client->subscriptions))
   {
-    write_owed_subscriptions(client);
+    write_pending_subscriptions(client);
   }
-  /* A gated filter withdrawn or dropped while its ack was still outstanding stops holding
-   * the transition -- but the ack that would have announced CONNECTED is never
-   * coming, so the release has to be noticed here. */
+  /* A FAILS_SESSION filter withdrawn while its SUBACK was awaited no longer holds CONNECTED back,
+   * but the SUBACK that would have announced it is no longer awaited, so it is announced here. */
   announce_if_subscriptions_granted(client);
 
-  /* Fail a gate whose SUBACKs never arrived, so a broker that accepts the
-   * connection and then goes quiet cannot wedge the client in CONNECTING --
-   * keep-alive cannot notice, because the link is alive. Silence is not a
-   * refusal and the filter may well be granted next time, so this is retryable
-   * rather than terminal. Only the gated set is waited on.
+  /* Fail the session when a FAILS_SESSION filter's SUBACK is overdue, so a broker that accepts the
+   * connection and then goes quiet cannot wedge the client in CONNECTING -- keep-alive cannot
+   * notice, because the link is alive. Silence is not a refusal and the filter may well be granted
+   * next time, so this reconnects when the policy allows rather than faulting. FAILS_SELF filters
+   * have no deadline.
    *
-   * Restricted to a session that is coming up or up, and to a client the
-   * application has not closed. close() transitions to DISCONNECTING but tears
-   * down only when the peer's DISCONNECT arrives, so the gate outlives it for a
-   * moment; without this the deadline could fault a connection that was
-   * shutting down cleanly. */
+   * Only for a session that is coming up or up, and not after close(): close() moves to
+   * DISCONNECTING but tears down only when the peer's DISCONNECT arrives, and the deadline must not
+   * fault a connection that is shutting down cleanly. */
   if (!client->user_close
       && (client->state[AZ_IOT_CONN_SCOPE_HUB] == AZ_IOT_CONN_STATE_CONNECTING
           || client->state[AZ_IOT_CONN_SCOPE_HUB] == AZ_IOT_CONN_STATE_CONNECTED)
@@ -10071,7 +10070,6 @@ az_iot_result az_iot_connection_client__add_subscription_on_connect(
     const char* topic_filter,
     az_iot_mqtt_qos qos,
     const void* owner,
-    az_iot_connection_profile profile,
     az_iot_subscription_failure_scope failure_scope,
     az_iot_subscription_result_callback on_result)
 {
@@ -10079,6 +10077,10 @@ az_iot_result az_iot_connection_client__add_subscription_on_connect(
   {
     return AZ_IOT_ERR_INVALID_ARG;
   }
+  /* Every feature client requires its profile before registering; the CSR filter is registered
+   * only on an mqttv3 connection, which requires none. */
+  az_iot_connection_profile const profile
+      = client->required_profile_refs > 0 ? client->required_profile : client->connection_profile;
   az_iot_subscription_registry_session const session = subscription_session_of(client);
   return az_iot_subscription_registry__add(
       &client->subscriptions,
@@ -10102,7 +10104,7 @@ size_t az_iot_connection_client__remove_subscriptions_for(
   az_iot_subscription_registry_session const session = subscription_session_of(client);
   size_t const removed
       = az_iot_subscription_registry__remove_owner(&client->subscriptions, &session, owner);
-  write_owed_subscriptions(client);
+  write_pending_subscriptions(client);
   return removed;
 }
 
@@ -10120,7 +10122,7 @@ az_iot_result az_iot_connection_client__remove_subscription(
       = az_iot_subscription_registry__remove(&client->subscriptions, &session, owner, topic_filter);
   if (result == AZ_IOT_OK)
   {
-    write_owed_subscriptions(client);
+    write_pending_subscriptions(client);
   }
   return result;
 }
@@ -10624,13 +10626,7 @@ static az_iot_result csr_publish(
       return r;
     }
     r = az_iot_connection_client__add_subscription_on_connect(
-        client,
-        CSR_RES_FILTER,
-        AZ_IOT_MQTT_QOS_1,
-        client,
-        AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-        AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-        NULL);
+        client, CSR_RES_FILTER, AZ_IOT_MQTT_QOS_1, client, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL);
     if (r != AZ_IOT_OK)
     {
       (void)az_iot_connection_client__unregister_inbound_handlers(client, client);

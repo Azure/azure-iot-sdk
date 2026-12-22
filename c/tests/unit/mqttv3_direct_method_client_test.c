@@ -1371,7 +1371,6 @@ static void an_init_failing_after_its_observer_returns_it(void** state)
             filters[taken],
             AZ_IOT_MQTT_QOS_0,
             &owners[taken],
-            AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
             AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
             NULL)
         != AZ_IOT_OK)

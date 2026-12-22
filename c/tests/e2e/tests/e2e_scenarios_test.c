@@ -114,7 +114,7 @@ static size_t subscriptions_not_granted(const e2e_fixture* fx)
   size_t count = 0;
   for (size_t i = 0; i < registry->capacity; ++i)
   {
-    if (registry->entries[i].state == AZ_IOT_CONNECTION_SUBSCRIPTION_TO_SUBSCRIBE
+    if (registry->entries[i].state == AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBE_PENDING
         || registry->entries[i].state == AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBING)
     {
       ++count;

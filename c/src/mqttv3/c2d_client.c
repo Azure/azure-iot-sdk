@@ -85,13 +85,7 @@ static az_iot_result bind_topics(void* owner, az_iot_connection_client* conn)
   }
 
   return az_iot_connection_client__add_subscription_on_connect(
-      conn,
-      filter,
-      AZ_IOT_MQTT_QOS_1,
-      client,
-      AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-      AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-      NULL);
+      conn, filter, AZ_IOT_MQTT_QOS_1, client, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL);
 }
 
 AZ_NODISCARD az_iot_result

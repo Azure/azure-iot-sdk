@@ -325,7 +325,6 @@ static void persistent_subscription_is_issued_on_connect(void** state)
           "devices/ut-device/messages/devicebound/#",
           AZ_IOT_MQTT_QOS_1,
           fx,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
@@ -350,7 +349,6 @@ static void persistent_subscriptions_are_reissued_after_a_reconnect(void** state
           "devices/ut-device/messages/devicebound/#",
           AZ_IOT_MQTT_QOS_1,
           fx,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
@@ -360,7 +358,6 @@ static void persistent_subscriptions_are_reissued_after_a_reconnect(void** state
           "$iothub/methods/POST/#",
           AZ_IOT_MQTT_QOS_0,
           fx,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
@@ -490,13 +487,7 @@ static void persistent_subscription_registry_full_is_rejected(void** state)
     filter[2] = '\0';
     assert_int_equal(
         az_iot_connection_client__add_subscription_on_connect(
-            fx->client,
-            filter,
-            AZ_IOT_MQTT_QOS_0,
-            fx,
-            AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-            AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-            NULL),
+            fx->client, filter, AZ_IOT_MQTT_QOS_0, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
         AZ_IOT_OK);
   }
   assert_int_equal(cap.count, 0);
@@ -511,7 +502,6 @@ static void persistent_subscription_registry_full_is_rejected(void** state)
           "one-too-many",
           AZ_IOT_MQTT_QOS_0,
           fx,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_ERR_NOT_ENOUGH_SPACE);
@@ -535,7 +525,6 @@ static void persistent_subscription_added_while_connected_subscribes_now(void** 
           "late/filter/#",
           AZ_IOT_MQTT_QOS_1,
           fx,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
@@ -565,7 +554,6 @@ static void removing_one_owner_leaves_the_other_owners_filters(void** state)
           "$iothub/twin/res/#",
           AZ_IOT_MQTT_QOS_1,
           &owner_a,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
@@ -575,7 +563,6 @@ static void removing_one_owner_leaves_the_other_owners_filters(void** state)
           "$iothub/methods/POST/#",
           AZ_IOT_MQTT_QOS_0,
           &owner_b,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
@@ -620,7 +607,6 @@ static void a_withdrawn_filter_is_not_restored_on_reconnect(void** state)
           "$iothub/twin/res/#",
           AZ_IOT_MQTT_QOS_1,
           &owner,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
@@ -653,7 +639,6 @@ static void removing_while_disconnected_still_clears_the_registry(void** state)
           "$iothub/twin/res/#",
           AZ_IOT_MQTT_QOS_1,
           &owner,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
@@ -682,7 +667,6 @@ static void removing_an_unknown_owner_removes_nothing(void** state)
           "$iothub/twin/res/#",
           AZ_IOT_MQTT_QOS_1,
           &registered,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
           NULL),
       AZ_IOT_OK);
@@ -733,13 +717,7 @@ static az_iot_mock_mqtt_client* open_to_pending_gate(az_iot_test_conn* fx, const
 {
   assert_int_equal(
       az_iot_connection_client__add_subscription_on_connect(
-          fx->client,
-          filter,
-          AZ_IOT_MQTT_QOS_1,
-          fx,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-          AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-          NULL),
+          fx->client, filter, AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
       AZ_IOT_OK);
   assert_int_equal(az_iot_connection_client_open(fx->client), AZ_IOT_OK);
 
@@ -835,13 +813,7 @@ static void a_failed_subscribe_call_reconnects(void** state)
   az_iot_test_conn* fx = (az_iot_test_conn*)*state;
   assert_int_equal(
       az_iot_connection_client__add_subscription_on_connect(
-          fx->client,
-          "restored/#",
-          AZ_IOT_MQTT_QOS_1,
-          fx,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-          AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-          NULL),
+          fx->client, "restored/#", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
       AZ_IOT_OK);
   assert_int_equal(az_iot_connection_client_open(fx->client), AZ_IOT_OK);
 
@@ -874,7 +846,6 @@ static void a_refused_self_scoped_filter_keeps_the_connection(void** state)
           "custom/topic/#",
           AZ_IOT_MQTT_QOS_1,
           &probe,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SELF,
           on_sub_failed),
       AZ_IOT_OK);
@@ -956,7 +927,6 @@ static void close_open_and_deinit_from_a_subscription_failure_callback_are_refus
           "custom/topic/#",
           AZ_IOT_MQTT_QOS_1,
           &r,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SELF,
           close_open_and_deinit_on_sub_failed),
       AZ_IOT_OK);
@@ -987,7 +957,6 @@ static void a_refused_self_scoped_filter_after_a_server_disconnect_is_reported(v
           "custom/topic/#",
           AZ_IOT_MQTT_QOS_1,
           &probe,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SELF,
           on_sub_failed),
       AZ_IOT_OK);
@@ -1077,7 +1046,6 @@ static void on_sub_failed_then_reregister(
       "replacement/#",
       AZ_IOT_MQTT_QOS_1,
       actor,
-      AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
       AZ_IOT_SUBSCRIPTION_FAILS_SELF,
       on_sub_failed);
 }
@@ -1098,7 +1066,6 @@ static az_iot_mock_mqtt_client* refuse_self_scoped_filter_after_disconnect(
           "custom/topic/#",
           AZ_IOT_MQTT_QOS_1,
           actor,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SELF,
           on_sub_failed_then_reregister),
       AZ_IOT_OK);
@@ -1153,7 +1120,6 @@ static void a_refused_self_scoped_filter_reports_the_wire_code(void** state)
           "custom/topic/#",
           AZ_IOT_MQTT_QOS_1,
           &probe,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SELF,
           on_sub_failed),
       AZ_IOT_OK);
@@ -1219,23 +1185,11 @@ static void connected_waits_for_all_gated_subacks(void** state)
   az_iot_test_conn* fx = (az_iot_test_conn*)*state;
   assert_int_equal(
       az_iot_connection_client__add_subscription_on_connect(
-          fx->client,
-          "first/#",
-          AZ_IOT_MQTT_QOS_1,
-          fx,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-          AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-          NULL),
+          fx->client, "first/#", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
       AZ_IOT_OK);
   assert_int_equal(
       az_iot_connection_client__add_subscription_on_connect(
-          fx->client,
-          "second/#",
-          AZ_IOT_MQTT_QOS_1,
-          fx,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-          AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-          NULL),
+          fx->client, "second/#", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
       AZ_IOT_OK);
   assert_int_equal(az_iot_connection_client_open(fx->client), AZ_IOT_OK);
 
@@ -1262,13 +1216,7 @@ static void a_self_scoped_refusal_does_not_release_the_gate(void** state)
 
   assert_int_equal(
       az_iot_connection_client__add_subscription_on_connect(
-          fx->client,
-          "gated/#",
-          AZ_IOT_MQTT_QOS_1,
-          fx,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-          AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-          NULL),
+          fx->client, "gated/#", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
       AZ_IOT_OK);
   assert_int_equal(
       az_iot_connection_client__add_subscription_on_connect(
@@ -1276,7 +1224,6 @@ static void a_self_scoped_refusal_does_not_release_the_gate(void** state)
           "custom/#",
           AZ_IOT_MQTT_QOS_1,
           &probe,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
           AZ_IOT_SUBSCRIPTION_FAILS_SELF,
           on_sub_failed),
       AZ_IOT_OK);
@@ -1341,13 +1288,7 @@ static void a_filter_registered_while_connected_is_correlated(void** state)
 
   assert_int_equal(
       az_iot_connection_client__add_subscription_on_connect(
-          fx->client,
-          "late/#",
-          AZ_IOT_MQTT_QOS_1,
-          &owner,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-          AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-          NULL),
+          fx->client, "late/#", AZ_IOT_MQTT_QOS_1, &owner, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
       AZ_IOT_OK);
   assert_true(az_iot_mock_mqtt_client_inject_suback(
       m, subscribe_pid_for(m, "late/#"), AZ_IOT_ERR_SUBSCRIPTION_REFUSED));
@@ -1369,13 +1310,7 @@ static void a_failed_immediate_subscribe_registers_nothing(void** state)
   az_iot_mock_mqtt_client_set_next_result(m, AZ_IOT_MOCK_CALL_SUBSCRIBE, AZ_IOT_ERR_MQTT);
   assert_int_equal(
       az_iot_connection_client__add_subscription_on_connect(
-          fx->client,
-          "late/#",
-          AZ_IOT_MQTT_QOS_1,
-          &owner,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-          AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-          NULL),
+          fx->client, "late/#", AZ_IOT_MQTT_QOS_1, &owner, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
       AZ_IOT_ERR_MQTT);
 
   assert_int_equal(az_iot_connection_client__remove_subscriptions_for(fx->client, &owner), 0);
@@ -1491,13 +1426,7 @@ static void a_filter_registered_later_gets_its_own_suback_deadline(void** state)
   az_iot_test_wait_ms(700u);
   assert_int_equal(
       az_iot_connection_client__add_subscription_on_connect(
-          fx->client,
-          "later/#",
-          AZ_IOT_MQTT_QOS_1,
-          fx,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-          AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-          NULL),
+          fx->client, "later/#", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
       AZ_IOT_OK);
   assert_true(
       az_iot_mock_mqtt_client_inject_suback(m, subscribe_pid_for(m, "restored/#"), AZ_IOT_OK));
@@ -1522,13 +1451,7 @@ static void an_adapter_that_stays_busy_still_times_out(void** state)
   az_iot_test_conn* fx = (az_iot_test_conn*)*state;
   assert_int_equal(
       az_iot_connection_client__add_subscription_on_connect(
-          fx->client,
-          "restored/#",
-          AZ_IOT_MQTT_QOS_1,
-          fx,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-          AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-          NULL),
+          fx->client, "restored/#", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
       AZ_IOT_OK);
   assert_int_equal(az_iot_connection_client_open(fx->client), AZ_IOT_OK);
   az_iot_mock_mqtt_client* m = az_iot_mock_mqtt_adapter_last_client();
@@ -1611,13 +1534,7 @@ static void assert_the_server_disconnect_detail_survives_a_local_end(
   {
     assert_int_equal(
         az_iot_connection_client__add_subscription_on_connect(
-            fx->client,
-            "gated/#",
-            AZ_IOT_MQTT_QOS_1,
-            fx,
-            AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-            AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-            NULL),
+            fx->client, "gated/#", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
         AZ_IOT_OK);
     assert_true(az_iot_mock_mqtt_client_inject_suback_refusal(
         m, subscribe_pid_for(m, "gated/#"), suback_protocol_code));
@@ -1757,13 +1674,7 @@ static void close_while_the_subscription_gate_is_open_ignores_the_closing_sessio
   az_iot_test_conn* fx = (az_iot_test_conn*)*state;
   assert_int_equal(
       az_iot_connection_client__add_subscription_on_connect(
-          fx->client,
-          "gated/#",
-          AZ_IOT_MQTT_QOS_1,
-          fx,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-          AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-          NULL),
+          fx->client, "gated/#", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
       AZ_IOT_OK);
   assert_int_equal(az_iot_connection_client_open(fx->client), AZ_IOT_OK);
   az_iot_mock_mqtt_client* m = az_iot_mock_mqtt_adapter_last_client();
@@ -1778,13 +1689,7 @@ static void close_while_the_subscription_gate_is_open_ignores_the_closing_sessio
   assert_int_equal(az_iot_test_last_state(&fx->log), AZ_IOT_CONN_STATE_DISCONNECTING);
   assert_int_equal(
       az_iot_connection_client__add_subscription_on_connect(
-          fx->client,
-          "late/#",
-          AZ_IOT_MQTT_QOS_1,
-          fx,
-          AZ_IOT_CONNECTION_PROFILE_MQTT_V3,
-          AZ_IOT_SUBSCRIPTION_FAILS_SESSION,
-          NULL),
+          fx->client, "late/#", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
       AZ_IOT_OK);
   assert_int_equal(subscribe_pid_for(m, "late/#"), 0);
 
