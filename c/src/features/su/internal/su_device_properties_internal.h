@@ -29,6 +29,9 @@ extern "C"
 /** @brief Longest update ID provider or name the service accepts, in characters. */
 #define AZ_IOT_SU_MAX_UPDATE_ID_NAME_LENGTH 64
 
+/** @brief Largest numeric part of an update ID version the service accepts. */
+#define AZ_IOT_SU_MAX_UPDATE_ID_VERSION_PART 2147483647u
+
   /**
    * @brief Validates the compatibility properties of an update check.
    *

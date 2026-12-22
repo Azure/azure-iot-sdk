@@ -65,7 +65,7 @@ az_iot_result az_iot_su__validate_compatibility_properties(
 }
 
 /** @brief Whether @p text is 1 to AZ_IOT_SU_MAX_UPDATE_ID_NAME_LENGTH of [a-zA-Z0-9.-]. */
-static bool is_update_id_name(const char* text)
+static bool is_update_id_a_name(const char* text)
 {
   size_t length = 0;
   for (; text[length] != '\0'; ++length)
@@ -81,11 +81,9 @@ static bool is_update_id_name(const char* text)
   return length > 0;
 }
 
-/** @brief Largest numeric part of an update ID version the service accepts. */
-#define AZ_IOT_SU_MAX_UPDATE_ID_VERSION_PART 2147483647u
-
-/** @brief Whether @p text is 2 to 4 dot-separated decimal numbers, each at most 2147483647. */
-static bool is_update_id_version(const char* text)
+/** @brief Whether @p text is 2 to 4 dot-separated decimal numbers, each at most
+ * AZ_IOT_SU_MAX_UPDATE_ID_VERSION_PART. */
+static bool is_update_id_a_version(const char* text)
 {
   size_t parts = 1;
   bool part_has_digit = false;
@@ -189,8 +187,8 @@ az_iot_result az_iot_su__measure_device_properties(
     return r;
   }
   if (id.provider != NULL
-      && (!is_update_id_name(id.provider) || !is_update_id_name(id.name)
-          || !is_update_id_version(id.version)))
+      && (!is_update_id_a_name(id.provider) || !is_update_id_a_name(id.name)
+          || !is_update_id_a_version(id.version)))
   {
     return AZ_IOT_ERR_INVALID_ARG;
   }
