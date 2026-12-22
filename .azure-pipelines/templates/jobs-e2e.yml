@@ -52,6 +52,7 @@ jobs:
             - templates/steps-dotnet.yml
             - templates/steps-e2e-framework.yml
             - templates/variables-e2e-resource-group.yml
+            - scripts/cache-entra-access-tokens.ps1
             - scripts/get-c-e2e-access.ps1
             - scripts/import-test-config.ps1
             - scripts/protect-test-config.ps1

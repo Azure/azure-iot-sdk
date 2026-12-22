@@ -64,6 +64,7 @@ foreach ($name in 'E2E_LOCATION', 'E2E_RUN_ID', 'E2E_CONFIG_DIRECTORY') {
     if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Missing $name." }
 }
 if ($env:E2E_RUN_ID -notmatch '^[a-fA-F0-9-]{36}-[0-9]+$') { throw 'Invalid E2E_RUN_ID.' }
+& (Join-Path $PSScriptRoot 'cache-entra-access-tokens.ps1')
 $account = Invoke-AzureJson @('account', 'show', '--only-show-errors', '-o', 'json')
 $subscription = $account.id
 # Probe each type with a list call: `az provider show` omits preview api-versions that ARM still serves.

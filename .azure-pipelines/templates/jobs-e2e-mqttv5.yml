@@ -42,6 +42,7 @@ jobs:
         - ci-dotnet-e2e-mqttv5.yml
         - templates/jobs-e2e-mqttv5.yml
         - templates/jobs-e2e-gate.yml
+        - scripts/cache-entra-access-tokens.ps1
         - scripts/ensure-mqttv5-certificate-signing.ps1
         - scripts/import-test-config.ps1
         - scripts/protect-test-config.ps1

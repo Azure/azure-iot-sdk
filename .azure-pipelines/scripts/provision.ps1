@@ -22,6 +22,7 @@ if ($env:E2E_SUITE -eq 'longhaul') {
 # templates/variables-e2e-resource-group.yml; teardown deletes it by the same name.
 $resourceGroup = $env:E2E_RESOURCE_GROUP
 if (-not $resourceGroup) { throw 'E2E_RESOURCE_GROUP is not set.' }
+& (Join-Path $PSScriptRoot 'cache-entra-access-tokens.ps1')
 Import-Module (Join-Path $env:E2E_FRAMEWORK_ROOT 'scripts/AzIotSdkTest/AzIotSdkTest.psd1')
 
 # The framework downloads its pinned azure-iot CLI extension from a GitHub release without retrying,
