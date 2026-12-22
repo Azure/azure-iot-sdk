@@ -146,7 +146,24 @@ steps:
       E2E_SAMPLES_ADAPTER: $(adapter)
       E2E_SAMPLES_SLOT: $(slot)
       E2E_RESULTS_DIRECTORY: $(Common.TestResultsDirectory)
-      E2E_LOGS_DIRECTORY: $(Build.ArtifactStagingDirectory)/samples-logs
+  # Each sample's output under its test's directory name, and the proxy's log. A step of its own, so
+  # a run its limit ended keeps them.
+  - pwsh: |
+      $ErrorActionPreference = 'Stop'
+      $samples = Join-Path $env:BUILD_SOURCESDIRECTORY "c/build/$env:PRESET/tests/e2e/samples"
+      $logs = @(Get-ChildItem -Path $samples -Recurse -File -Include 'sample-output.log', 'proxy.log', 'proxy.out',
+        'proxy.err' -ErrorAction SilentlyContinue)
+      foreach ($log in $logs) {
+        $target = Join-Path $env:LOGS_DIRECTORY ([IO.Path]::GetRelativePath($samples, $log.FullName))
+        New-Item -ItemType Directory -Path (Split-Path $target) -Force | Out-Null
+        Copy-Item $log.FullName $target -Force
+      }
+      if ($logs) { Write-Host '##vso[task.setvariable variable=samplesLogs]true' }
+    displayName: Collect sample and proxy logs
+    condition: always()
+    env:
+      PRESET: $(preset)
+      LOGS_DIRECTORY: $(Build.ArtifactStagingDirectory)/samples-logs
   - task: PublishTestResults@2
     displayName: Publish test results
     condition: always()
@@ -155,7 +172,7 @@ steps:
       testResultsFiles: '$(Common.TestResultsDirectory)/**/*.xml'
       testRunTitle: C samples $(System.JobDisplayName)
       failTaskOnMissingResultsFile: true
-  # Set by run-c-samples.ps1 once it copied the logs.
+  # Set by the log collection above when it found any.
   - task: PublishPipelineArtifact@1
     displayName: Publish sample and proxy logs
     condition: and(always(), eq(variables['samplesLogs'], 'true'))
