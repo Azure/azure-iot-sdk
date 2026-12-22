@@ -34,6 +34,9 @@
 
 /* Long enough never to elapse in a test; retries are made due explicitly. */
 #define RETRY_DELAY_MS 60000u
+#define LONG_DEVICE_ID                                               \
+  "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" \
+  "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 
 /** @brief What a FAILS_SELF owner was told; the owner pointer is the probe. */
 typedef struct result_probe
@@ -70,7 +73,11 @@ static void on_result(
   (void)snprintf(probe->topic, sizeof(probe->topic), "%s", topic_filter);
 }
 
-static int setup_profile(void** state, az_iot_connection_profile profile, size_t max_subscriptions)
+static int setup_profile_for_device(
+    void** state,
+    az_iot_connection_profile profile,
+    size_t max_subscriptions,
+    const char* device_id)
 {
   registry_fixture* fx = (registry_fixture*)calloc(1, sizeof(*fx));
   assert_non_null(fx);
@@ -79,7 +86,7 @@ static int setup_profile(void** state, az_iot_connection_profile profile, size_t
   az_iot_connection_client_options opts = { 0 };
   opts.iothub_hostname = "broker.example";
   opts.port = 8883;
-  opts.device_id = DEVICE_ID;
+  opts.device_id = device_id;
   opts.connection_profile = profile;
   opts.mqtt_adapter = az_iot_mock_mqtt_get_adapter_for_version(
       profile == AZ_IOT_CONNECTION_PROFILE_MQTT_V5 ? AZ_IOT_MQTT_VERSION_5
@@ -96,6 +103,11 @@ static int setup_profile(void** state, az_iot_connection_profile profile, size_t
   return 0;
 }
 
+static int setup_profile(void** state, az_iot_connection_profile profile, size_t max_subscriptions)
+{
+  return setup_profile_for_device(state, profile, max_subscriptions, DEVICE_ID);
+}
+
 static int setup_v5(void** state)
 {
   return setup_profile(state, AZ_IOT_CONNECTION_PROFILE_MQTT_V5, 0);
@@ -109,6 +121,12 @@ static int setup_v5_one_slot(void** state)
 static int setup_v3(void** state)
 {
   return setup_profile(state, AZ_IOT_CONNECTION_PROFILE_MQTT_V3, 0);
+}
+
+/* mqttv3, so no presence handshake needs the device id. */
+static int setup_v3_long_device_id(void** state)
+{
+  return setup_profile_for_device(state, AZ_IOT_CONNECTION_PROFILE_MQTT_V3, 0, LONG_DEVICE_ID);
 }
 
 static int teardown(void** state)
@@ -669,6 +687,50 @@ static void a_withdrawal_the_adapter_could_not_write_is_owed_again(void** state)
       count_calls(session_mock(), AZ_IOT_MOCK_CALL_UNSUBSCRIBE, APP_FILTER_EXPANDED), 1);
 }
 
+/* A SUBSCRIBE in flight when its filter is withdrawn may still be granted, so a registration that
+ * takes the slot back and is refused still unsubscribes the filter. */
+static void a_refused_filter_whose_withdrawn_subscribe_was_unanswered_is_unsubscribed(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with(fx, false);
+  add_app(fx, APP_FILTER, &fx->app, AZ_IOT_MQTT_QOS_1);
+  az_iot_mock_mqtt_client* m = session_mock();
+  az_iot_mock_mqtt_client_set_next_result(m, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, AZ_IOT_ERR_BUSY);
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
+  assert_int_equal(
+      entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING);
+
+  add_app(fx, APP_FILTER, &fx->app, AZ_IOT_MQTT_QOS_1);
+  assert_int_equal(count_calls(m, AZ_IOT_MOCK_CALL_SUBSCRIBE, APP_FILTER_EXPANDED), 2);
+  size_t const unsubscribes = count_calls(m, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, APP_FILTER_EXPANDED);
+  assert_true(az_iot_mock_mqtt_client_inject_suback_refusal(
+      m, packet_id_of(m, AZ_IOT_MOCK_CALL_SUBSCRIBE, APP_FILTER_EXPANDED), 0x87));
+  pump(fx);
+
+  assert_int_equal(fx->app.result, AZ_IOT_ERR_SUBSCRIPTION_REFUSED);
+  assert_int_equal(
+      count_calls(m, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, APP_FILTER_EXPANDED), unsubscribes + 1);
+}
+
+/* The filter limit holds on the wire: a template within it can expand past it. */
+static void a_filter_too_long_once_expanded_is_never_sent(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  char filter[AZ_IOT_PERSISTENT_SUB_TOPIC_MAX];
+  memset(filter, 'f', sizeof(filter) - 1);
+  filter[sizeof(filter) - 1] = '\0';
+  memcpy(filter, "{deviceId}/", strlen("{deviceId}/"));
+  add_app(fx, filter, &fx->app, AZ_IOT_MQTT_QOS_1);
+
+  open_with(fx, false);
+
+  assert_int_equal(fx->app.calls, 1);
+  assert_int_equal(fx->app.result, AZ_IOT_ERR_NOT_ENOUGH_SPACE);
+  assert_int_equal(az_iot_mock_mqtt_client_count_of(session_mock(), AZ_IOT_MOCK_CALL_SUBSCRIBE), 0);
+  assert_null(entry_of(fx, filter));
+}
+
 /* Refusing one owner's QoS change leaves the grant the other owner relies on: no UNSUBSCRIBE until
  * that owner withdraws too. */
 static void a_refused_qos_change_keeps_the_filter_another_owner_holds(void** state)
@@ -938,6 +1000,12 @@ int main(void)
         a_qos_change_waits_for_the_subscribe_in_flight, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(
         a_grant_callback_that_withdraws_still_sees_its_filter, setup_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_refused_filter_whose_withdrawn_subscribe_was_unanswered_is_unsubscribed,
+        setup_v5,
+        teardown),
+    cmocka_unit_test_setup_teardown(
+        a_filter_too_long_once_expanded_is_never_sent, setup_v3_long_device_id, teardown),
   };
   return cmocka_run_group_tests(tests, NULL, NULL);
 }

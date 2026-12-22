@@ -1483,7 +1483,8 @@ extern "C"
 #ifndef AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS
 #define AZ_IOT_DEFAULT_SUBSCRIPTION_ACK_TIMEOUT_SECONDS 60
 #endif
-/* Length of one persistent topic filter, terminator included: 256 bytes, the mqttv5 hub limit. */
+/* Length of one persistent topic filter, terminator included: 256 bytes, the mqttv5 hub limit. The
+ * limit holds after `{deviceId}` is replaced. */
 #define AZ_IOT_PERSISTENT_SUB_TOPIC_MAX 257
 #ifndef AZ_IOT_DPS_TOPIC_BUF
 #define AZ_IOT_DPS_TOPIC_BUF 256
@@ -1736,9 +1737,9 @@ extern "C"
      * whose refusal fails the session instead. */
     az_iot_subscription_result_callback on_result;
     /* The time (az_iot_time_mono_ms()) by which the SUBACK must arrive, or a FAILS_SESSION
-     * filter fails the session. Set by the first attempt to send the SUBSCRIBE in a session (a
-     * busy adapter included, so one that stays busy still times out). Cleared to 0 by the SUBACK,
-     * by the end of the session and by a new registration. */
+     * filter fails the session. Set by the first pass that owes the SUBSCRIBE in a session, written
+     * or not (so a filter the adapter stays busy for, or queued behind one, still times out).
+     * Cleared to 0 by the SUBACK, by the end of the session and by a new registration. */
     uint64_t suback_deadline_ms;
     /* The packet id of the SUBSCRIBE or UNSUBSCRIBE in flight, matched against its ack. */
     uint16_t packet_id;

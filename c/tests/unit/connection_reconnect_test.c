@@ -1468,6 +1468,39 @@ static void an_adapter_that_stays_busy_still_times_out(void** state)
       az_iot_test_reason_for(&fx->log, AZ_IOT_CONN_STATE_RETRY_PENDING), AZ_IOT_ERR_TIMEOUT);
 }
 
+/* A filter queued behind one the adapter stays busy for is never written, yet its deadline still
+ * runs: the session times out instead of staying CONNECTING. */
+static void a_filter_queued_behind_a_busy_one_still_times_out(void** state)
+{
+  az_iot_test_conn* fx = (az_iot_test_conn*)*state;
+  sub_failure_probe probe = { 0 };
+  assert_int_equal(
+      az_iot_connection_client__add_subscription_on_connect(
+          fx->client,
+          "custom/topic/#",
+          AZ_IOT_MQTT_QOS_1,
+          &probe,
+          AZ_IOT_SUBSCRIPTION_FAILS_SELF,
+          on_sub_failed),
+      AZ_IOT_OK);
+  assert_int_equal(
+      az_iot_connection_client__add_subscription_on_connect(
+          fx->client, "restored/#", AZ_IOT_MQTT_QOS_1, fx, AZ_IOT_SUBSCRIPTION_FAILS_SESSION, NULL),
+      AZ_IOT_OK);
+  assert_int_equal(az_iot_connection_client_open(fx->client), AZ_IOT_OK);
+  az_iot_mock_mqtt_client* m = az_iot_mock_mqtt_adapter_last_client();
+  az_iot_mock_mqtt_client_set_result(m, AZ_IOT_MOCK_CALL_SUBSCRIBE, AZ_IOT_ERR_BUSY);
+  assert_true(az_iot_mock_mqtt_client_inject_connected(m, AZ_IOT_OK));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  assert_int_equal(az_iot_test_last_state(&fx->log), AZ_IOT_CONN_STATE_CONNECTING);
+
+  az_iot_test_wait_ms(1200u);
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+  assert_int_equal(az_iot_test_last_state(&fx->log), AZ_IOT_CONN_STATE_RETRY_PENDING);
+  assert_int_equal(
+      az_iot_test_reason_for(&fx->log, AZ_IOT_CONN_STATE_RETRY_PENDING), AZ_IOT_ERR_TIMEOUT);
+}
+
 /* ------------------------------------------------------------------------- */
 /* in-flight QoS-1 acknowledgements across a session change                   */
 /* ------------------------------------------------------------------------- */
@@ -2233,6 +2266,8 @@ int main(void)
         teardown),
     cmocka_unit_test_setup_teardown(
         an_adapter_that_stays_busy_still_times_out, setup_short_gate_deadline, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_filter_queued_behind_a_busy_one_still_times_out, setup_short_gate_deadline, teardown),
     cmocka_unit_test_setup_teardown(
         a_gate_deadline_does_not_fault_a_closing_client, setup_two_attempts, teardown),
     cmocka_unit_test_setup_teardown(

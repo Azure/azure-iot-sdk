@@ -90,6 +90,9 @@ static void release_subscription(
     memset(s, 0, sizeof(*s));
     return;
   }
+  /* A SUBSCRIBE still in flight is no longer tracked, so its possible grant counts as earlier: a
+   * later registration that reclaims this slot and is refused still unsubscribes it. */
+  s->broker_hold = AZ_IOT_CONNECTION_BROKER_MAY_HOLD_FROM_EARLIER_GRANT;
   s->state = AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING;
   s->owner = NULL;
   s->on_result = NULL;
@@ -189,6 +192,18 @@ static void drop_failed_self_subscription(
       session, &entry, reason, protocol_code, reason_string, reason_string_len);
 }
 
+/** @brief Start the SUBACK deadline of @p s, unless this session already started it. */
+static void start_suback_deadline(
+    az_iot_connection_persistent_subscription* s,
+    const az_iot_subscription_registry_session* session)
+{
+  if (s->suback_deadline_ms == 0)
+  {
+    s->suback_deadline_ms
+        = az_iot_time_mono_ms() + (uint64_t)session->suback_timeout_seconds * 1000u;
+  }
+}
+
 /**
  * @brief Send the SUBSCRIBE or UNSUBSCRIBE pending on slot @p index, with `{deviceId}` replaced by
  *        the session's device id.
@@ -202,7 +217,8 @@ static az_iot_result write_subscription(
 {
   az_iot_connection_persistent_subscription* s = &r->entries[index];
   az_iot_mqtt_client* mqtt = session->mqtt_client;
-  char filter[AZ_IOT_PERSISTENT_SUB_TOPIC_MAX + AZ_IOT_DPS_DEVICE_ID_BUF];
+  /* Bounded after expansion too: the limit applies to the filter on the wire. */
+  char filter[AZ_IOT_PERSISTENT_SUB_TOPIC_MAX];
   az_iot_result result = az_iot_topic_template__expand(
       s->topic_filter, session->device_id, filter, sizeof(filter), NULL);
   if (result != AZ_IOT_OK)
@@ -224,12 +240,8 @@ static az_iot_result write_subscription(
     }
     return result;
   }
-  if (s->suback_deadline_ms == 0)
-  {
-    /* Not moved by a retry, so an adapter that stays busy still times out. */
-    s->suback_deadline_ms
-        = az_iot_time_mono_ms() + (uint64_t)session->suback_timeout_seconds * 1000u;
-  }
+  /* Not moved by a retry, so an adapter that stays busy still times out. */
+  start_suback_deadline(s, session);
   result = mqtt->iface->subscribe(mqtt, filter, s->qos, &pid);
   if (result == AZ_IOT_OK)
   {
@@ -422,6 +434,15 @@ az_iot_result az_iot_subscription_registry__write_pending(
     return AZ_IOT_OK;
   }
   registry->write_pass_pending = false;
+  /* Every SUBSCRIBE this pass owes starts its deadline now, so one queued behind a filter the
+   * adapter is busy for still times out. */
+  for (size_t i = 0; i < registry->capacity; ++i)
+  {
+    if (registry->entries[i].state == AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBE_PENDING)
+    {
+      start_suback_deadline(&registry->entries[i], session);
+    }
+  }
   for (size_t i = 0; i < registry->capacity; ++i)
   {
     az_iot_connection_persistent_subscription* s = &registry->entries[i];
