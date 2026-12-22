@@ -514,7 +514,7 @@ static void a_session_with_no_applied_connack_forgets_the_grants(void** state)
 /* withdrawal                                                                */
 /* ------------------------------------------------------------------------- */
 
-static void a_withdrawal_while_offline_is_sent_on_a_kept_mqttv5_session(void** state)
+static void a_withdrawal_while_offline_is_sent_on_a_kept_session(void** state)
 {
   registry_fixture* fx = (registry_fixture*)*state;
   open_with_granted_app_filter(fx);
@@ -550,19 +550,6 @@ static void a_withdrawal_while_offline_is_forgotten_on_a_fresh_session(void** st
 
   assert_int_equal(
       az_iot_mock_mqtt_client_count_of(session_mock(), AZ_IOT_MOCK_CALL_UNSUBSCRIBE), 0);
-  assert_null(entry_of(fx, APP_FILTER));
-}
-
-/* mqttv3 keeps no withdrawn entry between sessions: the slot is free at once. */
-static void an_offline_mqttv3_withdrawal_frees_the_slot(void** state)
-{
-  registry_fixture* fx = (registry_fixture*)*state;
-  open_with_granted_app_filter(fx);
-  assert_true(az_iot_mock_mqtt_client_inject_disconnected(session_mock()));
-  pump(fx);
-
-  assert_int_equal(
-      az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
   assert_null(entry_of(fx, APP_FILTER));
 }
 
@@ -968,11 +955,13 @@ int main(void)
     cmocka_unit_test_setup_teardown(
         a_session_with_no_applied_connack_forgets_the_grants, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(
-        a_withdrawal_while_offline_is_sent_on_a_kept_mqttv5_session, setup_v5, teardown),
+        a_withdrawal_while_offline_is_sent_on_a_kept_session, setup_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_withdrawal_while_offline_is_sent_on_a_kept_session, setup_v3, teardown),
     cmocka_unit_test_setup_teardown(
         a_withdrawal_while_offline_is_forgotten_on_a_fresh_session, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(
-        an_offline_mqttv3_withdrawal_frees_the_slot, setup_v3, teardown),
+        a_withdrawal_while_offline_is_forgotten_on_a_fresh_session, setup_v3, teardown),
     cmocka_unit_test_setup_teardown(
         withdrawing_a_filter_whose_subscribe_is_in_flight, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(

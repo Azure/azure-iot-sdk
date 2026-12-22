@@ -58,9 +58,8 @@ static bool subscription_filters_match(
  * The owner and callback are forgotten at once, so the owner is never called again. When another
  * owner still wants the same filter on the wire, that entry takes over the broker's hold, so only
  * it sends an UNSUBSCRIBE when it is withdrawn too. Otherwise the slot is freed when the broker
- * holds nothing, and else waits in UNSUBSCRIBE_PENDING for the next write pass. An mqttv3 filter
- * withdrawn while no session is writable is freed instead: an mqttv3 session subscribes again from
- * scratch, so there is nothing to unsubscribe from.
+ * holds nothing, and else waits in UNSUBSCRIBE_PENDING for the next write pass, on either protocol:
+ * a resumed mqttv3 session holds its filters too.
  */
 static void release_subscription(
     az_iot_subscription_registry* r,
@@ -84,8 +83,7 @@ static void release_subscription(
       return;
     }
   }
-  if (s->broker_hold == AZ_IOT_CONNECTION_BROKER_HOLDS_NOTHING
-      || (!r->writable && s->profile == AZ_IOT_CONNECTION_PROFILE_MQTT_V3))
+  if (s->broker_hold == AZ_IOT_CONNECTION_BROKER_HOLDS_NOTHING)
   {
     memset(s, 0, sizeof(*s));
     return;
