@@ -901,6 +901,13 @@ static az_result _ws_send(az_mqtt_transport* t, az_span data)
       : AZ_MQTT_ERROR_NOT_CONNECTED;
 }
 
+/**
+ * @brief Framing bytes one receive reads past without payload, whatever the caller's buffer
+ * size: enough for a largest control frame (2 + 125), a largest server data-frame header (10)
+ * and one payload byte.
+ */
+#define _FRAMING_ONLY_READ_LIMIT (2 + 125 + 10 + 1)
+
 static az_result
 _ws_receive(az_mqtt_transport* t, az_span buffer, int32_t timeout_ms, az_span* out_received)
 {
@@ -915,24 +922,38 @@ _ws_receive(az_mqtt_transport* t, az_span buffer, int32_t timeout_ms, az_span* o
     return AZ_MQTT_ERROR_NOT_CONNECTED;
   }
   uint8_t* const out = az_span_ptr(buffer);
-  uint8_t const* in = out;
-  int32_t size;
-  if (_W(ws).stash_start < _W(ws).stash_end) // Bytes that came with the upgrade reply.
-  {
-    int32_t const stashed = _W(ws).stash_end - _W(ws).stash_start;
-    size = stashed < az_span_size(buffer) ? stashed : az_span_size(buffer);
-    memcpy(out, _W(ws).stash + _W(ws).stash_start, (size_t)size);
-    _W(ws).stash_start = (uint8_t)(_W(ws).stash_start + size);
-  }
-  else
-  {
-    az_span received;
-    _az_RETURN_IF_FAILED(az_mqtt_transport_receive(_W(ws).lower, buffer, timeout_ms, &received));
-    in = az_span_ptr(received);
-    size = az_span_size(received);
-  }
   int32_t produced = 0;
-  az_result const rc = _deframe(ws, in, size, out, &produced);
+  int32_t framing_size = 0;
+  az_result rc = AZ_OK;
+  // Framing alone (a control frame, a header) yields no payload: read on, with no wait, while
+  // bytes come, but only so far that a stream of control frames cannot hold the caller.
+  for (int32_t wait_ms = timeout_ms;
+       produced == 0 && az_result_succeeded(rc) && framing_size < _FRAMING_ONLY_READ_LIMIT;
+       wait_ms = 0)
+  {
+    uint8_t const* in = out;
+    int32_t size;
+    if (_W(ws).stash_start < _W(ws).stash_end) // Bytes that came with the upgrade reply.
+    {
+      int32_t const stashed = _W(ws).stash_end - _W(ws).stash_start;
+      size = stashed < az_span_size(buffer) ? stashed : az_span_size(buffer);
+      memcpy(out, _W(ws).stash + _W(ws).stash_start, (size_t)size);
+      _W(ws).stash_start = (uint8_t)(_W(ws).stash_start + size);
+    }
+    else
+    {
+      az_span received;
+      _az_RETURN_IF_FAILED(az_mqtt_transport_receive(_W(ws).lower, buffer, wait_ms, &received));
+      in = az_span_ptr(received);
+      size = az_span_size(received);
+    }
+    if (size == 0)
+    {
+      break;
+    }
+    framing_size += size;
+    rc = _deframe(ws, in, size, out, &produced);
+  }
   *out_received = az_span_slice(buffer, 0, produced);
   if (az_result_failed(rc) && produced > 0)
   {
