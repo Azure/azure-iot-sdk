@@ -406,6 +406,10 @@ jobs:
               bash eng/esp-idf-qemu-e2e.sh "$0" /device/cert.pem /device/key.pem /tmp/esp32-qemu-e2e' \
             "$TARGET"
         displayName: Run e2e
+        # Usually under 7 minutes. Outlasts the firmware build plus the test's CTest TIMEOUT (1200 s);
+        # a hang CTest does not end fails this step, with its log, before the job's limit, and the
+        # cleanup below still runs.
+        timeoutInMinutes: 30
         env:
           TARGET: $(target)
           DEVICE_DIRECTORY: $(deviceDirectory)

@@ -120,8 +120,13 @@ steps:
         sharedKeyVault: ${{ parameters.sharedKeyVault }}
         samplesSlot: $(slot)
         csr: ${{ parameters.csr }}
+  # Usually under 14 minutes. The limit outlasts CTest's 900 s per sample, so CTest reports a hung
+  # sample itself; a hang CTest does not end fails this step, with its log, before the job's limit,
+  # and the results and logs are still published. The jobs' timeoutInMinutes leave room for it after
+  # the build.
   - task: PowerShell@2
     displayName: Run the samples
+    timeoutInMinutes: 25
     inputs:
       pwsh: true
       targetType: filePath
