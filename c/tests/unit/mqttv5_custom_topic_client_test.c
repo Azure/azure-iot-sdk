@@ -1092,8 +1092,8 @@ static void subscribe_granted(fixture* test, const char* filter, const char* exp
   ack(test, AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK, expanded, AZ_IOT_OK, 1, NULL);
 }
 
-/* Drops the session and completes the next one's CONNACK, with @p session_present, and birth. */
-static void reconnect(fixture* test, bool session_present)
+/* Drops the session and delivers the next one's CONNACK, with @p session_present. */
+static void drop_and_deliver_connack(fixture* test, bool session_present)
 {
   assert_true(az_iot_mock_mqtt_client_inject_disconnected(test->mock));
   pump(test);
@@ -1107,6 +1107,11 @@ static void reconnect(fixture* test, bool session_present)
   connected.session_present = session_present;
   assert_true(az_iot_mock_mqtt_client_inject_event(test->mock, &connected));
   pump(test);
+}
+
+/* Grants the presence filter and answers the birth, so the registry sends what it owes. */
+static void finish_presence(fixture* test)
+{
   ack(test, AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK, "ih/" DEVICE_ID "/dev/#", AZ_IOT_OK, 1, NULL);
 
   const az_iot_mock_call* birth = find_publish(test, "ih/" DEVICE_ID "/srv/presence");
@@ -1121,6 +1126,13 @@ static void reconnect(fixture* test, bool session_present)
   assert_int_equal(
       az_iot_connection_client_get_state(&test->connection, AZ_IOT_CONN_SCOPE_HUB),
       AZ_IOT_CONN_STATE_CONNECTED);
+}
+
+/* Drops the session and completes the next one's CONNACK, with @p session_present, and birth. */
+static void reconnect(fixture* test, bool session_present)
+{
+  drop_and_deliver_connack(test, session_present);
+  finish_presence(test);
 }
 
 /* The filter is sent with the device id when connected, and the grant is reported as given. */
@@ -1227,6 +1239,27 @@ static void a_failed_subscription_can_be_retried_at_once(void** state)
       AZ_IOT_OK);
   assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_SUBSCRIBE, FILTER_EXPANDED), 1);
   ack(test, AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK, FILTER_EXPANDED, AZ_IOT_OK, 1, NULL);
+  assert_int_equal(g_received.status, AZ_IOT_OK);
+}
+
+/* A restoring SUBSCRIBE the adapter cannot write is reported with no reason code and dropped;
+ * subscribing again restores it. */
+static void a_subscription_the_sdk_cannot_send_is_reported_and_dropped(void** state)
+{
+  fixture* test = (fixture*)*state;
+  open_v5(test);
+  subscribe_granted(test, FILTER, FILTER_EXPANDED);
+
+  drop_and_deliver_connack(test, false);
+  az_iot_mock_mqtt_client_set_next_result(test->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE, AZ_IOT_ERR_MQTT);
+  finish_presence(test);
+
+  assert_int_equal(g_received.results, 2);
+  assert_int_equal(g_received.status, AZ_IOT_ERR_MQTT);
+  assert_int_equal(g_received.reason_code, 0);
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_unsubscribe(&test->custom, FILTER), AZ_IOT_ERR_NOT_FOUND);
+  subscribe_granted(test, FILTER, FILTER_EXPANDED);
   assert_int_equal(g_received.status, AZ_IOT_OK);
 }
 
@@ -1538,6 +1571,8 @@ int main(void)
         a_refused_subscription_is_reported_and_not_restored, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
         a_failed_subscription_can_be_retried_at_once, setup_receive, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_subscription_the_sdk_cannot_send_is_reported_and_dropped, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
         a_kept_session_is_not_subscribed_again, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
