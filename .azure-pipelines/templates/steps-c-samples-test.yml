@@ -17,11 +17,14 @@ parameters:
   - name: csr
     type: boolean
     default: false
+  # Each batch's CTest filter and its step's limit in minutes. A CSR batch's limit is at most 50,
+  # within its access tokens' lifetime, and outlasts its CTest timeouts by 5 (checked at build).
   - name: batches
     type: object
     default:
       - name: all
         filter: ''
+        timeoutInMinutes: 25
 
 steps:
   - checkout: self
@@ -62,9 +65,11 @@ steps:
         foreach ($batch in $batches) {
           $tests = @($registered.tests | Where-Object { $_.name -match "$($batch.filter)_$($env:ADAPTER)$" })
           $timeouts = @($tests.properties | Where-Object name -eq TIMEOUT | ForEach-Object value)
+          $limit = [int]$batch.timeoutInMinutes
+          if ($limit -gt 50) { throw "CSR batch $($batch.name) must have a limit of at most 50 minutes." }
           if ($tests.Count -eq 0 -or $timeouts.Count -ne $tests.Count -or
-              ($timeouts | Measure-Object -Sum).Sum -gt 2700) {
-            throw "CSR batch $($batch.name) must contain tests with at most 45 minutes of CTest timeouts."
+              ($timeouts | Measure-Object -Sum).Sum -gt ($limit - 5) * 60) {
+            throw "CSR batch $($batch.name) must contain tests with at most $($limit - 5) minutes of CTest timeouts."
           }
         }
       }
@@ -105,7 +110,7 @@ steps:
           buildType: current
           artifactName: ${{ iif(parameters.csr, 'samples-csr-test-config', 'samples-test-config') }}
           targetPath: $(Agent.TempDirectory)/test-config
-    # Each CSR batch is at most 45 minutes; acquire fresh tokens just before it. The tests still
+    # Each CSR batch is at most 50 minutes; acquire fresh tokens just before it. The tests still
     # run without the Azure CLI login, which the access task removes.
     - template: steps-c-e2e-access.yml
       parameters:
@@ -114,13 +119,13 @@ steps:
           sharedKeyVault: ${{ parameters.sharedKeyVault }}
           samplesSlot: $(slot)
           csr: ${{ parameters.csr }}
-    # Usually under 14 minutes (all) or 4 (a CSR batch). The limit outlasts the batch's CTest
-    # timeouts (900 s per sample; a CSR batch's total at most 45 minutes, checked at build), so
-    # CTest reports a hung sample itself; a hang CTest does not end fails this step, with its log,
-    # and the results and logs are still published.
+    # Usually under 14 minutes (all) or 4 (a CSR batch). The batch's limit outlasts its CTest
+    # timeouts (900 s per sample; for a CSR batch, checked at build), so CTest reports a hung sample
+    # itself; a hang CTest does not end fails this step, with its log, and the results and logs are
+    # still published.
     - task: PowerShell@2
       displayName: Run the samples (${{ batch.name }})
-      timeoutInMinutes: ${{ iif(parameters.csr, 50, 25) }}
+      timeoutInMinutes: ${{ batch.timeoutInMinutes }}
       # Finish every CSR batch after a test failure; the gate below makes any failure fatal.
       continueOnError: ${{ parameters.csr }}
       inputs:
@@ -144,12 +149,29 @@ steps:
         E2E_SAMPLES_ADAPTER: $(adapter)
         E2E_SAMPLES_SLOT: $(slot)
         E2E_RESULTS_DIRECTORY: $(Common.TestResultsDirectory)
-        E2E_LOGS_DIRECTORY: $(Build.ArtifactStagingDirectory)/samples-logs
   - ${{ if parameters.csr }}:
     - pwsh: |
         if ($env:AGENT_JOBSTATUS -ne 'Succeeded') { throw 'One or more CSR sample batches failed.' }
       displayName: Require every CSR sample batch
       condition: succeededOrFailed()
+  # Each sample's output under its test's directory name, and the proxy's log. A step of its own, so
+  # a run its limit ended keeps them.
+  - pwsh: |
+      $ErrorActionPreference = 'Stop'
+      $samples = Join-Path $env:BUILD_SOURCESDIRECTORY "c/build/$env:PRESET/tests/e2e/samples"
+      $logs = @(Get-ChildItem -Path $samples -Recurse -File -Include 'sample-output.log', 'proxy.log', 'proxy.out',
+        'proxy.err' -ErrorAction SilentlyContinue)
+      foreach ($log in $logs) {
+        $target = Join-Path $env:LOGS_DIRECTORY ([IO.Path]::GetRelativePath($samples, $log.FullName))
+        New-Item -ItemType Directory -Path (Split-Path $target) -Force | Out-Null
+        Copy-Item $log.FullName $target -Force
+      }
+      if ($logs) { Write-Host '##vso[task.setvariable variable=samplesLogs]true' }
+    displayName: Collect sample and proxy logs
+    condition: always()
+    env:
+      PRESET: $(preset)
+      LOGS_DIRECTORY: $(Build.ArtifactStagingDirectory)/samples-logs
   - task: PublishTestResults@2
     displayName: Publish test results
     condition: always()
@@ -158,7 +180,7 @@ steps:
       testResultsFiles: '$(Common.TestResultsDirectory)/**/*.xml'
       testRunTitle: C samples $(System.JobDisplayName)
       failTaskOnMissingResultsFile: true
-  # Set by run-c-samples.ps1 once it copied the logs.
+  # Set by the log collection above when it found any.
   - task: PublishPipelineArtifact@1
     displayName: Publish sample and proxy logs
     condition: and(always(), eq(variables['samplesLogs'], 'true'))
