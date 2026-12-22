@@ -390,9 +390,9 @@ static void metadata_uses_native_v5_fields(void** state)
       AZ_IOT_OK);
 
   const az_iot_mock_call* publish = az_iot_mock_mqtt_client_call_at(test->mock, 0);
-  assert_string_equal(publish->user_type, "telemetry:1");
+  assert_string_equal(publish->user_type, "");
   assert_string_equal(publish->content_type, "text/plain");
-  assert_string_equal(az_iot_mock_call_user_property(publish, "content-type"), "text/plain");
+  assert_null(az_iot_mock_call_user_property(publish, "content-type"));
   assert_string_equal(az_iot_mock_call_user_property(publish, "site"), "plant-3");
   assert_string_equal(az_iot_mock_call_user_property(publish, "unit"), "celsius");
   assert_string_equal(az_iot_mock_call_user_property(publish, "flag"), "");
@@ -402,7 +402,7 @@ static void metadata_uses_native_v5_fields(void** state)
   /* Every other one has no v5 equivalent and must survive the trip: dropping it
    * would lose the caller's data with nothing said. */
   assert_string_equal(az_iot_mock_call_user_property(publish, AZ_IOT_MSG_PROP_MESSAGE_ID), "m-1");
-  assert_int_equal(publish->user_properties_count, 6);
+  assert_int_equal(publish->user_properties_count, 4);
 }
 
 /* The header promises these reach the service on both generations. mqttv3 encodes
@@ -443,13 +443,12 @@ static void every_system_property_reaches_the_wire(void** state)
       "2026-09-13T00:00:00Z");
   assert_string_equal(
       az_iot_mock_call_user_property(publish, AZ_IOT_MSG_PROP_COMPONENT_NAME), "thermostat");
-  /* Five of the six above plus the type the client adds; no content type was set. */
-  assert_int_equal(publish->user_properties_count, 6);
+  /* Five of the six above; the client adds none of its own. */
+  assert_int_equal(publish->user_properties_count, 5);
 }
 
 /* There is no cap: 30 application properties, more than the former fixed array
- * of 16 held, all travel in order after the `type` the client adds, and nothing
- * is logged. */
+ * of 16 held, all travel in order, and nothing is logged. */
 static void every_property_is_sent_with_no_cap(void** state)
 {
   fixture* test = (fixture*)*state;
@@ -481,13 +480,12 @@ static void every_property_is_sent_with_no_cap(void** state)
   assert_int_equal(result, AZ_IOT_OK);
   const az_iot_mock_call* publish = az_iot_mock_mqtt_client_call_at(test->mock, 0);
   assert_int_equal(publish->user_properties_end, AZ_IOT_ERR_NOT_FOUND);
-  assert_int_equal(publish->user_properties_offered, k_offered + 1);
-  assert_int_equal(publish->user_properties_count, k_offered + 1);
-  assert_string_equal(publish->user_properties[0].key, "type");
+  assert_int_equal(publish->user_properties_offered, k_offered);
+  assert_int_equal(publish->user_properties_count, k_offered);
   for (int i = 0; i < k_offered; ++i)
   {
-    assert_string_equal(publish->user_properties[1 + i].key, keys[i]);
-    assert_string_equal(publish->user_properties[1 + i].value, "v");
+    assert_string_equal(publish->user_properties[i].key, keys[i]);
+    assert_string_equal(publish->user_properties[i].value, "v");
   }
   assert_int_equal(log.count, 0);
 }
@@ -563,9 +561,9 @@ static void a_repeated_content_type_resolves_to_the_first(void** state)
 
   const az_iot_mock_call* publish = az_iot_mock_mqtt_client_call_at(test->mock, 0);
   assert_string_equal(publish->content_type, "text/plain");
-  assert_string_equal(az_iot_mock_call_user_property(publish, "content-type"), "text/plain");
+  assert_null(az_iot_mock_call_user_property(publish, "content-type"));
   assert_null(az_iot_mock_call_user_property(publish, AZ_IOT_MSG_PROP_CONTENT_TYPE));
-  assert_int_equal(publish->user_properties_count, 2);
+  assert_int_equal(publish->user_properties_count, 0);
 }
 
 /* Filtering a long list: $.ct, $.cid and empty or NULL keys are skipped
@@ -603,10 +601,10 @@ static void filtering_keeps_order_past_the_former_cap(void** state)
       AZ_IOT_OK);
   const az_iot_mock_call* publish = az_iot_mock_mqtt_client_call_at(test->mock, 0);
   assert_int_equal(publish->user_properties_end, AZ_IOT_ERR_NOT_FOUND);
-  assert_int_equal(publish->user_properties_offered, 2 + k_offered - 4);
+  assert_int_equal(publish->user_properties_offered, k_offered - 4);
   assert_string_equal(publish->content_type, "text/plain");
   assert_int_equal(publish->correlation_data_len, 3);
-  size_t slot = 2;
+  size_t slot = 0;
   for (int i = 0; i < k_offered; ++i)
   {
     if (i == 3 || i == 10 || i == 17 || i == 20)
@@ -665,8 +663,36 @@ static void no_content_type_is_sent_when_none_is_set(void** state)
   const az_iot_mock_call* publish = az_iot_mock_mqtt_client_call_at(test->mock, 0);
   assert_string_equal(publish->content_type, "");
   assert_null(az_iot_mock_call_user_property(publish, "content-type"));
-  assert_int_equal(publish->user_properties_count, 1);
+  assert_int_equal(publish->user_properties_count, 0);
+}
+
+/* The hub routes every user property as an application property, so the client
+ * adds none: an application's own `type` and `content-type` travel unchanged and
+ * alone. */
+static void application_type_and_content_type_properties_travel_unchanged(void** state)
+{
+  fixture* test = (fixture*)*state;
+  connect_and_init(test);
+
+  const az_iot_telemetry_property properties[] = {
+    { "type", "reading" },
+    { "content-type", "app-defined" },
+  };
+  az_iot_telemetry_message message = {
+    .properties = properties,
+    .properties_count = ARRAY_SIZE(properties),
+  };
+  assert_int_equal(
+      az_iot_mqttv5_telemetry_client_send(&test->telemetry, &message, ignore_send, NULL),
+      AZ_IOT_OK);
+
+  const az_iot_mock_call* publish = az_iot_mock_mqtt_client_call_at(test->mock, 0);
+  assert_string_equal(publish->content_type, "");
+  assert_int_equal(publish->user_properties_count, 2);
   assert_string_equal(publish->user_properties[0].key, "type");
+  assert_string_equal(publish->user_properties[0].value, "reading");
+  assert_string_equal(publish->user_properties[1].key, "content-type");
+  assert_string_equal(publish->user_properties[1].value, "app-defined");
 }
 
 static void empty_payload_is_valid_and_publish_failures_are_returned(void** state)
@@ -754,7 +780,7 @@ static void the_correlation_id_travels_as_correlation_data(void** state)
   assert_int_equal(publish->correlation_data_len, strlen("order-42"));
   assert_memory_equal(publish->correlation_data, "order-42", strlen("order-42"));
   assert_null(az_iot_mock_call_user_property(publish, AZ_IOT_MSG_PROP_CORRELATION_ID));
-  assert_int_equal(publish->user_properties_count, 1);
+  assert_int_equal(publish->user_properties_count, 0);
   assert_int_equal(publish->message_expiry_seconds, 0);
 }
 
@@ -927,6 +953,8 @@ int main(void)
     cmocka_unit_test_setup_teardown(filtering_keeps_order_past_the_former_cap, setup, teardown),
     cmocka_unit_test_setup_teardown(values_are_not_encoded_on_the_v5_path, setup, teardown),
     cmocka_unit_test_setup_teardown(no_content_type_is_sent_when_none_is_set, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        application_type_and_content_type_properties_travel_unchanged, setup, teardown),
     cmocka_unit_test_setup_teardown(
         empty_payload_is_valid_and_publish_failures_are_returned, setup, teardown),
     cmocka_unit_test_setup_teardown(a_disconnect_completes_the_pending_send, setup, teardown),

@@ -15,7 +15,8 @@
 #
 # Linux: a C compiler, make and perl. Windows (Git Bash): an MSVC developer environment (cl, nmake)
 # and Strawberry Perl, which OpenSSL needs for VC targets (Git's MSYS perl is not supported).
-# Assembly is disabled on Windows, so NASM is not needed.
+# Assembly is disabled on Windows, so NASM is not needed. no-makedepend: a one-time build needs no
+# header dependencies, and on Windows they cost a second cl run per source file.
 
 set -euo pipefail
 
@@ -54,7 +55,7 @@ case "$(uname -s)" in
         # MSVC's link.exe must win over Git's /usr/bin/link, which nmake would otherwise run.
         PATH="$(dirname "$(command -v cl)"):${PATH}"
         win_prefix="$(cygpath -w "${prefix}")"
-        "${perl}" Configure VC-WIN64A no-asm no-docs no-tests "${linkage[@]}" \
+        "${perl}" Configure VC-WIN64A no-asm no-docs no-tests no-makedepend "${linkage[@]}" \
             --prefix="${win_prefix}" --openssldir="${win_prefix}\\ssl"
         nmake
         nmake install_sw install_ssldirs

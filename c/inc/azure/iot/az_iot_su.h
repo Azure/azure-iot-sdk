@@ -303,6 +303,8 @@ extern "C"
 /* The full manifest `updateId` differs from the mini manifest's */
 #define AZ_IOT_SU_MANIFEST_ERROR_DETACHED_UPDATE_ID 0x13u
 #define AZ_IOT_SU_MANIFEST_ERROR_DETACHED_NESTED 0x14u /* the full manifest is itself a mini */
+/* `updateId` over AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE, so it could not be reported as installed */
+#define AZ_IOT_SU_MANIFEST_ERROR_UPDATE_ID_TOO_LARGE 0x15u
 
 /* Sub-codes of AZ_IOT_SU_FACILITY_DELTA: why a file naming a download handler was downloaded in
  * full. The first in a step is kept. */
@@ -387,7 +389,10 @@ extern "C"
 #define AZ_IOT_SU_VERIFY_SCRATCH_SIZE 8192
 #endif
 
-/** @brief Capacity of the packed applied update id (provider, name, version). */
+/** @brief Capacity of the packed applied update id (provider, name, version, each with a NUL).
+ *
+ * A manifest whose `updateId` does not fit is refused before any download
+ * (AZ_IOT_SU_MANIFEST_ERROR_UPDATE_ID_TOO_LARGE): once installed, it could not be reported. */
 #define AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE 192
 
 /** @brief Largest opaque channel state (e.g. ETags) carried in the persisted blob. */
@@ -880,7 +885,8 @@ extern "C"
      * 1 while in progress, 700 on success, negative on failure. */
     int32_t result_code;
 
-    /* Comma-separated hex codes, e.g. "00000000" or "0x80000001". Never NULL. */
+    /* Comma-separated unsigned hex int32 codes without a "0x" prefix, 1 to 8
+     * digits each, e.g. "0" or "80000001,0". Never NULL or empty. */
     const char* extended_result_codes;
 
     /* Free-form human-readable detail. May be NULL. */
@@ -1136,7 +1142,8 @@ extern "C"
      * or inconsistent with it, AZ_IOT_ERR_NOT_SUPPORTED for a mini manifest without
      * read_file_fn, or a `reference` step,
      * AZ_IOT_ERR_NOT_ENOUGH_SPACE for a detached manifest file over the free space
-     * of az_iot_su_limits::max_update_size, AZ_IOT_ERR_INTERNAL otherwise
+     * of az_iot_su_limits::max_update_size or an `updateId` over
+     * AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE, AZ_IOT_ERR_INTERNAL otherwise
      * (AZ_IOT_SU_MANIFEST_ERROR_CRYPTO included). 0 for other events. */
     int32_t extended_result_code;
     /** REPORT_ACCEPTED: the report carried a terminal outcome. */
@@ -2156,7 +2163,7 @@ extern "C"
    * file missing from the manifest `files` or from `fileUrls`;
    * AZ_IOT_ERR_NOT_ENOUGH_SPACE when the update exceeds AZ_IOT_SU_MAX_STEP_COUNT,
    * AZ_IOT_SU_MAX_FILE_COUNT, AZ_IOT_SU_MAX_FILE_COUNT_PER_STEP, 2 hashes per file or the
-   * file URL capacity of @p storage;
+   * file URL capacity of @p storage, or its `updateId` exceeds AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE;
    * AZ_IOT_ERR_NOT_SUPPORTED when @p crypto has no verify_rs256, or for a `reference` step;
    * AZ_IOT_ERR_AUTH when verification fails; AZ_IOT_ERR_INTERNAL when the
    * crypto backend fails. az_iot_su_verify_manifest() reports why.
@@ -2201,8 +2208,8 @@ extern "C"
    *                               0 otherwise. May be NULL.
    * @return AZ_IOT_OK; AZ_IOT_ERR_AUTH when the file size or SHA-256 differs;
    * AZ_IOT_ERR_NOT_SUPPORTED for a `reference` step; AZ_IOT_ERR_NOT_ENOUGH_SPACE when the full
-   * manifest exceeds an AZ_IOT_SU_MAX_* limit; AZ_IOT_ERR_INVALID_ARG on bad arguments and
-   * otherwise.
+   * manifest exceeds an AZ_IOT_SU_MAX_* limit or AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE;
+   * AZ_IOT_ERR_INVALID_ARG on bad arguments and otherwise.
    */
   AZ_NODISCARD az_iot_result az_iot_su_parse_detached_manifest(
       const az_iot_su_client_update_manifest* mini_manifest,
@@ -2259,8 +2266,9 @@ extern "C"
    * @param[out] out_len Bytes written; zero on error. May be NULL.
    * @return AZ_IOT_OK on success.
    * @retval AZ_IOT_ERR_INVALID_ARG Bad arguments, or a report the service would
-   *   refuse (empty `workflow_id`, incomplete `installed_update_id`, or an
-   *   outcome / failure-origin mismatch).
+   *   refuse (empty `workflow_id`, incomplete `installed_update_id`, an
+   *   outcome / failure-origin mismatch, or `extended_result_codes` that are
+   *   empty or not in the form az_iot_su_report describes).
    * @retval AZ_IOT_ERR_NOT_ENOUGH_SPACE The body does not fit @p out_json.
    */
   AZ_NODISCARD az_iot_result az_iot_su_build_report(

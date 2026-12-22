@@ -5,7 +5,8 @@ platform layers. Its repository, [Azure/azure-sdk-for-c](https://github.com/Azur
 is archived.
 
 - Source: azure-sdk-for-c commit `19d99b758986eed912112786cc17ae6523bb24a5` (main, after 1.5.0;
-  `AZ_SDK_VERSION_STRING` `1.6.0-beta.1`). Files are unmodified, except the root `CMakeLists.txt`.
+  `AZ_SDK_VERSION_STRING` `1.6.0-beta.1`). Files are unmodified, except the root `CMakeLists.txt`
+  and the changes listed under [Changes](#changes).
 - Imported: `LICENSE`, `NOTICE.txt`, `sdk/inc/`, `sdk/src/` (core, iot, platform), the unit tests
   `sdk/tests/core/` and `sdk/tests/iot/`, and the CMake files they need: `cmake-modules/`
   (`AddCMockaTest`, `CheckAndIncludeCodeCov`, `CodeCoverage`, `CreateCodeCoverageTargets`,
@@ -45,3 +46,9 @@ force-pushed or rewritten, so submodule commits recorded elsewhere stay reachabl
 ## Updating
 
 Change files here only to fix the SDK; record each change in this file.
+
+## Changes
+
+- `az_span_atod` (and so `az_json_token_get_double`) returns `AZ_ERROR_UNEXPECTED_CHAR` for input
+  longer than 99 characters, instead of failing a precondition with preconditions on, or parsing
+  with an invalid `sscanf` format with preconditions off.
