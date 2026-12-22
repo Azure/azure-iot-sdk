@@ -292,9 +292,9 @@ static const az_iot_connection_persistent_subscription* entry_of(
     const registry_fixture* fx,
     const char* filter)
 {
-  for (size_t i = 0; i < fx->conn.opts.limits.max_persistent_subscriptions; ++i)
+  for (size_t i = 0; i < fx->conn.subscriptions.capacity; ++i)
   {
-    const az_iot_connection_persistent_subscription* s = &fx->conn.persistent_subs[i];
+    const az_iot_connection_persistent_subscription* s = &fx->conn.subscriptions.entries[i];
     if (s->state != AZ_IOT_CONNECTION_SUBSCRIPTION_FREE && strcmp(s->topic_filter, filter) == 0)
     {
       return s;
@@ -436,10 +436,10 @@ static void a_subscribe_in_flight_at_a_drop_is_sent_again(void** state)
   registry_fixture* fx = (registry_fixture*)*state;
   add_app(fx, APP_FILTER, &fx->app, AZ_IOT_MQTT_QOS_1);
   open_with(fx, false);
-  assert_int_equal(az_iot_connection_client__subscriptions_in_flight(&fx->conn), 1);
+  assert_int_equal(entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBING);
 
   drop_and_retry(fx);
-  assert_int_equal(az_iot_connection_client__subscriptions_in_flight(&fx->conn), 0);
+  assert_int_equal(entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_TO_SUBSCRIBE);
   connect_with(fx, true);
 
   assert_int_equal(count_calls(session_mock(), AZ_IOT_MOCK_CALL_SUBSCRIBE, APP_FILTER_EXPANDED), 1);

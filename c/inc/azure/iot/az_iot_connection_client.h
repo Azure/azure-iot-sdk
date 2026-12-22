@@ -1717,6 +1717,22 @@ extern "C"
      * UNSUBSCRIBE, so an earlier grant does not outlive the entry. */
     bool broker_held_before_subscribe;
   } az_iot_connection_persistent_subscription;
+  /* The persistent subscriptions and the current session's side of them; see
+   * src/core/internal/subscription_registry.h. CONNECTED is announced once every FAILS_SESSION
+   * filter has been granted, so a feature client rebuilt from that callback never publishes a
+   * request before the subscription carrying its response exists. FAILS_SELF filters never hold
+   * the transition. */
+  typedef struct az_iot_subscription_registry
+  {
+    az_iot_connection_persistent_subscription* entries;
+    size_t capacity;
+    /* This session's CONNACK has updated entries[] (Session Present). */
+    bool connack_applied;
+    /* SUBSCRIBE and UNSUBSCRIBE can be written: restore started and the session is not ending. */
+    bool open;
+    /* A write got AZ_IOT_ERR_BUSY: do_work() writes what is still owed. */
+    bool write_retry;
+  } az_iot_subscription_registry;
   typedef struct az_iot_connection_feature_client_bind
   {
     void* owner;
@@ -1865,7 +1881,7 @@ extern "C"
 
     az_iot_connection_pending_publish* pending_pubacks;
 
-    az_iot_connection_persistent_subscription* persistent_subs;
+    az_iot_subscription_registry subscriptions;
 
     /* Effective hub hostname / device id when not caller-provided (DPS-assigned,
      * mock, or runtime-set). Inline fixed buffers in this caller-allocated struct
@@ -2086,21 +2102,6 @@ extern "C"
       void* user_ctx;
       uint64_t deadline_ms; /* abandon the op if no terminal response by here */
     } csr_op;
-
-    /* The current session's side of persistent_subs[]. CONNECTED is announced once every
-     * FAILS_SESSION filter has been granted, so a feature client rebuilt from that callback never
-     * publishes a request before the subscription carrying its response exists. FAILS_SELF filters
-     * never hold the transition. The filters still awaited, and their SUBACK deadlines, are read
-     * from persistent_subs[]. */
-    struct
-    {
-      /* This session's CONNACK has updated persistent_subs[] (Session Present). */
-      bool connack_applied;
-      /* SUBSCRIBE and UNSUBSCRIBE can be written: restore started and the session is not ending. */
-      bool open;
-      /* A write got AZ_IOT_ERR_BUSY: do_work() writes what is still owed. */
-      bool write_retry;
-    } subscription_gate;
 
     /* MQTTv5 presence (birth) handshake. After CONNACK on a HUB_MQTT_V5 (v5)
      * session the client SUBSCRIBEs to ih/{deviceId}/dev/#, PUBLISHes a birth

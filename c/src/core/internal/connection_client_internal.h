@@ -228,7 +228,8 @@ extern "C"
       const az_iot_connection_client* client);
 
   /* Test seam: make every SUBACK deadline running expire on the next do_work(). No-op when none
-   * is. Lets unit tests exercise the never-acked path without waiting out the configured timeout. */
+   * is. Lets unit tests exercise the never-acked path without waiting out the configured timeout.
+   */
   void az_iot_connection_client__expire_suback_deadlines(az_iot_connection_client* client);
 
   /* Register an inbound MESSAGE handler. ConnectionClient lazily allocates a
@@ -600,9 +601,6 @@ extern "C"
       az_iot_connection_client* client,
       const void* owner,
       const char* topic_filter);
-
-  /** @brief Test seam: persistent subscriptions whose SUBSCRIBE or UNSUBSCRIBE awaits its ack. */
-  size_t az_iot_connection_client__subscriptions_in_flight(const az_iot_connection_client* client);
 
   /* Build the topics a feature client needs, once the connection knows the
    * device id and generation it will actually use.

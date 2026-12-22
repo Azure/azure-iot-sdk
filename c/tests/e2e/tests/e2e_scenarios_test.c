@@ -48,7 +48,6 @@
 #include "az_iot_e2e_service.h"
 #include "e2e_device.h"
 #include "e2e_log.h"
-#include "internal/connection_client_internal.h"
 
 /* ---- timing budgets ------------------------------------------------------- */
 #define E2E_TELEMETRY_TIMEOUT_S 90 /* publish + EH-side receive               */
@@ -108,13 +107,28 @@ static uint8_t g_twin_workspace[AZ_IOT_MQTTV3_TWIN_CLIENT_WORKSPACE_SIZE(1)];
 /* Advance the device MQTT stack for a single slice. */
 static void device_do_work(e2e_fixture* fx, int ms) { e2e_device_do_work(&fx->dev, ms); }
 
-/* Whether the hub session is CONNECTED with every SUBSCRIBE acknowledged. A teardown also clears
- * the in-flight count, so CONNECTED is checked too. */
+/* Persistent subscriptions not yet granted: their SUBSCRIBE is owed or awaits its SUBACK. */
+static size_t subscriptions_not_granted(const e2e_fixture* fx)
+{
+  const az_iot_subscription_registry* registry = &fx->dev.conn.subscriptions;
+  size_t count = 0;
+  for (size_t i = 0; i < registry->capacity; ++i)
+  {
+    if (registry->entries[i].state == AZ_IOT_CONNECTION_SUBSCRIPTION_TO_SUBSCRIBE
+        || registry->entries[i].state == AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBING)
+    {
+      ++count;
+    }
+  }
+  return count;
+}
+
+/* Whether the hub session is CONNECTED with every persistent subscription granted. */
 static bool subscriptions_live(e2e_fixture* fx)
 {
   return az_iot_connection_client_get_state(&fx->dev.conn, AZ_IOT_CONN_SCOPE_HUB)
       == AZ_IOT_CONN_STATE_CONNECTED
-      && az_iot_connection_client__subscriptions_in_flight(&fx->dev.conn) == 0;
+      && subscriptions_not_granted(fx) == 0;
 }
 
 /* Pump until the device's subscriptions are live, so a message the cloud sends next reaches one.
@@ -132,11 +146,11 @@ static bool wait_for_subscription_acks(e2e_fixture* fx)
     return true;
   }
   print_error(
-      "subscriptions not live after %d s: hub %s, %zu SUBSCRIBE(s) unacknowledged\n",
+      "subscriptions not live after %d s: hub %s, %zu not granted\n",
       E2E_SUBACK_TIMEOUT_S,
       az_iot_connection_state_to_string(
           az_iot_connection_client_get_state(&fx->dev.conn, AZ_IOT_CONN_SCOPE_HUB)),
-      az_iot_connection_client__subscriptions_in_flight(&fx->dev.conn));
+      subscriptions_not_granted(fx));
   return false;
 }
 

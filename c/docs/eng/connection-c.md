@@ -1087,6 +1087,14 @@ connection client itself, or a feature client.
 
 #### 9.5.6 Phase 6 — subscription gate
 
+The registry lives in `src/core/subscription_registry.c`. It decides and the connection client acts.
+The registry tracks what each owner wants, what the broker may hold and what each session still has
+to write. It writes SUBSCRIBE and UNSUBSCRIBE through the adapter the client hands it for that call,
+and tells `FAILS_SELF` owners their results. It never changes the connection state. A
+`FAILS_SESSION` filter that cannot be written or is refused is returned to the connection client,
+which fails the session. The client also decides when to announce `CONNECTED` and when a SUBACK is
+overdue.
+
 The gate is **implemented**. `begin_feature_subscriptions()` issues every persistent filter; each
 entry keeps its own packet id and SUBACK deadline, and `announce_connected()` runs only once no
 entry scoped `AZ_IOT_SUBSCRIPTION_FAILS_SESSION` is still awaited. Filters registered after that are written at once; the gate
