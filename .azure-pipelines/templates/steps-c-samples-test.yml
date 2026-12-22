@@ -114,8 +114,13 @@ steps:
           sharedKeyVault: ${{ parameters.sharedKeyVault }}
           samplesSlot: $(slot)
           csr: ${{ parameters.csr }}
+    # Usually under 14 minutes (all) or 4 (a CSR batch). The limit outlasts the batch's CTest
+    # timeouts (900 s per sample; a CSR batch's total at most 45 minutes, checked at build), so
+    # CTest reports a hung sample itself; a hang CTest does not end fails this step, with its log,
+    # and the results and logs are still published.
     - task: PowerShell@2
       displayName: Run the samples (${{ batch.name }})
+      timeoutInMinutes: ${{ iif(parameters.csr, 50, 25) }}
       # Finish every CSR batch after a test failure; the gate below makes any failure fatal.
       continueOnError: ${{ parameters.csr }}
       inputs:
