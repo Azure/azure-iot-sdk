@@ -76,7 +76,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             telemetryClient.Dispose(false);
         }
 
-        [Theory(Timeout = 2 * Setup.TestTimeoutMilliseconds)]
+        [Theory(Timeout = Setup.TestTimeoutMilliseconds + Setup.DeviceConnectionTimeoutMilliseconds)]
         [InlineData(true)]
         [InlineData(false, Traits = new[] { Setup.HubTrait, Setup.MQTTv5HubTraitValue })]
         [Trait("Category", "ReprovisioningAfterHubDeviceDeletion")]
@@ -149,7 +149,7 @@ namespace Microsoft.Azure.Iot.Device.IntegrationTests.Unified
             telemetryClient.Dispose(false);
         }
 
-        [Theory(Timeout = 2 * Setup.TestTimeoutMilliseconds)]
+        [Theory(Timeout = Setup.TestTimeoutMilliseconds + Setup.DeviceConnectionTimeoutMilliseconds)]
         [InlineData(true)]
         [InlineData(false, Traits = new[] { Setup.HubTrait, Setup.MQTTv5HubTraitValue })]
         [Trait("Category", "ReprovisioningAfterHubDeviceDeletion")]

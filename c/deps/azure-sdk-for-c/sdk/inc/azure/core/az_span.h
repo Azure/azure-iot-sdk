@@ -377,7 +377,8 @@ AZ_NODISCARD az_result az_span_atoi32(az_span source, int32_t* out_number);
  * @return An #az_result value indicating the result of the operation.
  * @retval #AZ_OK Success.
  * @retval #AZ_ERROR_UNEXPECTED_CHAR A non-ASCII digit or an invalid character is found within the
- * span, or the resulting \p out_number wouldn't be a finite `double` number.
+ * span, the span is longer than 99 characters, or the resulting \p out_number wouldn't be a finite
+ * `double` number.
  *
  * @remark The #az_span being parsed must contain a number that is finite. Values such as `NaN`,
  * `INFINITY`, and those that would overflow a `double` to `+/-inf` are not allowed.

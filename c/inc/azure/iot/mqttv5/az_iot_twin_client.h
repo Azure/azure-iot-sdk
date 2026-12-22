@@ -25,8 +25,10 @@
  * have been applied. az_iot_connection_client_do_work() times them out.
  *
  * With `options.twin_push.push_desired` or `push_reported` set, the birth asks
- * for a twin-push. The service sends one only for requested sections the
- * birth-ack shows out of sync. If those sections do not arrive within the
+ * for a twin-push. Each birth announces the versions last delivered to the
+ * desired and reported handlers (0 without a handler, or before the first
+ * delivery; kept in memory only), and the service pushes only the requested
+ * sections whose version differs. If those sections do not arrive within the
  * mqttv5 defensive timeout of hub CONNECTED (5 to 15 minutes, longer after
  * consecutive misses), the client
  * ends the session with a DISCONNECT and the connection reconnects (or faults
@@ -164,8 +166,9 @@ extern "C"
   /**
    * @brief Delivers the reported section the service pushed on connect.
    *
-   * Sent only when `options.twin_push.push_reported` is set and the device is
-   * behind. @p section is valid only during the call.
+   * Sent only when `options.twin_push.push_reported` is set and the version
+   * last delivered to this handler (0 for none) differs from the service's.
+   * @p section is valid only during the call.
    */
   typedef void (*az_iot_mqttv5_twin_reported_callback)(
       const az_iot_mqttv5_twin_section* section,
@@ -261,11 +264,27 @@ extern "C"
       bool desired_snapshot_required;
       /* A patch or probe showed the device behind before hub CONNECTED. */
       bool desired_catch_up_pending;
-      /* Birth nonce of the session whose birth-ack baseline was adopted. */
-      uint8_t birth_nonce[AZ_IOT_MQTTV5_TWIN_CORRELATION_ID_LEN];
-      bool birth_nonce_valid;
+      /* The latest birth: the first twin-push, desired-patch or birth-ack carrying its nonce
+       * begins it. Zeros before the first (a birth nonce is a UUID v4, never all zeros). */
+      struct
+      {
+        uint8_t nonce[AZ_IOT_MQTTV5_TWIN_CORRELATION_ID_LEN];
+        /* Its birth-ack baseline was adopted. */
+        bool adopted;
+        /* Desired version the handler holds from before this birth: also one a GET answer
+         * delivered before its birth-ack; 0 once a twin-push of this birth delivered a snapshot,
+         * or the handler was set. */
+        uint64_t desired_version_held_from_earlier_birth;
+        /* Sections its twin-pushes carried (TWIN_PUSH_SECTION_* bits), and their newest
+         * versions. */
+        uint8_t pushed_sections;
+        uint64_t pushed_desired_version;
+        uint64_t pushed_reported_version;
+      } birth;
       /* Service's reported version; the default `if_match`. */
       uint64_t reported_properties_service_version;
+      /* Version of the last reported section delivered to the handler; 0 before the first. */
+      uint64_t reported_properties_device_version;
       az_span encode_buffer;
       uint32_t request_timeout_ms;
       /* Defensive wait for the twin-push the birth asks for. */
@@ -274,12 +293,6 @@ extern "C"
         az_iot_deadline deadline; /* none while not waiting */
         /* Consecutive waits that expired; selects the next wait's attempt. */
         uint32_t missed_count;
-        /* Birth nonce of the twin-pushes decoded, the sections they carried and those sections'
-         * newest versions. */
-        uint8_t received_birth_nonce[AZ_IOT_MQTTV5_TWIN_CORRELATION_ID_LEN];
-        uint8_t received_sections;
-        uint64_t received_desired_version;
-        uint64_t received_reported_version;
       } twin_push_wait;
       /* The request each tracker entry holds (index = entry), in the workspace. Kind 0: none. */
       az_iot_mqttv5_twin_request* requests;
@@ -403,7 +416,8 @@ extern "C"
       az_iot_mqttv5_twin_desired_callback cb,
       void* user_ctx);
 
-  /** @brief Set the handler for a pushed reported section. NULL drops it. */
+  /** @brief Set the handler for a pushed reported section. NULL drops it. A new or resumed
+   *  handler holds nothing, so the next birth asks for the full section. */
   az_iot_result az_iot_mqttv5_twin_client_set_reported_handler(
       az_iot_mqttv5_twin_client* twin,
       az_iot_mqttv5_twin_reported_callback cb,

@@ -19,3 +19,6 @@ vcpkg_installed/
 # Written by unit tests run from c/ instead of the build tree.
 /az_iot_sample_test_*.pem
 /sample_utils_test_*.tmp
+
+# Written by ctest run from c/ instead of the build tree.
+/Testing/

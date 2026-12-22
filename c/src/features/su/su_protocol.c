@@ -500,6 +500,44 @@ void az_iot_su__format_extended_result_code(char* out, size_t out_size, int32_t 
   out[n] = '\0';
 }
 
+/**
+ * @brief Checks @p codes against the extendedResultCodes contract that
+ * az_iot_su__format_extended_result_code() renders.
+ *
+ * @param[in] codes The caller's extendedResultCodes. Not NULL.
+ * @return true when @p codes is one or more comma-separated tokens of 1 to 8
+ * hex digits: no "0x" prefix, never empty.
+ */
+static bool extended_result_codes_are_valid(const char* codes)
+{
+  size_t digits = 0;
+  for (const char* c = codes;; ++c)
+  {
+    if (*c == ',' || *c == '\0')
+    {
+      if (digits == 0)
+      {
+        return false;
+      }
+      if (*c == '\0')
+      {
+        return true;
+      }
+      digits = 0;
+    }
+    else if (
+        ((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'f') || (*c >= 'A' && *c <= 'F'))
+        && digits < 8)
+    {
+      ++digits;
+    }
+    else
+    {
+      return false;
+    }
+  }
+}
+
 /** @brief Byte counter behind az_iot_su__fetch_request_size().
  *
  * Each chunk is min(remaining capacity, 64) bytes, so the writer sees the same
@@ -601,7 +639,8 @@ az_iot_result az_iot_su__build_report_request(
   /* An invalid outcome pair is kept off the wire rather than left for the
    * service to reject. */
   if (!az_iot_su__outcome_is_valid(report->outcome, report->failure_origin)
-      || report->extended_result_codes == NULL)
+      || report->extended_result_codes == NULL
+      || !extended_result_codes_are_valid(report->extended_result_codes))
   {
     return AZ_IOT_ERR_INVALID_ARG;
   }
