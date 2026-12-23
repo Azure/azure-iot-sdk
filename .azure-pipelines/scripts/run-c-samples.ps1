@@ -12,15 +12,15 @@
 # (IOT_DPS_GROUP_X509_*_<slot>). Only the service variables the test reads are left in the
 # environment, so a sample sees nothing of the test configuration but its device's.
 #
-# Copies each sample's output and the proxy's log to E2E_LOGS_DIRECTORY and then sets variable
-# samplesLogs.
+# Each sample's output (sample-output.log) is under its test's directory in
+# c/build/<preset>/tests/e2e/samples, with the proxy's log; the job's next step collects them, so a
+# run its step limit ends keeps them too (steps-c-samples-test.yml).
 
 $ErrorActionPreference = 'Stop'
 
 $csr = $env:E2E_SAMPLES_CSR -eq 'true'
 $required = @('IOTHUB_SERVICE_ACCESS_TOKEN', 'IOTHUB_EVENTHUB_ACCESS_TOKEN', 'IOT_DPS_SERVICE_ACCESS_TOKEN',
-              'E2E_CONFIG_DIRECTORY', 'E2E_PRESET', 'E2E_SAMPLES_ADAPTER', 'E2E_SAMPLES_SLOT', 'E2E_RESULTS_DIRECTORY',
-              'E2E_LOGS_DIRECTORY')
+              'E2E_CONFIG_DIRECTORY', 'E2E_PRESET', 'E2E_SAMPLES_ADAPTER', 'E2E_SAMPLES_SLOT', 'E2E_RESULTS_DIRECTORY')
 if (-not $csr) { $required += @('E2E_PROXY_VENV') }
 foreach ($name in $required) {
     if (-not (Get-Item "env:$name" -ErrorAction SilentlyContinue).Value) { throw "$name is not set." }
@@ -66,7 +66,6 @@ $deviceDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ("az-iot-c-sample
 New-Item -ItemType Directory -Path $deviceDirectory -Force | Out-Null
 $buildDirectory = "c/build/$($env:E2E_PRESET)"
 $proxy = $null
-$proxyFiles = @()
 $failed = $true
 try {
     $env:AZ_IOT_CLIENT_CERT = Join-Path $deviceDirectory 'device-cert.pem'
@@ -96,9 +95,12 @@ try {
         # The HTTP proxy of unified/proxy, for this script's lifetime.
         $env:AZ_IOT_PROXY_HOST = '127.0.0.1'
         $env:AZ_IOT_PROXY_PORT = '8899'
-        $env:AZ_IOT_SAMPLES_E2E_PROXY_LOG = Join-Path $deviceDirectory 'proxy.log'
-        $proxyFiles = @($env:AZ_IOT_SAMPLES_E2E_PROXY_LOG, (Join-Path $deviceDirectory 'proxy.out'),
-                        (Join-Path $deviceDirectory 'proxy.err'))
+        $samplesDirectory = New-Item -ItemType Directory -Path "$buildDirectory/tests/e2e/samples" -Force
+        $env:AZ_IOT_SAMPLES_E2E_PROXY_LOG = Join-Path $samplesDirectory.FullName 'proxy.log'
+        $proxyFiles = @($env:AZ_IOT_SAMPLES_E2E_PROXY_LOG, (Join-Path $samplesDirectory.FullName 'proxy.out'),
+                        (Join-Path $samplesDirectory.FullName 'proxy.err'))
+        # A previous run's log would show its tunnels.
+        Remove-Item $proxyFiles -Force -ErrorAction SilentlyContinue
         $python = Join-Path $env:E2E_PROXY_VENV ($IsWindows ? 'Scripts/python.exe' : 'bin/python')
         $proxy = Start-Process -FilePath $python -PassThru -ArgumentList @('-m', 'proxy', '--hostname', '127.0.0.1',
             '--port', $env:AZ_IOT_PROXY_PORT, '--log-level', 'INFO', '--log-file', $env:AZ_IOT_SAMPLES_E2E_PROXY_LOG) `
@@ -138,23 +140,6 @@ try {
 }
 finally {
     if ($proxy) { Stop-Process -Id $proxy.Id -ErrorAction SilentlyContinue; $proxy.WaitForExit(10000) | Out-Null }
-    $samplesDirectory = Join-Path $buildDirectory 'tests/e2e/samples'
-    $logs = @(Get-ChildItem -Path $samplesDirectory -Filter 'sample-output.log' -Recurse -File -ErrorAction SilentlyContinue)
-    $logs += @($proxyFiles | Where-Object { Test-Path $_ } | Get-Item)
-    if ($logs.Count -gt 0) {
-        New-Item -ItemType Directory -Path $env:E2E_LOGS_DIRECTORY -Force | Out-Null
-        $samplesRoot = (Resolve-Path $samplesDirectory -ErrorAction SilentlyContinue).Path
-        foreach ($log in $logs) {
-            # Each sample's output under its test's directory name.
-            $relative = if ($samplesRoot -and $log.FullName.StartsWith($samplesRoot)) {
-                [System.IO.Path]::GetRelativePath($samplesRoot, $log.FullName)
-            } else { $log.Name }
-            $target = Join-Path $env:E2E_LOGS_DIRECTORY $relative
-            New-Item -ItemType Directory -Path (Split-Path $target) -Force | Out-Null
-            Copy-Item $log.FullName $target -Force
-        }
-        Write-Host '##vso[task.setvariable variable=samplesLogs]true'
-    }
     Remove-Item -Recurse -Force $deviceDirectory -ErrorAction SilentlyContinue
 }
 if ($failed) { exit 1 }
