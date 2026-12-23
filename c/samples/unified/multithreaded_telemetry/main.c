@@ -364,6 +364,13 @@ int main(void)
     }
   }
 
+  /* A stop ends the loop at once: let the send in flight complete rather than drop it. */
+  for (uint64_t const end_ms = sample_now_ms() + SAMPLE_SEND_COMPLETION_TIMEOUT_MS;
+       user_ctx.send_pending && sample_now_ms() < end_ms;)
+  {
+    (void)az_iot_connection_client_do_work(&state.connection_client, 100);
+  }
+
   /* Stop and join the sensors before their queue goes away. */
   sensors_stop(&readings, sensors, SAMPLE_SENSORS);
   unsigned const dropped = reading_queue_dropped(&readings);

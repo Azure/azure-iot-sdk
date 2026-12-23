@@ -22,6 +22,7 @@ on:
   push:
     branches: [ main, 'dev/c', 'releases/public-preview' ]
   pull_request:
+  merge_group:
   schedule:
     - cron: '17 4 * * 1,4'
   workflow_dispatch:
@@ -33,7 +34,7 @@ concurrency:
 jobs:
   changes:
     name: detect changes
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -47,6 +48,9 @@ jobs:
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         id: filter
         with:
+          # Merge queue runs: the changes since the target branch (empty otherwise: the defaults).
+          base: ${{ github.event.merge_group.base_sha }}
+          ref: ${{ github.event.merge_group.head_sha }}
           # Only what the recipe builds: tests other than tests/install,
           # samples and docs are not part of it.
           filters: |
@@ -64,7 +68,7 @@ jobs:
   bitbake:
     name: yocto / scarthgap / qemux86-64
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.yocto == 'true') }}
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.changes.outputs.yocto == 'true') }}
     # Pinned: scarthgap's supported hosts include Ubuntu 24.04.
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -178,7 +182,8 @@ jobs:
 
       # Also after a failure, cancellation or timeout: the next run continues.
       - name: Save sstate
-        if: always() && steps.sstate.outputs.save == 'true'
+        # Not from a merge queue entry: its ref is deleted after the merge, and its caches with it unused.
+        if: always() && steps.sstate.outputs.save == 'true' && github.event_name != 'merge_group'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/yocto-sstate
