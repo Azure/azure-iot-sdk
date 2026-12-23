@@ -30,7 +30,7 @@ int main(void)
   az_iot_mqttv5_telemetry_client_deinit(&telemetry);
 
   az_iot_mqttv5_custom_topic_client custom;
-  CHECK(az_iot_mqttv5_custom_topic_client_init(&custom, &g_conn) == AZ_IOT_OK);
+  CHECK(az_iot_mqttv5_custom_topic_client_init(&custom, &g_conn, NULL) == AZ_IOT_OK);
   az_iot_mqttv5_custom_topic_client_deinit(&custom);
 
   az_iot_connection_client_deinit(&g_conn);

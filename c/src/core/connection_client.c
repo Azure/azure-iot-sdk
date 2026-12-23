@@ -10127,6 +10127,27 @@ az_iot_result az_iot_connection_client__remove_subscription(
   return result;
 }
 
+size_t az_iot_connection_client__count_subscriptions_in_use(
+    const az_iot_connection_client* client,
+    az_iot_connection_profile profile,
+    const char* filter_prefix,
+    const char* excluded_filter)
+{
+  return client != NULL ? az_iot_subscription_registry__count_in_use(
+                              &client->subscriptions, profile, filter_prefix, excluded_filter)
+                        : 0;
+}
+
+bool az_iot_connection_client__subscription_matches_topic(
+    const az_iot_connection_client* client,
+    const void* owner,
+    const char* topic)
+{
+  return client != NULL && topic != NULL
+      && az_iot_subscription_registry__owner_filter_matches(
+             &client->subscriptions, owner, az_iot_connection_client__device_id(client), topic);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Runtime Hub-side certificate renewal ($iothub/credentials/...)            */
 /* ------------------------------------------------------------------------- */
