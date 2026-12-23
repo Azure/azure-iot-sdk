@@ -986,8 +986,15 @@ static void on_subscription(
       result->reason_string ? result->reason_string : "");
 }
 
-static const az_iot_mqttv5_custom_topic_client_options receive_options
-    = { on_message, on_subscription, &g_received };
+static az_iot_mqttv5_custom_topic_client_options receive_options(void)
+{
+  az_iot_mqttv5_custom_topic_client_options options
+      = az_iot_mqttv5_custom_topic_client_options_default();
+  options.on_message = on_message;
+  options.on_subscription = on_subscription;
+  options.user_ctx = &g_received;
+  return options;
+}
 
 static int setup_receive(void** state)
 {
@@ -1009,8 +1016,9 @@ static int setup_receive(void** state)
   assert_non_null(test->workspace);
   options.workspace = (uint8_t*)test->workspace;
   assert_int_equal(az_iot_test_connection_client_init(&test->connection, &options), AZ_IOT_OK);
+  const az_iot_mqttv5_custom_topic_client_options receiving = receive_options();
   assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_init(&test->custom, &test->connection, &receive_options),
+      az_iot_mqttv5_custom_topic_client_init(&test->custom, &test->connection, &receiving),
       AZ_IOT_OK);
   *state = test;
   return 0;
@@ -1437,8 +1445,9 @@ static void receiving_needs_on_message_on_one_client(void** state)
 {
   fixture* test = (fixture*)*state;
   az_iot_mqttv5_custom_topic_client second;
+  const az_iot_mqttv5_custom_topic_client_options receiving = receive_options();
   assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_init(&second, &test->connection, &receive_options),
+      az_iot_mqttv5_custom_topic_client_init(&second, &test->connection, &receiving),
       AZ_IOT_ERR_ALREADY_INITIALIZED);
   assert_int_equal(
       az_iot_mqttv5_custom_topic_client_init(&second, &test->connection, NULL), AZ_IOT_OK);
@@ -1453,8 +1462,7 @@ static void receiving_needs_on_message_on_one_client(void** state)
   /* Once the receiving client is gone, another may receive. */
   az_iot_mqttv5_custom_topic_client_deinit(&test->custom);
   assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_init(&second, &test->connection, &receive_options),
-      AZ_IOT_OK);
+      az_iot_mqttv5_custom_topic_client_init(&second, &test->connection, &receiving), AZ_IOT_OK);
   az_iot_mqttv5_custom_topic_client_deinit(&second);
 }
 

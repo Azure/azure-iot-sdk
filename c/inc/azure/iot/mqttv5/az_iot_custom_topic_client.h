@@ -156,7 +156,8 @@ extern "C"
       const az_iot_mqttv5_custom_topic_subscription_result* result,
       void* user_ctx);
 
-  /** @brief Callbacks for az_iot_mqttv5_custom_topic_client_init(). Zero-initialize. */
+  /** @brief Callbacks for az_iot_mqttv5_custom_topic_client_init(). Start from
+   *         az_iot_mqttv5_custom_topic_client_options_default(). */
   typedef struct az_iot_mqttv5_custom_topic_client_options
   {
     /** Required to subscribe. Only one client per connection may set it. */
@@ -165,6 +166,14 @@ extern "C"
     az_iot_mqttv5_custom_topic_subscription_callback on_subscription;
     void* user_ctx; /**< Passed to both callbacks. */
   } az_iot_mqttv5_custom_topic_client_options;
+
+  /**
+   * @brief Returns options with no callbacks and no user context: a publish-only client.
+   *
+   * @return The options.
+   */
+  AZ_NODISCARD az_iot_mqttv5_custom_topic_client_options
+  az_iot_mqttv5_custom_topic_client_options_default(void);
 
   /** @brief Custom topic client. Caller-allocated; opaque. */
   typedef struct az_iot_mqttv5_custom_topic_client

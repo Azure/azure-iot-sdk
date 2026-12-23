@@ -53,6 +53,13 @@ static void report_subscription_result(
     size_t reason_string_len,
     const void* owner);
 
+AZ_NODISCARD az_iot_mqttv5_custom_topic_client_options
+az_iot_mqttv5_custom_topic_client_options_default(void)
+{
+  az_iot_mqttv5_custom_topic_client_options options = { 0 };
+  return options;
+}
+
 AZ_NODISCARD az_iot_result az_iot_mqttv5_custom_topic_client_init(
     az_iot_mqttv5_custom_topic_client* client,
     az_iot_connection_client* conn,
