@@ -117,7 +117,8 @@ if ($exists) { throw "Resource group $resourceGroup already exists; queue a new 
                     }) }
         }
     })
-$hub = Wait-Resource $hubUrl 'MQTTv5 hub' 30
+# Hub creation has taken over 30 minutes in some regions.
+$hub = Wait-Resource $hubUrl 'MQTTv5 hub' 60
 [void](Wait-Resource $dpsUrl 'DPS' 15)
 if ($hub.properties.connectionProfile -ine 'MqttV5') { throw 'Created hub is not MQTTv5.' }
 

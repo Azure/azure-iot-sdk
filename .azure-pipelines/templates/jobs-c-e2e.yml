@@ -75,26 +75,21 @@ parameters:
         teardownJob: teardown
         testJob: test
         configArtifact: e2e-test-config
-        timeoutInMinutes: 30
-      # Certificate management (ADR) provisioning is the slower.
       - suite: c-e2e-csr
         setupJob: setup_csr
         teardownJob: teardown_csr
         testJob: test_csr
         configArtifact: e2e-csr-test-config
-        timeoutInMinutes: 60
       - suite: c-samples
         setupJob: setup_samples
         teardownJob: teardown_samples
         testJob: samples
         configArtifact: samples-test-config
-        timeoutInMinutes: 30
       - suite: c-samples-csr
         setupJob: setup_samples_csr
         teardownJob: teardown_samples_csr
         testJob: samples_csr
         configArtifact: samples-csr-test-config
-        timeoutInMinutes: 60
   # The CSR jobs, each on its own bootstrap device of the certificate-management environment: device
   # index groupIndex (0..1). They share the test jobs' cached OpenSSL builds.
   - name: csrPlatforms
@@ -162,7 +157,7 @@ jobs:
         displayName: Provision test resources (${{ suite.suite }})
         dependsOn: changes
         condition: and(succeeded(), eq(dependencies.changes.outputs['filter.relevant'], 'true'))
-        timeoutInMinutes: ${{ suite.timeoutInMinutes }}
+        timeoutInMinutes: 60
         pool:
           name: $(agentPool)
           demands: ImageOverride -equals ubuntu-24.04
@@ -183,6 +178,8 @@ jobs:
               scriptLocation: scriptPath
               scriptPath: .azure-pipelines/scripts/provision.ps1
               visibleAzLogin: false
+              # Provisioning can outlast the sign-in's federated assertion.
+              keepAzSessionActive: true
             env:
               E2E_SUITE: ${{ suite.suite }}
               E2E_LOCATION: ${{ parameters.azureLocation }}
