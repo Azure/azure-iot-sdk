@@ -4,8 +4,8 @@
 parameters:
   - name: revision
     type: string
-    # Azure/iot-sdks-e2e-fx#485: Remove-LeftoverAzureResourceGroups -Wait.
-    default: 160f9bbaeac64aff51d1b5a3fa60b9b532b8e329
+    # Azure/iot-sdks-e2e-fx#492: wait up to 40 minutes for a certificate-management IoT Hub.
+    default: 6fca60db1c6b1a4ba1907bb8a183c32f0ddbb56a
 
 steps:
   - bash: |
