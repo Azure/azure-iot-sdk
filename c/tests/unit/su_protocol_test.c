@@ -369,6 +369,60 @@ static void fetch_enforces_the_compatibility_property_contract(void** state)
       AZ_IOT_ERR_INVALID_ARG);
 }
 
+/* Compatibility properties the service refuses are rejected locally: names over 32 characters,
+ * values over 64 characters (counted as UTF-8 code points), and names equal ignoring case. */
+static void fetch_rejects_compatibility_properties_the_service_refuses(void** state)
+{
+  (void)state;
+  char name_32[33];
+  char name_33[34];
+  char value_64[65];
+  char value_65[66];
+  memset(name_32, 'n', sizeof(name_32) - 1);
+  name_32[sizeof(name_32) - 1] = '\0';
+  memset(name_33, 'n', sizeof(name_33) - 1);
+  name_33[sizeof(name_33) - 1] = '\0';
+  memset(value_64, 'v', sizeof(value_64) - 1);
+  value_64[sizeof(value_64) - 1] = '\0';
+  memset(value_65, 'v', sizeof(value_65) - 1);
+  value_65[sizeof(value_65) - 1] = '\0';
+  /* 64 and 65 two-byte code points (U+00E9). */
+  char wide_64[2 * 64 + 1];
+  char wide_65[2 * 65 + 1];
+  for (size_t i = 0; i < 65; ++i)
+  {
+    if (i < 64)
+    {
+      memcpy(&wide_64[2 * i], "\xC3\xA9", 2);
+    }
+    memcpy(&wide_65[2 * i], "\xC3\xA9", 2);
+  }
+  wide_64[sizeof(wide_64) - 1] = '\0';
+  wide_65[sizeof(wide_65) - 1] = '\0';
+
+  struct
+  {
+    az_iot_su_custom_property properties[2];
+    az_iot_result expected;
+  } cases[] = {
+    { { { name_32, value_64 }, { "other", wide_64 } }, AZ_IOT_OK },
+    { { { name_33, "v" }, { "other", "v" } }, AZ_IOT_ERR_INVALID_ARG },
+    { { { "key", value_65 }, { "other", "v" } }, AZ_IOT_ERR_INVALID_ARG },
+    { { { "key", "v" }, { "other", wide_65 } }, AZ_IOT_ERR_INVALID_ARG },
+    { { { "Manufacturer", "1" }, { "manufacturer", "2" } }, AZ_IOT_ERR_INVALID_ARG },
+  };
+  az_iot_su_agent_info agent = make_agent_info();
+  uint8_t json[1024];
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+  {
+    agent.compatibility_properties = cases[i].properties;
+    agent.compatibility_properties_count = 2;
+    assert_int_equal(
+        az_iot_su__build_fetch_request(&agent, NULL, NULL, NULL, json, sizeof(json), NULL),
+        cases[i].expected);
+  }
+}
+
 /* The size-only fetch check accepts and rejects exactly what the builder does
  * for a contiguous buffer of the same size, including the writer's headroom. */
 static void fetch_request_size_matches_the_builder(void** state)
@@ -615,6 +669,37 @@ static void oversized_step_details_are_refused(void** state)
       az_iot_su_build_report(&report, buf, (size_t)INT32_MAX + 1, &len),
       AZ_IOT_ERR_NOT_ENOUGH_SPACE);
   assert_int_equal(len, 0);
+}
+
+/* extendedResultCodes must be comma-separated unsigned hex int32 without a
+ * "0x" prefix: an empty or otherwise malformed value is kept off the wire. */
+static void extended_result_codes_must_be_comma_separated_hex(void** state)
+{
+  (void)state;
+  uint8_t buf[512];
+  az_iot_su_report report = { 0 };
+  report.workflow_id = "wf-1";
+  report.outcome = AZ_IOT_SU_OUTCOME_FAILED;
+  report.failure_origin = AZ_IOT_SU_FAILURE_ORIGIN_AGENT_CORE;
+  report.result_code = -1;
+
+  static const char* const rejected[]
+      = { "", "0x80000001", "123456789", ",0", "0,", "0,,1", "0 ", "g" };
+  for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); ++i)
+  {
+    report.extended_result_codes = rejected[i];
+    size_t len = 1;
+    assert_int_equal(
+        az_iot_su__build_report_request(&report, buf, sizeof(buf), &len), AZ_IOT_ERR_INVALID_ARG);
+    assert_int_equal(len, 0);
+  }
+
+  static const char* const accepted[] = { "0", "80000001", "FFFFFFFF", "80000001,0,aBc" };
+  for (size_t i = 0; i < sizeof(accepted) / sizeof(accepted[0]); ++i)
+  {
+    report.extended_result_codes = accepted[i];
+    assert_int_equal(az_iot_su__build_report_request(&report, buf, sizeof(buf), NULL), AZ_IOT_OK);
+  }
 }
 
 static void report_without_a_workflow_id_is_rejected(void** state)
@@ -1615,12 +1700,14 @@ int main(void)
     cmocka_unit_test(a_partial_installed_update_id_is_rejected),
     cmocka_unit_test(a_short_request_buffer_is_rejected),
     cmocka_unit_test(fetch_enforces_the_compatibility_property_contract),
+    cmocka_unit_test(fetch_rejects_compatibility_properties_the_service_refuses),
     cmocka_unit_test(fetch_validates_ids_and_output_capacity),
     cmocka_unit_test(fetch_request_size_matches_the_builder),
     cmocka_unit_test(report_carries_workflow_id_and_install_result),
     cmocka_unit_test(report_drops_installed_update_id_when_absent),
     cmocka_unit_test(outcome_and_failure_origin_must_agree),
     cmocka_unit_test(report_without_a_workflow_id_is_rejected),
+    cmocka_unit_test(extended_result_codes_must_be_comma_separated_hex),
     cmocka_unit_test(oversized_step_details_are_refused),
     cmocka_unit_test(an_offered_update_is_captured_verbatim),
     cmocka_unit_test(no_update_is_success_whether_absent_or_null),

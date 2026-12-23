@@ -764,6 +764,20 @@ az_iot_result az_iot_su__check_manifest_supported(
     uint32_t* out_manifest_error)
 {
   *out_manifest_error = 0;
+  /* Packed as the client keeps it to report the update installed once it succeeds. */
+  const az_iot_su_client_update_manifest_update_id* id = &manifest->update_id;
+  size_t update_id_size = (size_t)az_span_size(id->provider) + (size_t)az_span_size(id->name)
+      + (size_t)az_span_size(id->version) + 3u;
+  if (update_id_size > (size_t)AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE)
+  {
+    AZ_IOT_LOG_ERRORF(
+        AZ_IOT_LOG_COMPONENT_SU,
+        "updateId takes %u bytes, over AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE (%u)",
+        (unsigned)update_id_size,
+        (unsigned)AZ_IOT_SU_APPLIED_UPDATE_ID_SIZE);
+    *out_manifest_error = AZ_IOT_SU_MANIFEST_ERROR_UPDATE_ID_TOO_LARGE;
+    return AZ_IOT_ERR_NOT_ENOUGH_SPACE;
+  }
   if (az_iot_su_manifest_is_detached(manifest))
   {
     return AZ_IOT_OK; /* steps come with the full manifest */

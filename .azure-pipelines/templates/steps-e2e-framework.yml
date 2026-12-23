@@ -4,9 +4,8 @@
 parameters:
   - name: revision
     type: string
-    # Azure/iot-sdks-e2e-fx#485: Remove-LeftoverAzureResourceGroups -Wait; #486: it empties ADR
-    # namespaces (devices, certificate policies and authorities) before deleting their groups.
-    default: 56f757e99a46cfccf843b9919c96b94d33a20e24
+    # Azure/iot-sdks-e2e-fx#492: wait up to 40 minutes for a certificate-management IoT Hub.
+    default: 6fca60db1c6b1a4ba1907bb8a183c32f0ddbb56a
 
 steps:
   - bash: |

@@ -213,8 +213,8 @@ int main(void)
      * names MQTTv3 uses, so a message means the same on either hub.
      *
      * Any other name is an application property, sent as a user property byte
-     * for byte (nothing is URL-encoded on mqttv5). The client also adds
-     * type=telemetry:1 and content-type. There is no limit on the count.
+     * for byte (nothing is URL-encoded on mqttv5). The client adds no user
+     * property of its own. There is no limit on the count.
      *
      * Receiving: an mqttv5 hub sends no cloud-to-device messages, so the
      * application gets no inbound properties; see unified/c2d_receiver for
