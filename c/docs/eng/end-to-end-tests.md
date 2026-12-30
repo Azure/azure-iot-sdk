@@ -187,7 +187,7 @@ is no `IOTHUB_SERVICE_ACCESS_TOKEN`) and `AZ_IOT_TRUSTED_CA`):
   publish and subscribe to (e.g. `alerts/{deviceId}`). Device side only. A granted QoS 1
   subscription receives the device's own message on the formatted topic with its properties, not
   retained; a QoS 0 subscription receives a QoS 1 publish at QoS 0; an unsubscribed filter receives
-  nothing; `$share/e2e/<template>` is granted and delivers on the real topic; on a new session
+  nothing; `$share/<group>/<template>` (a group per device and run) is granted and delivers on the real topic; on a new session
   (`AZ_IOT_SESSION_CONTINUITY_CLEAN`, `close()` then `open()`) the subscription is sent again and
   reported. Not in a pipeline yet: the `ci-c-e2e-mqttv5` hub does not grant topic group
   subscriptions.

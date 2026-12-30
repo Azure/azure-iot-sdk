@@ -67,7 +67,8 @@ typedef struct
   az_iot_mqttv5_custom_topic_client custom;
   bool custom_ok;
   char* pubsub_template;
-  /* pubsub_template as a shared subscription, $share/e2e/<template>. */
+  /* pubsub_template as a shared subscription, $share/<group>/<template>; the group is per device
+   * and run, so concurrent runs cannot take each other's messages. */
   char shared_filter[AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_LEN + 1];
   /* Callback contexts live as long as the connection: a late PUBACK may still complete one. */
   publish_record records[E2E_MAX_PUBLISHES];
@@ -285,6 +286,17 @@ static void assert_session_kept(fixture* fx, int drops)
   assert_int_equal(fx->dev.conn_state, AZ_IOT_CONN_STATE_CONNECTED);
 }
 
+/** @brief FNV-1a hash of @p text: an alphanumeric stand-in for it in a share group name. */
+static uint32_t share_group_hash(const char* text)
+{
+  uint32_t hash = 2166136261u;
+  for (const char* c = text; *c != '\0'; ++c)
+  {
+    hash = (hash ^ (uint8_t)*c) * 16777619u;
+  }
+  return hash;
+}
+
 static int group_setup(void** state)
 {
   memset(&g_fx, 0, sizeof(g_fx));
@@ -295,7 +307,6 @@ static int group_setup(void** state)
     fprintf(stderr, "[e2e] AZ_IOT_E2E_PUBSUB_TOPIC_TEMPLATE is required\n");
     return -1;
   }
-  snprintf(g_fx.shared_filter, sizeof(g_fx.shared_filter), "$share/e2e/%s", g_fx.pubsub_template);
   /* A new session on every connect: a reopen must send the subscriptions again. */
   e2e_device_connect_options connect_options = { 0 };
   connect_options.session_continuity = AZ_IOT_SESSION_CONTINUITY_CLEAN;
@@ -303,6 +314,13 @@ static int group_setup(void** state)
   {
     return -1;
   }
+  snprintf(
+      g_fx.shared_filter,
+      sizeof(g_fx.shared_filter),
+      "$share/e2e%08lx%08lx/%s",
+      (unsigned long)share_group_hash(g_fx.dev.device_id),
+      (unsigned long)time(NULL) & 0xfffffffful,
+      g_fx.pubsub_template);
   az_iot_hub_profile profile;
   if (az_iot_connection_client_get_hub_profile(&g_fx.dev.conn, &profile) != AZ_IOT_OK
       || profile.connection_profile != AZ_IOT_CONNECTION_PROFILE_MQTT_V5)
@@ -413,7 +431,8 @@ static void a_qos0_subscription_receives_at_qos0(void** state)
   assert_session_kept(fx, drops);
 }
 
-/* After unsubscribe, the device's own messages on the topic no longer come back. */
+/* After unsubscribe, the device's own messages on the topic no longer come back, and no
+ * result reports its UNSUBSCRIBE given up (a successful one reports nothing). */
 static void an_unsubscribed_filter_receives_nothing(void** state)
 {
   fixture* fx = (fixture*)*state;
@@ -422,12 +441,14 @@ static void an_unsubscribed_filter_receives_nothing(void** state)
   format_topic(fx, fx->pubsub_template, topic, sizeof(topic));
 
   subscribe_and_assert_granted(fx, fx->pubsub_template, AZ_IOT_MQTT_QOS_1);
+  const int results = fx->subscription_results;
   assert_int_equal(
       az_iot_mqttv5_custom_topic_client_unsubscribe(&fx->custom, fx->pubsub_template), AZ_IOT_OK);
   const publish_record* record = publish_and_receive(fx, topic, AZ_IOT_MQTT_QOS_1, E2E_SILENCE_S);
 
   assert_published(record);
   assert_int_equal(fx->received.count, 0);
+  assert_int_equal(fx->subscription_results, results);
   assert_session_kept(fx, drops);
 }
 
