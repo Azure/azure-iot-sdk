@@ -1793,8 +1793,9 @@ extern "C"
     /* Set while SUBSCRIBE and UNSUBSCRIBE packets can be sent: from the start of the session's
      * subscription restore until the session ends or starts failing. */
     bool writable;
-    /* Set when a write pass stopped early (the adapter was busy, or an owner's callback ran) or a
-     * refused filter left an UNSUBSCRIBE pending: do_work() runs another write pass. */
+    /* Set when do_work() should run another write pass: the last one stopped early (the adapter
+     * was busy, or an owner's callback ran), a refused SUBSCRIBE or a failed UNSUBSCRIBE left an
+     * UNSUBSCRIBE pending, or a pending SUBSCRIBE was registered again. */
     bool write_pass_pending;
   } az_iot_subscription_registry;
   typedef struct az_iot_connection_feature_client_bind
