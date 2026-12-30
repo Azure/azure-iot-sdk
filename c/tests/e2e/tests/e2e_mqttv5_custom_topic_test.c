@@ -113,7 +113,8 @@ static void on_subscription(
   }
   fx->subscription_reason[n] = '\0';
   printf(
-      "[e2e] subscription '%s': status %d, reason code 0x%02x, '%s'\n",
+      "[e2e] %s '%s': status %d, reason code 0x%02x, '%s'\n",
+      result->operation == AZ_IOT_SUBSCRIPTION_OPERATION_SUBSCRIBE ? "subscribe" : "unsubscribe",
       result->topic_filter,
       (int)result->status,
       (unsigned)result->reason_code,
