@@ -42,6 +42,7 @@
 typedef struct result_probe
 {
   int calls;
+  az_iot_subscription_operation operation;
   az_iot_result result;
   int32_t protocol_code;
   char topic[AZ_IOT_PERSISTENT_SUB_TOPIC_MAX];
@@ -57,6 +58,7 @@ typedef struct registry_fixture
 } registry_fixture;
 
 static void on_result(
+    az_iot_subscription_operation operation,
     const char* topic_filter,
     az_iot_result reason,
     int32_t protocol_code,
@@ -68,6 +70,7 @@ static void on_result(
   (void)reason_string_len;
   result_probe* probe = (result_probe*)(uintptr_t)owner;
   probe->calls++;
+  probe->operation = operation;
   probe->result = reason;
   probe->protocol_code = protocol_code;
   (void)snprintf(probe->topic, sizeof(probe->topic), "%s", topic_filter);
@@ -574,7 +577,8 @@ static void withdrawing_a_filter_whose_subscribe_is_in_flight(void** state)
   assert_null(entry_of(fx, APP_FILTER));
 }
 
-static void a_failed_unsuback_owes_the_unsubscribe_again(void** state)
+/* Sent again by the next do_work(), without waiting for an unrelated write pass or a reconnect. */
+static void a_refused_unsubscribe_is_sent_again_at_once(void** state)
 {
   registry_fixture* fx = (registry_fixture*)*state;
   open_with_granted_app_filter(fx);
@@ -582,12 +586,68 @@ static void a_failed_unsuback_owes_the_unsubscribe_again(void** state)
       az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
   unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_ERR_MQTT);
   assert_int_equal(
-      entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING);
+      count_calls(session_mock(), AZ_IOT_MOCK_CALL_UNSUBSCRIBE, APP_FILTER_EXPANDED), 2);
+  assert_int_equal(fx->app.calls, 1);
+
+  unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_OK);
+  assert_null(entry_of(fx, APP_FILTER));
+  assert_int_equal(fx->app.calls, 1);
+}
+
+/* A broker that keeps refusing is not asked forever: the filter is given up, and its owner told,
+ * so it can start a clean session if it must stop the messages. */
+static void an_unsubscribe_refused_too_often_is_given_up_and_reported(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with_granted_app_filter(fx);
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
+  for (int i = 1; i < AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES; ++i)
+  {
+    unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_ERR_MQTT);
+    assert_int_equal(fx->app.calls, 1);
+  }
+  unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_ERR_MQTT);
+
+  assert_null(entry_of(fx, APP_FILTER));
+  assert_int_equal(fx->app.calls, 2);
+  assert_int_equal(fx->app.operation, AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE);
+  assert_int_equal(fx->app.result, AZ_IOT_ERR_MQTT);
+  assert_int_equal(fx->app.protocol_code, 0x80);
+  assert_string_equal(fx->app.topic, APP_FILTER);
+  pump(fx);
+  assert_int_equal(
+      count_calls(session_mock(), AZ_IOT_MOCK_CALL_UNSUBSCRIBE, APP_FILTER_EXPANDED),
+      AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES);
+}
+
+/* No reason code: Paho failed it locally, as the session ends. Not the broker's verdict, so it
+ * neither counts nor is sent again until the next write pass. */
+static void an_unsubscribe_failed_locally_is_not_counted(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with_granted_app_filter(fx);
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
+  az_iot_mock_mqtt_client* m = session_mock();
+  inject_ack(
+      m,
+      AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK,
+      packet_id_of(m, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, APP_FILTER_EXPANDED),
+      AZ_IOT_ERR_MQTT,
+      0);
+  pump(fx);
+  pump(fx);
+  const az_iot_connection_persistent_subscription* s = entry_of(fx, APP_FILTER);
+  assert_int_equal(s->state, AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING);
+  assert_int_equal(s->unsubscribe_failures, 0);
+  assert_int_equal(count_calls(m, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, APP_FILTER_EXPANDED), 1);
 
   drop_and_retry(fx);
   connect_with(fx, true);
   assert_int_equal(
       count_calls(session_mock(), AZ_IOT_MOCK_CALL_UNSUBSCRIBE, APP_FILTER_EXPANDED), 1);
+  assert_int_equal(fx->app.calls, 1);
 }
 
 /* An UNSUBSCRIBE would end the other owner's subscription too. */
@@ -645,11 +705,17 @@ static void a_full_registry_keeps_a_withdrawal_awaiting_its_unsuback(void** stat
           on_result),
       AZ_IOT_ERR_NOT_ENOUGH_SPACE);
   unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_ERR_MQTT);
+  assert_int_equal(entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBING);
   assert_int_equal(
-      entry_of(fx, APP_FILTER)->state, AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING);
+      az_iot_connection_client__add_subscription_on_connect(
+          &fx->conn,
+          OTHER_FILTER,
+          AZ_IOT_MQTT_QOS_1,
+          &fx->other,
+          AZ_IOT_SUBSCRIPTION_FAILS_SELF,
+          on_result),
+      AZ_IOT_ERR_NOT_ENOUGH_SPACE);
 
-  drop_and_retry(fx);
-  connect_with(fx, true);
   unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_OK);
   add_app(fx, OTHER_FILTER, &fx->other, AZ_IOT_MQTT_QOS_1);
   grant(fx, OTHER_FILTER);
@@ -895,6 +961,7 @@ static registry_fixture* g_withdrawing_fixture;
 
 /* Withdraws its own filter, then records what it was told. */
 static void on_result_withdrawing(
+    az_iot_subscription_operation operation,
     const char* topic_filter,
     az_iot_result reason,
     int32_t protocol_code,
@@ -906,7 +973,8 @@ static void on_result_withdrawing(
       az_iot_connection_client__remove_subscription(
           &g_withdrawing_fixture->conn, owner, APP_FILTER),
       AZ_IOT_OK);
-  on_result(topic_filter, reason, protocol_code, reason_string, reason_string_len, owner);
+  on_result(
+      operation, topic_filter, reason, protocol_code, reason_string, reason_string_len, owner);
 }
 
 static void a_grant_callback_that_withdraws_still_sees_its_filter(void** state)
@@ -933,9 +1001,216 @@ static void a_grant_callback_that_withdraws_still_sees_its_filter(void** state)
   assert_non_null(entry_of(fx, APP_FILTER));
 }
 
+/* Failures of an earlier withdrawal do not count against the next one of the same filter. */
+static void withdrawing_a_filter_again_starts_its_unsubscribe_failures_over(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with_granted_app_filter(fx);
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
+  for (int i = 1; i < AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES; ++i)
+  {
+    unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_ERR_MQTT);
+  }
+  add_app(fx, APP_FILTER, &fx->app, AZ_IOT_MQTT_QOS_1);
+  grant(fx, APP_FILTER_EXPANDED);
+  assert_int_equal(fx->app.calls, 2);
+
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
+  unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_ERR_MQTT);
+  assert_int_equal(fx->app.calls, 2);
+  assert_non_null(entry_of(fx, APP_FILTER));
+}
+
+/* Each failed write counts, and do_work() writes it again, so a broken adapter is not retried
+ * forever. */
+static void an_unsubscribe_the_adapter_keeps_failing_is_given_up_and_reported(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with_granted_app_filter(fx);
+  az_iot_mock_mqtt_client* m = session_mock();
+  az_iot_mock_mqtt_client_set_result(m, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, AZ_IOT_ERR_MQTT);
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
+  for (int i = 1; i < AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES; ++i)
+  {
+    assert_int_equal(fx->app.calls, 1);
+    pump(fx);
+  }
+
+  assert_null(entry_of(fx, APP_FILTER));
+  assert_int_equal(fx->app.calls, 2);
+  assert_int_equal(fx->app.operation, AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE);
+  assert_int_equal(fx->app.result, AZ_IOT_ERR_MQTT);
+  assert_int_equal(fx->app.protocol_code, 0);
+  pump(fx);
+  assert_int_equal(
+      count_calls(m, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, APP_FILTER_EXPANDED),
+      AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES);
+}
+
+/* An adapter without unsubscribe() can never send it: given up on the first attempt. */
+static void an_unsubscribe_the_adapter_cannot_send_is_given_up_at_once(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with_granted_app_filter(fx);
+  az_iot_mock_mqtt_client_set_next_result(
+      session_mock(), AZ_IOT_MOCK_CALL_UNSUBSCRIBE, AZ_IOT_ERR_NOT_SUPPORTED);
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
+
+  assert_null(entry_of(fx, APP_FILTER));
+  assert_int_equal(fx->app.calls, 2);
+  assert_int_equal(fx->app.operation, AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE);
+  assert_int_equal(fx->app.result, AZ_IOT_ERR_NOT_SUPPORTED);
+}
+
+/* A busy adapter is not a failure: however long it stays busy, the UNSUBSCRIBE is not given up. */
+static void a_busy_adapter_does_not_count_against_an_unsubscribe(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with_granted_app_filter(fx);
+  az_iot_mock_mqtt_client* m = session_mock();
+  az_iot_mock_mqtt_client_set_result(m, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, AZ_IOT_ERR_BUSY);
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
+  for (int i = 0; i < AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES; ++i)
+  {
+    pump(fx);
+  }
+  assert_int_equal(entry_of(fx, APP_FILTER)->unsubscribe_failures, 0);
+
+  az_iot_mock_mqtt_client_set_result(m, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, AZ_IOT_OK);
+  pump(fx);
+  unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_OK);
+  assert_null(entry_of(fx, APP_FILTER));
+  assert_int_equal(fx->app.calls, 1);
+}
+
+/* After its deinit, an owner is never called back, also for filters it withdrew before. */
+static void an_owner_gone_is_not_told_its_unsubscribe_was_given_up(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with_granted_app_filter(fx);
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
+  assert_int_equal(az_iot_connection_client__remove_subscriptions_for(&fx->conn, &fx->app), 0);
+  for (int i = 0; i < AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES; ++i)
+  {
+    unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_ERR_MQTT);
+  }
+
+  assert_null(entry_of(fx, APP_FILTER));
+  assert_int_equal(fx->app.calls, 1);
+}
+
+/* A SUBSCRIBE that failed without a refusal is not sent again by itself, but registering the filter
+ * again sends it at the next do_work(), not only on the next session. */
+static void registering_a_failed_filter_again_sends_its_subscribe_again(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with(fx, false);
+  add_app(fx, APP_FILTER, &fx->app, AZ_IOT_MQTT_QOS_1);
+  az_iot_mock_mqtt_client* m = session_mock();
+  inject_ack(
+      m,
+      AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK,
+      packet_id_of(m, AZ_IOT_MOCK_CALL_SUBSCRIBE, APP_FILTER_EXPANDED),
+      AZ_IOT_ERR_MQTT,
+      0);
+  pump(fx);
+  pump(fx);
+  assert_int_equal(fx->app.calls, 1);
+  assert_int_equal(fx->app.operation, AZ_IOT_SUBSCRIPTION_OPERATION_SUBSCRIBE);
+  assert_int_equal(count_calls(m, AZ_IOT_MOCK_CALL_SUBSCRIBE, APP_FILTER_EXPANDED), 1);
+
+  add_app(fx, APP_FILTER, &fx->app, AZ_IOT_MQTT_QOS_1);
+  assert_int_equal(count_calls(m, AZ_IOT_MOCK_CALL_SUBSCRIBE, APP_FILTER_EXPANDED), 1);
+  pump(fx);
+  assert_int_equal(count_calls(m, AZ_IOT_MOCK_CALL_SUBSCRIBE, APP_FILTER_EXPANDED), 2);
+}
+
+/* Registers the filter again when told its UNSUBSCRIBE was given up, then records what it was
+ * told. */
+static void on_result_registering_again(
+    az_iot_subscription_operation operation,
+    const char* topic_filter,
+    az_iot_result reason,
+    int32_t protocol_code,
+    const char* reason_string,
+    size_t reason_string_len,
+    const void* owner)
+{
+  if (operation == AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE)
+  {
+    assert_int_equal(
+        az_iot_connection_client__add_subscription_on_connect(
+            &g_withdrawing_fixture->conn,
+            APP_FILTER,
+            AZ_IOT_MQTT_QOS_1,
+            owner,
+            AZ_IOT_SUBSCRIPTION_FAILS_SELF,
+            on_result),
+        AZ_IOT_OK);
+  }
+  on_result(
+      operation, topic_filter, reason, protocol_code, reason_string, reason_string_len, owner);
+}
+
+/* The slot is freed before the owner is told, so even a full registry takes the filter back. */
+static void a_given_up_unsubscribe_frees_its_slot_before_the_owner_is_told(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  g_withdrawing_fixture = fx;
+  open_with(fx, false);
+  assert_int_equal(
+      az_iot_connection_client__add_subscription_on_connect(
+          &fx->conn,
+          APP_FILTER,
+          AZ_IOT_MQTT_QOS_1,
+          &fx->app,
+          AZ_IOT_SUBSCRIPTION_FAILS_SELF,
+          on_result_registering_again),
+      AZ_IOT_OK);
+  grant(fx, APP_FILTER_EXPANDED);
+  assert_int_equal(
+      az_iot_connection_client__remove_subscription(&fx->conn, &fx->app, APP_FILTER), AZ_IOT_OK);
+  for (int i = 0; i < AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES; ++i)
+  {
+    unsuback(fx, APP_FILTER_EXPANDED, AZ_IOT_ERR_MQTT);
+  }
+
+  assert_int_equal(fx->app.calls, 2);
+  assert_int_equal(fx->app.operation, AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE);
+  const az_iot_connection_persistent_subscription* s = entry_of(fx, APP_FILTER);
+  assert_non_null(s);
+  assert_int_equal(s->state, AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBING);
+}
+
 int main(void)
 {
   const struct CMUnitTest tests[] = {
+    cmocka_unit_test_setup_teardown(
+        withdrawing_a_filter_again_starts_its_unsubscribe_failures_over, setup_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_unsubscribe_refused_too_often_is_given_up_and_reported, setup_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_unsubscribe_failed_locally_is_not_counted, setup_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_unsubscribe_the_adapter_keeps_failing_is_given_up_and_reported, setup_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_unsubscribe_the_adapter_cannot_send_is_given_up_at_once, setup_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_busy_adapter_does_not_count_against_an_unsubscribe, setup_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_owner_gone_is_not_told_its_unsubscribe_was_given_up, setup_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        registering_a_failed_filter_again_sends_its_subscribe_again, setup_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_given_up_unsubscribe_frees_its_slot_before_the_owner_is_told,
+        setup_v5_one_slot,
+        teardown),
     cmocka_unit_test_setup_teardown(a_granted_filter_is_reported_with_its_qos, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(
         a_refused_filter_leaves_the_session_and_other_grants, setup_v5, teardown),
@@ -965,7 +1240,7 @@ int main(void)
     cmocka_unit_test_setup_teardown(
         withdrawing_a_filter_whose_subscribe_is_in_flight, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(
-        a_failed_unsuback_owes_the_unsubscribe_again, setup_v5, teardown),
+        a_refused_unsubscribe_is_sent_again_at_once, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(
         a_filter_another_owner_holds_is_not_unsubscribed, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(

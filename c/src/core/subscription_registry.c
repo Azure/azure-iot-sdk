@@ -55,7 +55,11 @@ static bool subscription_filters_match(
 /**
  * @brief Take slot @p index away from its owner, who withdrew the filter or had it refused.
  *
- * The owner and callback are forgotten at once, so the owner is never called again. When another
+ * @param keep_owner Keep the owner and callback on a slot left withdrawing, so the owner is told
+ *        if its UNSUBSCRIBE is given up. Only for an owner that withdrew this one filter; one that
+ *        withdrew all of them (its deinit) or had it refused is never called again.
+ *
+ * When another
  * owner still wants the same filter on the wire, that entry takes over the broker's hold, so only
  * it sends an UNSUBSCRIBE when it is withdrawn too. Otherwise the slot is freed when the broker
  * holds nothing, and else waits in UNSUBSCRIBE_PENDING for the next write pass, on either protocol:
@@ -64,7 +68,8 @@ static bool subscription_filters_match(
 static void release_subscription(
     az_iot_subscription_registry* r,
     const az_iot_subscription_registry_session* session,
-    size_t index)
+    size_t index,
+    bool keep_owner)
 {
   az_iot_connection_persistent_subscription* s = &r->entries[index];
   for (size_t i = 0; i < r->capacity; ++i)
@@ -92,8 +97,12 @@ static void release_subscription(
    * later registration that reclaims this slot and is refused still unsubscribes it. */
   s->broker_hold = AZ_IOT_CONNECTION_BROKER_MAY_HOLD_FROM_EARLIER_GRANT;
   s->state = AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING;
-  s->owner = NULL;
-  s->on_result = NULL;
+  s->unsubscribe_failures = 0;
+  if (!keep_owner)
+  {
+    s->owner = NULL;
+    s->on_result = NULL;
+  }
 }
 
 /** @brief How many FAILS_SESSION filters are not granted yet. CONNECTED is announced at 0. */
@@ -114,12 +123,14 @@ static size_t required_subscriptions_not_granted(const az_iot_subscription_regis
 }
 
 /**
- * @brief Tell the owner of a FAILS_SELF filter how its SUBSCRIBE ended.
+ * @brief Tell the owner of a FAILS_SELF filter how its SUBSCRIBE ended, or that its UNSUBSCRIBE
+ *        was given up.
  * @param entry A copy of the slot: the callback may withdraw or re-register the filter, and a
  *        slot released before it runs is already cleared.
  */
 static void notify_subscription_result(
     const az_iot_subscription_registry_session* session,
+    az_iot_subscription_operation operation,
     const az_iot_connection_persistent_subscription* entry,
     az_iot_result result,
     int32_t protocol_code,
@@ -130,7 +141,13 @@ static void notify_subscription_result(
   {
     (*session->callback_depth)++;
     entry->on_result(
-        entry->topic_filter, result, protocol_code, reason_string, reason_string_len, entry->owner);
+        operation,
+        entry->topic_filter,
+        result,
+        protocol_code,
+        reason_string,
+        reason_string_len,
+        entry->owner);
     (*session->callback_depth)--;
   }
 }
@@ -181,13 +198,87 @@ static void drop_failed_self_subscription(
   {
     s->broker_hold = AZ_IOT_CONNECTION_BROKER_HOLDS_NOTHING;
   }
-  release_subscription(r, session, index);
+  release_subscription(r, session, index, false);
   if (s->state == AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING)
   {
     r->write_pass_pending = true;
   }
   notify_subscription_result(
-      session, &entry, reason, protocol_code, reason_string, reason_string_len);
+      session,
+      AZ_IOT_SUBSCRIPTION_OPERATION_SUBSCRIBE,
+      &entry,
+      reason,
+      protocol_code,
+      reason_string,
+      reason_string_len);
+}
+
+/**
+ * @brief Give up the UNSUBSCRIBE of the withdrawn filter in slot @p index: free the slot and tell
+ *        its owner @p reason.
+ *
+ * The broker may still hold the filter, and deliver its messages, until a session starts clean.
+ * Freed before the owner's callback runs, so the callback can register the filter again.
+ */
+static void give_up_unsubscribe(
+    az_iot_subscription_registry* r,
+    const az_iot_subscription_registry_session* session,
+    size_t index,
+    az_iot_result reason,
+    int32_t protocol_code,
+    const char* reason_string,
+    size_t reason_string_len)
+{
+  az_iot_connection_persistent_subscription* s = &r->entries[index];
+  az_iot_connection_persistent_subscription const entry = *s;
+  AZ_IOT_LOG_WARNF(
+      AZ_IOT_LOG_COMPONENT_CONNECTION,
+      "giving up unsubscribe '%s' (%d, reason_code=%d); the broker may hold it until a clean "
+      "session",
+      entry.topic_filter,
+      (int)reason,
+      (int)protocol_code);
+  memset(s, 0, sizeof(*s));
+  notify_subscription_result(
+      session,
+      AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE,
+      &entry,
+      reason,
+      protocol_code,
+      reason_string,
+      reason_string_len);
+}
+
+/**
+ * @brief Count a failed UNSUBSCRIBE of the withdrawn filter in slot @p index: pending again for
+ *        the next do_work() below AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES, given up at it.
+ * @return Whether it was given up, which ran the owner's callback.
+ */
+static bool count_unsubscribe_failure(
+    az_iot_subscription_registry* r,
+    const az_iot_subscription_registry_session* session,
+    size_t index,
+    az_iot_result reason,
+    int32_t protocol_code,
+    const char* reason_string,
+    size_t reason_string_len)
+{
+  az_iot_connection_persistent_subscription* s = &r->entries[index];
+  s->unsubscribe_failures++;
+  if (s->unsubscribe_failures < AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES)
+  {
+    AZ_IOT_LOG_WARNF(
+        AZ_IOT_LOG_COMPONENT_CONNECTION,
+        "unsubscribe '%s' failed (%d, reason_code=%d); pending again",
+        s->topic_filter,
+        (int)reason,
+        (int)protocol_code);
+    s->state = AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING;
+    r->write_pass_pending = true;
+    return false;
+  }
+  give_up_unsubscribe(r, session, index, reason, protocol_code, reason_string, reason_string_len);
+  return true;
 }
 
 /** @brief Start the SUBACK deadline of @p s, unless this session already started it. */
@@ -328,6 +419,13 @@ az_iot_result az_iot_subscription_registry__add(
   size_t slot = find_live_subscription(registry, owner, topic_filter);
   if (slot != count && registry->entries[slot].qos == qos)
   {
+    /* Registered again after its SUBSCRIBE failed without a refusal: the next do_work() sends it
+     * again, rather than waiting for the next session. */
+    if (registry->entries[slot].state == AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBE_PENDING
+        && session_is_writable(registry, session))
+    {
+      registry->write_pass_pending = true;
+    }
     return AZ_IOT_OK;
   }
   if (slot != count && registry->entries[slot].state == AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBING)
@@ -399,7 +497,7 @@ az_iot_result az_iot_subscription_registry__remove(
   {
     return AZ_IOT_ERR_NOT_FOUND;
   }
-  release_subscription(registry, session, slot);
+  release_subscription(registry, session, slot, true);
   return AZ_IOT_OK;
 }
 
@@ -411,18 +509,31 @@ size_t az_iot_subscription_registry__remove_owner(
   size_t removed = 0;
   for (size_t i = 0; i < registry->capacity; ++i)
   {
-    if (subscription_is_live(&registry->entries[i]) && registry->entries[i].owner == owner)
+    az_iot_connection_persistent_subscription* s = &registry->entries[i];
+    if (s->owner != owner)
     {
-      release_subscription(registry, session, i);
+      continue;
+    }
+    if (subscription_is_live(s))
+    {
+      release_subscription(registry, session, i, false);
       ++removed;
+    }
+    else
+    {
+      /* Withdrawn earlier: the owner is going away, so it is not told if this UNSUBSCRIBE is
+       * given up. */
+      s->owner = NULL;
+      s->on_result = NULL;
     }
   }
   return removed;
 }
 
 /* A filter that cannot be sent costs what its refusal would: a FAILS_SESSION one fails the
- * session, a FAILS_SELF one is reported and dropped. An UNSUBSCRIBE stays pending for a later pass,
- * unless the adapter can never send it. */
+ * session, a FAILS_SELF one is reported and dropped. An UNSUBSCRIBE is sent again by the next
+ * do_work(), and given up when the adapter can never send it or has failed
+ * AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES times. */
 az_iot_result az_iot_subscription_registry__write_pending(
     az_iot_subscription_registry* registry,
     const az_iot_subscription_registry_session* session)
@@ -466,16 +577,21 @@ az_iot_result az_iot_subscription_registry__write_pending(
     }
     if (s->state == AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING)
     {
-      bool const never_writable = r == AZ_IOT_ERR_NOT_SUPPORTED || r == AZ_IOT_ERR_INVALID_ARG;
-      AZ_IOT_LOG_WARNF(
-          AZ_IOT_LOG_COMPONENT_CONNECTION,
-          "could not unsubscribe '%s' (%d); %s",
-          s->topic_filter,
-          (int)r,
-          never_writable ? "forgetting it" : "pending again");
-      if (never_writable)
+      bool given_up = true;
+      if (r == AZ_IOT_ERR_NOT_SUPPORTED || r == AZ_IOT_ERR_INVALID_ARG)
       {
-        memset(s, 0, sizeof(*s));
+        /* The adapter can never send it. */
+        give_up_unsubscribe(registry, session, i, r, 0, NULL, 0);
+      }
+      else
+      {
+        given_up = count_unsubscribe_failure(registry, session, i, r, 0, NULL, 0);
+      }
+      if (given_up)
+      {
+        /* The owner's callback ran: see below. */
+        registry->write_pass_pending = true;
+        return AZ_IOT_OK;
       }
       continue;
     }
@@ -625,7 +741,13 @@ az_iot_subscription_registry_ack_outcome az_iot_subscription_registry__settle_su
     {
       az_iot_connection_persistent_subscription const entry = *s;
       notify_subscription_result(
-          session, &entry, AZ_IOT_OK, ack->protocol_code, ack->reason_string, reason_string_len);
+          session,
+          AZ_IOT_SUBSCRIPTION_OPERATION_SUBSCRIBE,
+          &entry,
+          AZ_IOT_OK,
+          ack->protocol_code,
+          ack->reason_string,
+          reason_string_len);
     }
     return AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_SETTLED;
   }
@@ -645,7 +767,9 @@ az_iot_subscription_registry_ack_outcome az_iot_subscription_registry__settle_su
   if (!gated)
   {
     /* Not the broker's verdict on the filter (Paho reports a local failure this way), so it is
-     * kept, and the next write pass sends it again. */
+     * kept for the next write pass, which its owner registering it again starts, or the next
+     * session does. No pass is started for it here: a broker that keeps failing it would be asked
+     * forever. */
     az_iot_connection_persistent_subscription const entry = *s;
     log_failed_self_subscription(
         entry.topic_filter,
@@ -656,7 +780,13 @@ az_iot_subscription_registry_ack_outcome az_iot_subscription_registry__settle_su
     s->state = AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBE_PENDING;
     s->broker_hold = AZ_IOT_CONNECTION_BROKER_MAY_HOLD_FROM_EARLIER_GRANT;
     notify_subscription_result(
-        session, &entry, ack->status, ack->protocol_code, ack->reason_string, reason_string_len);
+        session,
+        AZ_IOT_SUBSCRIPTION_OPERATION_SUBSCRIBE,
+        &entry,
+        ack->status,
+        ack->protocol_code,
+        ack->reason_string,
+        reason_string_len);
     return AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_SETTLED;
   }
   AZ_IOT_LOG_ERRORF(
@@ -667,10 +797,12 @@ az_iot_subscription_registry_ack_outcome az_iot_subscription_registry__settle_su
   return AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_REQUIRED_REFUSED;
 }
 
-/* A granted UNSUBSCRIBE frees the slot. A failed one is pending again, and is sent on a later
- * write pass while the broker session lasts. */
+/* A granted UNSUBSCRIBE frees the slot. One the broker refused counts towards giving it up. Any
+ * other failure is local (Paho reports one this way, as the session ends): pending again,
+ * uncounted, for the next write pass. */
 bool az_iot_subscription_registry__settle_unsubscribe_ack(
     az_iot_subscription_registry* registry,
+    const az_iot_subscription_registry_session* session,
     const az_iot_mqtt_event* ack)
 {
   for (size_t i = 0; i < registry->capacity; ++i)
@@ -684,13 +816,24 @@ bool az_iot_subscription_registry__settle_unsubscribe_ack(
     {
       memset(s, 0, sizeof(*s));
     }
+    else if (ack->protocol_code >= 0x80)
+    {
+      (void)count_unsubscribe_failure(
+          registry,
+          session,
+          i,
+          ack->status,
+          ack->protocol_code,
+          ack->reason_string,
+          ack->reason_string != NULL ? ack->reason_string_len : 0);
+    }
     else
     {
       AZ_IOT_LOG_WARNF(
           AZ_IOT_LOG_COMPONENT_CONNECTION,
-          "unsubscribe '%s' failed (reason_code=%d); pending again",
+          "unsubscribe '%s' failed locally (%d); pending again",
           s->topic_filter,
-          (int)ack->protocol_code);
+          (int)ack->status);
       s->state = AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING;
     }
     return true;
@@ -744,7 +887,14 @@ void az_iot_subscription_registry__drop_other_profiles(
       entry.on_result = NULL;
     }
     memset(s, 0, sizeof(*s));
-    notify_subscription_result(session, &entry, AZ_IOT_ERR_NOT_SUPPORTED, 0, NULL, 0);
+    notify_subscription_result(
+        session,
+        AZ_IOT_SUBSCRIPTION_OPERATION_SUBSCRIBE,
+        &entry,
+        AZ_IOT_ERR_NOT_SUPPORTED,
+        0,
+        NULL,
+        0);
   }
 }
 

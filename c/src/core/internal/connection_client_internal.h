@@ -554,8 +554,9 @@ extern "C"
    * copied; `{deviceId}` in it is replaced with the device id each time it is sent.
    *
    * Registering a filter @p owner already holds changes only its QoS (resent if different; refused
-   * with AZ_IOT_ERR_BUSY while its SUBSCRIBE awaits the SUBACK). Registering a filter that is being
-   * withdrawn takes that entry back.
+   * with AZ_IOT_ERR_BUSY while its SUBSCRIBE awaits the SUBACK). With the same QoS, a SUBSCRIBE
+   * that failed without a refusal is sent again by the next do_work(). Registering a filter that is
+   * being withdrawn takes that entry back.
    *
    * The filter is for the hub generation the owner required with
    * az_iot_connection_client__require_profile(), or else the connection's. Filters of another
@@ -566,7 +567,9 @@ extern "C"
    * @param failure_scope What a refusal costs. A feature client's own filter is FAILS_SESSION: the
    *        connection fails rather than coming up with a dead feature. An application-supplied
    *        topic is FAILS_SELF.
-   * @param on_result Told each SUBACK of a FAILS_SELF entry; NULL for FAILS_SESSION.
+   * @param on_result Told each SUBACK of a FAILS_SELF entry, and a given-up UNSUBSCRIBE after the
+   *        owner withdrew it with az_iot_connection_client__remove_subscription(); NULL for
+   *        FAILS_SESSION.
    * @return AZ_IOT_ERR_NOT_ENOUGH_SPACE when the registry is full; AZ_IOT_ERR_BUSY for a QoS
    *         change while the SUBSCRIBE is in flight; the adapter's error, AZ_IOT_ERR_BUSY included,
    *         when the SUBSCRIBE could not be written (nothing registered); AZ_IOT_OK otherwise.
@@ -584,7 +587,8 @@ extern "C"
    *
    * An entry the broker may hold is UNSUBSCRIBEd (now, or on the next session that resumes the
    * broker session) unless another owner holds the same filter; any other entry is freed at once.
-   * Either way it is never subscribed again and its callback is never called again. MQTTv5's
+   * Either way it is never subscribed again and its callback is never called again, even for
+   * entries withdrawn earlier that still await their UNSUBACK. MQTTv5's
    * `ih/{device_id}/dev/#` subscription is not in the registry, so it is never affected.
    *
    * @return The number withdrawn.
@@ -595,7 +599,13 @@ extern "C"
 
   /**
    * @brief Withdraw @p owner's persistent subscription to @p topic_filter, as
-   * az_iot_connection_client__remove_subscriptions_for() does.
+   * az_iot_connection_client__remove_subscriptions_for() does, except that the callback is still
+   * told if the UNSUBSCRIBE is given up (AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE).
+   *
+   * A refused UNSUBSCRIBE, or one the adapter failed to send, is sent again by the next do_work(),
+   * up to AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES failures; one that failed locally (the
+   * session ending) is sent again by the next write pass and not counted. Until it is settled the
+   * entry keeps its slot.
    *
    * @return AZ_IOT_OK; AZ_IOT_ERR_NOT_FOUND when @p owner does not hold @p topic_filter.
    */

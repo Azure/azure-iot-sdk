@@ -3863,6 +3863,7 @@ static void reassignment_to_another_generation_drops_the_old_filters(void** stat
 
 /** @brief Records the result a dropped FAILS_SELF filter's owner is given. */
 static void record_subscription_result(
+    az_iot_subscription_operation operation,
     const char* topic_filter,
     az_iot_result reason,
     int32_t protocol_code,
@@ -3870,6 +3871,7 @@ static void record_subscription_result(
     size_t reason_string_len,
     const void* owner)
 {
+  (void)operation;
   (void)topic_filter;
   (void)protocol_code;
   (void)reason_string;

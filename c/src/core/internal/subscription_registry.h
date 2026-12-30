@@ -87,7 +87,8 @@ extern "C"
 
   /**
    * @brief Withdraw @p owner's @p topic_filter. Sends nothing: an UNSUBSCRIBE it needs is sent by
-   *        the next az_iot_subscription_registry__write_pending().
+   *        the next az_iot_subscription_registry__write_pending(). The owner is told if that
+   *        UNSUBSCRIBE is given up.
    * @return AZ_IOT_OK; AZ_IOT_ERR_NOT_FOUND when @p owner does not hold @p topic_filter.
    */
   az_iot_result az_iot_subscription_registry__remove(
@@ -96,7 +97,8 @@ extern "C"
       const void* owner,
       const char* topic_filter);
 
-  /** @brief Withdraw every filter of @p owner, as az_iot_subscription_registry__remove() does.
+  /** @brief Withdraw every filter of @p owner, as az_iot_subscription_registry__remove() does, but
+   *  never call the owner again, for these filters or ones it withdrew earlier.
    *  @return The number withdrawn. */
   size_t az_iot_subscription_registry__remove_owner(
       az_iot_subscription_registry* registry,
@@ -107,8 +109,10 @@ extern "C"
    * @brief Write pass: send every pending SUBSCRIBE and UNSUBSCRIBE while the session is writable.
    *
    * Stops early, and sets az_iot_subscription_registry__write_pass_pending(), when the adapter is
-   * busy or after a FAILS_SELF filter that could not be sent was dropped and its owner told (the
-   * callback may have changed the registry). do_work() then runs the rest.
+   * busy, or after an owner was told that its FAILS_SELF filter could not be sent and was dropped,
+   * or that its UNSUBSCRIBE was given up (the callback may have changed the registry). do_work()
+   * then runs the rest. An UNSUBSCRIBE the adapter failed to send also sets it, so do_work() sends
+   * it again, until AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES.
    *
    * @return AZ_IOT_OK; else the error of a FAILS_SESSION filter that could not be sent, with which
    *         the connection fails the session.
@@ -117,8 +121,8 @@ extern "C"
       az_iot_subscription_registry* registry,
       const az_iot_subscription_registry_session* session);
 
-  /** @brief Whether do_work() should run another write pass: the last one stopped early, or a
-   *  refused filter left an UNSUBSCRIBE pending. */
+  /** @brief Whether do_work() should run another write pass: the last one stopped early, a refused
+   *  filter or UNSUBSCRIBE left an UNSUBSCRIBE pending, or a SUBSCRIBE was registered again. */
   bool az_iot_subscription_registry__write_pass_pending(
       const az_iot_subscription_registry* registry);
 
@@ -165,10 +169,18 @@ extern "C"
       const az_iot_subscription_registry_session* session,
       const az_iot_mqtt_event* ack);
 
-  /** @brief Apply an UNSUBACK to the withdrawn filter awaiting it. @return Whether one awaited
-   *  it. */
+  /**
+   * @brief Apply an UNSUBACK to the withdrawn filter awaiting it.
+   *
+   * A refusal (reason code 0x80 or above) is sent again by the next do_work(), and given up, with
+   * the owner told, at AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES. A local failure is pending
+   * again for the next write pass, uncounted.
+   *
+   * @return Whether a filter awaited it.
+   */
   bool az_iot_subscription_registry__settle_unsubscribe_ack(
       az_iot_subscription_registry* registry,
+      const az_iot_subscription_registry_session* session,
       const az_iot_mqtt_event* ack);
 
   /** @brief The broker holds none of the filters, because its session is new or belongs to

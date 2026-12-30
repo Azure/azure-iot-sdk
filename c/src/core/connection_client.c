@@ -5737,7 +5737,9 @@ static void on_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
       break;
 
     case AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK:
-      if (!az_iot_subscription_registry__settle_unsubscribe_ack(&c->subscriptions, evt))
+    {
+      az_iot_subscription_registry_session const session = subscription_session_of(c);
+      if (!az_iot_subscription_registry__settle_unsubscribe_ack(&c->subscriptions, &session, evt))
       {
         AZ_IOT_LOG_DEBUGF(
             AZ_IOT_LOG_COMPONENT_CONNECTION,
@@ -5745,6 +5747,7 @@ static void on_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
             (unsigned)evt->packet_id);
       }
       break;
+    }
 
     default:
       break;

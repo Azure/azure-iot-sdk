@@ -690,6 +690,7 @@ typedef struct sub_failure_probe
 } sub_failure_probe;
 
 static void on_sub_failed(
+    az_iot_subscription_operation operation,
     const char* topic_filter,
     az_iot_result reason,
     int32_t protocol_code,
@@ -697,6 +698,7 @@ static void on_sub_failed(
     size_t reason_string_len,
     const void* owner)
 {
+  (void)operation;
   sub_failure_probe* p = (sub_failure_probe*)owner;
   p->calls++;
   p->reason = reason;
@@ -896,6 +898,7 @@ typedef struct sub_failure_lifecycle_calls
 } sub_failure_lifecycle_calls;
 
 static void close_open_and_deinit_on_sub_failed(
+    az_iot_subscription_operation operation,
     const char* topic_filter,
     az_iot_result reason,
     int32_t protocol_code,
@@ -903,6 +906,7 @@ static void close_open_and_deinit_on_sub_failed(
     size_t reason_string_len,
     const void* owner)
 {
+  (void)operation;
   (void)topic_filter;
   (void)reason;
   (void)protocol_code;
@@ -1032,6 +1036,7 @@ typedef struct
 } sub_failed_actor;
 
 static void on_sub_failed_then_reregister(
+    az_iot_subscription_operation operation,
     const char* topic_filter,
     az_iot_result reason,
     int32_t protocol_code,
@@ -1039,7 +1044,8 @@ static void on_sub_failed_then_reregister(
     size_t reason_string_len,
     const void* owner)
 {
-  on_sub_failed(topic_filter, reason, protocol_code, reason_string, reason_string_len, owner);
+  on_sub_failed(
+      operation, topic_filter, reason, protocol_code, reason_string, reason_string_len, owner);
   sub_failed_actor* actor = (sub_failed_actor*)(uintptr_t)owner;
   actor->reregister_result = az_iot_connection_client__add_subscription_on_connect(
       actor->client,

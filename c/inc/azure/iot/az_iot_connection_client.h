@@ -1350,18 +1350,39 @@ extern "C"
     AZ_IOT_SUBSCRIPTION_FAILS_SELF
   } az_iot_subscription_failure_scope;
 
-  /* Reports the outcome of each SUBSCRIBE of a FAILS_SELF subscription: AZ_IOT_OK with the granted
-   * QoS in `protocol_code` when granted, an error otherwise. On AZ_IOT_ERR_SUBSCRIPTION_REFUSED the
-   * entry is already out of the registry when this runs, so the callback may re-register; on any
-   * other error the entry is kept and its SUBSCRIBE is sent again by the next write pass of
-   * subscriptions, on the next session at the latest.
+  /* The packet a persistent subscription's result is about. */
+  typedef enum az_iot_subscription_operation
+  {
+    /* The filter's SUBSCRIBE was answered, or could not be sent. */
+    AZ_IOT_SUBSCRIPTION_OPERATION_SUBSCRIBE = 0,
+    /* The SDK gave up the filter's UNSUBSCRIBE after its owner withdrew it. */
+    AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE
+  } az_iot_subscription_operation;
+
+  /* How many times the broker may refuse a withdrawn filter's UNSUBSCRIBE, or the adapter fail to
+   * send it, before the registry gives the filter up and tells its owner. */
+#define AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES 3
+
+  /* Reports a FAILS_SELF subscription's results to its owner.
+   *
+   * SUBSCRIBE, once per SUBSCRIBE: AZ_IOT_OK with the granted QoS in `protocol_code` when granted,
+   * an error otherwise. On AZ_IOT_ERR_SUBSCRIPTION_REFUSED the entry is already out of the registry
+   * when this runs, so the callback may re-register; on any other error the entry is kept, and its
+   * SUBSCRIBE is sent again when its owner registers it again, or on the next session.
+   *
+   * UNSUBSCRIBE, once, when the registry gives up a withdrawn filter: the adapter cannot send an
+   * UNSUBSCRIBE, or the broker refused it AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES times. The
+   * entry is already freed; the broker may hold the filter until a session starts clean. Not called
+   * after the owner withdrew all its filters (its deinit).
+   *
    * `protocol_code` is the verbatim wire code, 0 when there was none.
-   * `reason_string` is the MQTT 5 SUBACK's Reason String, verbatim: UTF-8, not
+   * `reason_string` is the MQTT 5 SUBACK's or UNSUBACK's Reason String, verbatim: UTF-8, not
    * NUL-terminated; NULL when there was none or the adapter did not report it,
    * non-NULL with `reason_string_len` 0 when present and empty. Diagnostics
    * only. `topic_filter` and `reason_string` are valid only for the duration of
    * the call. */
   typedef void (*az_iot_subscription_result_callback)(
+      az_iot_subscription_operation operation,
       const char* topic_filter,
       az_iot_result reason,
       int32_t protocol_code,
@@ -1724,7 +1745,8 @@ extern "C"
     /* The QoS the SUBSCRIBE asks for. */
     az_iot_mqtt_qos qos;
     /* The feature client or application object that registered the filter. Its deinit() passes it
-     * to withdraw exactly its own filters. NULL once withdrawn. */
+     * to withdraw exactly its own filters. Kept after the owner withdraws the one filter, so it can
+     * be told if the UNSUBSCRIBE is given up; NULL after its deinit or a refusal. */
     const void* owner;
     /* The hub generation the filter was built for. When DPS assigns a hub of the other
      * generation, the filter is dropped rather than sent to a hub that does not know it; see
@@ -1733,8 +1755,8 @@ extern "C"
     /* What a refusal costs: the whole session (a feature client's own filter) or only this
      * filter (an application topic). */
     az_iot_subscription_failure_scope failure_scope;
-    /* Told the outcome of each SUBSCRIBE of a FAILS_SELF filter. NULL for a FAILS_SESSION filter,
-     * whose refusal fails the session instead. */
+    /* Told the outcome of each SUBSCRIBE of a FAILS_SELF filter, and a given-up UNSUBSCRIBE. NULL
+     * for a FAILS_SESSION filter, whose refusal fails the session instead, and with `owner`. */
     az_iot_subscription_result_callback on_result;
     /* The time (az_iot_time_mono_ms()) by which the SUBACK must arrive, or a FAILS_SESSION
      * filter fails the session. Set by the first pass that owes the SUBSCRIBE in a session, written
@@ -1748,6 +1770,10 @@ extern "C"
     /* Whether the broker may hold the filter from a SUBSCRIBE in the current broker session, sent
      * by this entry or by another owner of the same filter that released it since. */
     az_iot_connection_broker_hold broker_hold;
+    /* Failed attempts at the UNSUBSCRIBE of a withdrawn filter: refused by the broker, or not
+     * written by the adapter. Reset when the filter is withdrawn; given up at
+     * AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES. */
+    uint8_t unsubscribe_failures;
   } az_iot_connection_persistent_subscription;
   /* Every persistent subscription of a connection, and whether the current session can carry
    * their SUBSCRIBE and UNSUBSCRIBE packets. Managed by src/core/subscription_registry.c. The
