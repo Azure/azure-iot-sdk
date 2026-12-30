@@ -1192,7 +1192,7 @@ static void paho_unsubscribe_success5(void* context, MQTTAsync_successData5* res
     enqueue_status_code(
         m,
         AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK,
-        code >= 0x80 ? AZ_IOT_ERR_MQTT : AZ_IOT_OK,
+        code >= 0x80 ? AZ_IOT_ERR_SUBSCRIPTION_REFUSED : AZ_IOT_OK,
         response ? (uint16_t)response->token : 0,
         paho_wire_code(code));
   }
@@ -1805,6 +1805,25 @@ static az_iot_result paho_iface_disconnect(az_iot_mqtt_client* self)
   return AZ_IOT_OK;
 }
 
+/** @brief What a refused subscribe or unsubscribe means for the caller: NOT_CONNECTED while the
+ *  client is disconnected, BUSY while Paho has no packet id or buffer left, else AZ_IOT_ERR_MQTT.
+ */
+static az_iot_result paho_request_result(int rc)
+{
+  switch (rc)
+  {
+    case MQTTASYNC_SUCCESS:
+      return AZ_IOT_OK;
+    case MQTTASYNC_DISCONNECTED:
+      return AZ_IOT_ERR_NOT_CONNECTED;
+    case MQTTASYNC_NO_MORE_MSGIDS:
+    case MQTTASYNC_MAX_BUFFERED_MESSAGES:
+      return AZ_IOT_ERR_BUSY;
+    default:
+      return AZ_IOT_ERR_MQTT;
+  }
+}
+
 static az_iot_result paho_iface_subscribe(
     az_iot_mqtt_client* self,
     const char* topic_filter,
@@ -1838,7 +1857,7 @@ static az_iot_result paho_iface_subscribe(
   {
     *out_packet_id = (uint16_t)resp.token;
   }
-  return (rc == MQTTASYNC_SUCCESS) ? AZ_IOT_OK : AZ_IOT_ERR_MQTT;
+  return paho_request_result(rc);
 }
 
 static az_iot_result paho_iface_unsubscribe(
@@ -1873,7 +1892,7 @@ static az_iot_result paho_iface_unsubscribe(
   {
     *out_packet_id = (uint16_t)resp.token;
   }
-  return (rc == MQTTASYNC_SUCCESS) ? AZ_IOT_OK : AZ_IOT_ERR_MQTT;
+  return paho_request_result(rc);
 }
 
 static az_iot_result paho_iface_publish(

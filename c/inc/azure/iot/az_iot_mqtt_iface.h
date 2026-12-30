@@ -475,7 +475,9 @@ extern "C"
         az_iot_mqtt_qos qos,
         uint16_t* out_packet_id);
     /* An accepted unsubscribe ends in one AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK carrying
-     * *out_packet_id, unless the session ends first. */
+     * *out_packet_id, unless the session ends first. Its status is required, as the core acts on
+     * it: AZ_IOT_OK for an UNSUBACK reason code below 0x80, AZ_IOT_ERR_SUBSCRIPTION_REFUSED for
+     * one at 0x80 or above, any other error when no UNSUBACK refused it (a local failure). */
     az_iot_result (
         *unsubscribe)(az_iot_mqtt_client* self, const char* topic_filter, uint16_t* out_packet_id);
     az_iot_result (*publish)(

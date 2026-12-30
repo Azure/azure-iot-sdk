@@ -148,6 +148,9 @@ int mock_paho_send_calls(void);
  *         An accepted one gets token N, the N-th call since mock_paho_reset(). */
 void mock_paho_set_send_rc(int rc);
 
+/** @brief Result of MQTTAsync_subscribe() and MQTTAsync_unsubscribe(). Reset: MQTTASYNC_SUCCESS. */
+void mock_paho_set_request_rc(int rc);
+
 /** @brief Whether an accepted MQTTAsync_sendMessage() fails the send (MQTTASYNC_FAILURE, token 0)
  *         before it returns, as Paho's send thread may. Reset: false. */
 void mock_paho_set_send_completes_at_once(bool completes_at_once);
@@ -157,5 +160,9 @@ void mock_paho_set_send_completes_at_once(bool completes_at_once);
  *         send once: a second completion aborts, and MQTTAsync_destroy() fails the sends still
  *         pending (MQTTASYNC_OPERATION_INCOMPLETE). */
 const MQTTAsync_responseOptions* mock_paho_last_send_response(void);
+
+/** @brief The response options of the last accepted MQTTAsync_unsubscribe() call, which a test
+ *         calls to deliver its UNSUBACK. */
+const MQTTAsync_responseOptions* mock_paho_last_unsubscribe_response(void);
 
 #endif /* AZ_IOT_TEST_MOCK_PAHO_ASYNC_H */
