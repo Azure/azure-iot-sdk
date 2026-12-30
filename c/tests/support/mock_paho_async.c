@@ -60,6 +60,7 @@ static MQTTProperty s_user_properties[MOCK_PAHO_MAX_USER_PROPERTIES];
 static int s_user_property_count;
 static int s_send_calls;
 static int s_send_rc;
+static int s_request_rc;
 static bool s_send_completes_at_once;
 static MQTTAsync_responseOptions s_last_send_response;
 
@@ -83,6 +84,7 @@ static int s_added_property_count;
 
 void mock_paho_reset(void)
 {
+  s_request_rc = MQTTASYNC_SUCCESS;
   s_create_rc = MQTTASYNC_SUCCESS;
   s_set_callbacks_rc = MQTTASYNC_SUCCESS;
   s_set_disconnected_rc = MQTTASYNC_SUCCESS;
@@ -329,7 +331,7 @@ int MQTTAsync_subscribe(
   (void)topic;
   (void)qos;
   (void)response;
-  return MQTTASYNC_SUCCESS;
+  return s_request_rc;
 }
 
 int MQTTAsync_unsubscribe(MQTTAsync handle, const char* topic, MQTTAsync_responseOptions* response)
@@ -337,7 +339,7 @@ int MQTTAsync_unsubscribe(MQTTAsync handle, const char* topic, MQTTAsync_respons
   (void)handle;
   (void)topic;
   (void)response;
-  return MQTTASYNC_SUCCESS;
+  return s_request_rc;
 }
 
 /* The send a completion is for; aborts on a second completion, which Paho never makes. */
@@ -519,6 +521,8 @@ void mock_paho_set_properties_add_fail_at(int call)
 int mock_paho_send_calls(void) { return s_send_calls; }
 
 void mock_paho_set_send_rc(int rc) { s_send_rc = rc; }
+
+void mock_paho_set_request_rc(int rc) { s_request_rc = rc; }
 
 void mock_paho_set_send_completes_at_once(bool completes_at_once)
 {

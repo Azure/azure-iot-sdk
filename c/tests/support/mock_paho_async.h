@@ -148,6 +148,9 @@ int mock_paho_send_calls(void);
  *         An accepted one gets token N, the N-th call since mock_paho_reset(). */
 void mock_paho_set_send_rc(int rc);
 
+/** @brief Result of MQTTAsync_subscribe() and MQTTAsync_unsubscribe(). Reset: MQTTASYNC_SUCCESS. */
+void mock_paho_set_request_rc(int rc);
+
 /** @brief Whether an accepted MQTTAsync_sendMessage() fails the send (MQTTASYNC_FAILURE, token 0)
  *         before it returns, as Paho's send thread may. Reset: false. */
 void mock_paho_set_send_completes_at_once(bool completes_at_once);
