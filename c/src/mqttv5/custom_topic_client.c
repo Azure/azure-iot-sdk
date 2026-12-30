@@ -44,8 +44,9 @@ static bool is_valid_topic_filter(const char* topic_filter);
 /** @brief An az_iot_inbound_handler_callback: hands a message on a live filter to the app. */
 static void deliver_message(void* user_ctx, const az_iot_mqtt_message* message);
 
-/** @brief An az_iot_subscription_result_callback: hands a SUBACK's verdict to the app. */
+/** @brief An az_iot_subscription_result_callback: hands a subscription result to the app. */
 static void report_subscription_result(
+    az_iot_subscription_operation operation,
     const char* topic_filter,
     az_iot_result reason,
     int32_t protocol_code,
@@ -292,6 +293,7 @@ static void deliver_message(void* user_ctx, const az_iot_mqtt_message* message)
 }
 
 static void report_subscription_result(
+    az_iot_subscription_operation operation,
     const char* topic_filter,
     az_iot_result reason,
     int32_t protocol_code,
@@ -305,6 +307,7 @@ static void report_subscription_result(
     return;
   }
   az_iot_mqttv5_custom_topic_subscription_result result = { 0 };
+  result.operation = operation;
   result.topic_filter = topic_filter;
   result.status = reason;
   result.reason_code = protocol_code;

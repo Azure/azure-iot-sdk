@@ -908,6 +908,7 @@ typedef struct receive_record
   uint32_t message_expiry_seconds;
 
   int results;
+  az_iot_subscription_operation operation;
   char filter[300];
   az_iot_result status;
   int32_t reason_code;
@@ -975,6 +976,7 @@ static void on_subscription(
 {
   receive_record* r = (receive_record*)user_ctx;
   r->results++;
+  r->operation = result->operation;
   (void)snprintf(r->filter, sizeof(r->filter), "%s", result->topic_filter);
   r->status = result->status;
   r->reason_code = result->reason_code;
@@ -1162,6 +1164,7 @@ static void subscribe_sends_the_filter_and_reports_the_grant(void** state)
   ack(test, AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK, FILTER_EXPANDED, AZ_IOT_OK, 0, NULL);
   assert_int_equal(g_received.results, 1);
   assert_string_equal(g_received.filter, FILTER);
+  assert_int_equal(g_received.operation, AZ_IOT_SUBSCRIPTION_OPERATION_SUBSCRIBE);
   assert_int_equal(g_received.status, AZ_IOT_OK);
   assert_int_equal(g_received.reason_code, 0); /* granted at QoS 0 */
 
@@ -1539,6 +1542,39 @@ static void an_unacknowledged_unsubscribe_still_counts_against_the_limit(void** 
       AZ_IOT_OK);
 }
 
+/* An UNSUBSCRIBE the broker keeps refusing is given up: the app is told, and the filter no longer
+ * counts. */
+static void an_unsubscribe_given_up_is_reported_to_the_app(void** state)
+{
+  fixture* test = (fixture*)*state;
+  open_v5(test);
+  subscribe_granted(test, FILTER, FILTER_EXPANDED);
+  assert_int_equal(az_iot_mqttv5_custom_topic_client_unsubscribe(&test->custom, FILTER), AZ_IOT_OK);
+
+  for (int i = 1; i <= AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES; ++i)
+  {
+    pump(test);
+    assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, FILTER_EXPANDED), i);
+    assert_int_equal(g_received.results, 1);
+    ack(test, AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK, FILTER_EXPANDED, AZ_IOT_ERR_MQTT, 0x87, "denied");
+  }
+
+  assert_int_equal(g_received.results, 2);
+  assert_int_equal(g_received.operation, AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE);
+  assert_string_equal(g_received.filter, FILTER);
+  assert_int_equal(g_received.status, AZ_IOT_ERR_MQTT);
+  assert_int_equal(g_received.reason_code, 0x87);
+  assert_string_equal(g_received.reason, "denied");
+  pump(test);
+  assert_int_equal(
+      calls_on(test, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, FILTER_EXPANDED),
+      AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES);
+  inject_on(test, "c/" DEVICE_ID "/cmd/x");
+  assert_int_equal(g_received.messages, 0);
+  subscribe_granted(test, FILTER, FILTER_EXPANDED);
+  assert_int_equal(g_received.operation, AZ_IOT_SUBSCRIPTION_OPERATION_SUBSCRIBE);
+}
+
 static void topic_filters_match_as_mqtt_defines(void** state)
 {
   (void)state;
@@ -1627,6 +1663,8 @@ int main(void)
         subscriptions_are_limited_as_the_broker_does, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
         an_unacknowledged_unsubscribe_still_counts_against_the_limit, setup_receive, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_unsubscribe_given_up_is_reported_to_the_app, setup_receive, teardown),
     cmocka_unit_test(topic_filters_match_as_mqtt_defines),
   };
   return cmocka_run_group_tests_name("mqttv5_custom_topic_client", tests, NULL, NULL);

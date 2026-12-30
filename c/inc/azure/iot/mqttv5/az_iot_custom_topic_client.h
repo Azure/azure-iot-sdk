@@ -121,13 +121,28 @@ extern "C"
       const az_iot_mqttv5_custom_topic_received_message* message,
       void* user_ctx);
 
-  /** @brief The outcome of one SUBSCRIBE: the broker's answer, or the SDK's failure to send it.
-   * Valid only during the callback. */
+  /**
+   * @brief The outcome of one SUBSCRIBE (the broker's answer, or the SDK's failure to send it), or
+   *        of an UNSUBSCRIBE the SDK gave up. Valid only during the callback.
+   */
   typedef struct az_iot_mqttv5_custom_topic_subscription_result
   {
+    /**
+     * - AZ_IOT_SUBSCRIPTION_OPERATION_SUBSCRIBE: the SUBSCRIBE was answered, or could not be sent.
+     * - AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE: the SDK gave up the UNSUBSCRIBE of a filter
+     *   passed to az_iot_mqttv5_custom_topic_client_unsubscribe(): the adapter cannot send it, or
+     *   the broker refused it AZ_IOT_SUBSCRIPTION_MAX_UNSUBSCRIBE_FAILURES times. The broker may
+     *   still deliver on the filter until a session starts clean; the SDK drops those messages.
+     *   The filter no longer counts against the limits and may be subscribed to again.
+     */
+    az_iot_subscription_operation operation;
     /** The filter as passed to az_iot_mqttv5_custom_topic_client_subscribe(). */
     const char* topic_filter;
     /**
+     * For AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE, the last failure: AZ_IOT_ERR_MQTT with the
+     * UNSUBACK code in @p reason_code, or the adapter's error with @p reason_code 0.
+     *
+     * For AZ_IOT_SUBSCRIPTION_OPERATION_SUBSCRIBE:
      * - AZ_IOT_OK: granted, at @p reason_code's QoS.
      * - AZ_IOT_ERR_SUBSCRIPTION_REFUSED: refused (e.g. 0x87, not authorized). The subscription is
      *   dropped: it is not sent again.
@@ -138,16 +153,18 @@ extern "C"
      *   subscription in both cases.
      */
     az_iot_result status;
-    /** The SUBACK reason code: the granted QoS (0 or 1) or the failure. 0 when none. */
+    /** The SUBACK or UNSUBACK reason code (for a grant, the granted QoS: 0 or 1). 0 when none. */
     int32_t reason_code;
-    /** The SUBACK Reason String: UTF-8, not NUL-terminated. NULL: none. For diagnostics. */
+    /** The SUBACK or UNSUBACK Reason String: UTF-8, not NUL-terminated. NULL: none. For
+     * diagnostics. */
     const char* reason_string;
     size_t reason_string_len; /**< Bytes at @p reason_string. */
   } az_iot_mqttv5_custom_topic_subscription_result;
 
   /**
    * @brief A subscription's SUBSCRIBE was answered, or could not be sent: once per SUBSCRIBE, so
-   *        again each time a new session restores it.
+   *        again each time a new session restores it. Also once when the SDK gives up an
+   *        UNSUBSCRIBE.
    *
    * @param result   Valid only during the call.
    * @param user_ctx az_iot_mqttv5_custom_topic_client_options::user_ctx.
@@ -305,8 +322,9 @@ extern "C"
    * @retval AZ_IOT_ERR_NOT_ENOUGH_SPACE The device would hold more than
    *         AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SUBSCRIPTIONS filters, or more than
    *         AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SHARED_SUBSCRIPTIONS shared ones (an unsubscribed filter
-   *         counts until its UNSUBACK or a fresh session), or the connection's
-   *         az_iot_connection_client_limits::max_persistent_subscriptions (default 8) are in use.
+   *         counts until its UNSUBACK, a fresh session, or the SDK gives its UNSUBSCRIBE up), or
+   * the connection's az_iot_connection_client_limits::max_persistent_subscriptions (default 8) are
+   * in use.
    * @retval AZ_IOT_ERR_BUSY Another QoS for a filter whose SUBSCRIBE still awaits its answer: retry
    *         after on_subscription reports it. Also the adapter being busy; nothing was registered.
    * @retval Other The adapter's error writing the SUBSCRIBE; nothing was registered.
@@ -320,8 +338,11 @@ extern "C"
    * @brief Stop receiving on @p topic_filter, as given to
    *        az_iot_mqttv5_custom_topic_client_subscribe().
    *
-   * Takes effect at once: no message or result for it is delivered afterwards. The UNSUBSCRIBE is
-   * sent now when the session is up, else when a session that the broker kept comes up.
+   * Takes effect at once: no message or SUBSCRIBE result for it is delivered afterwards. The
+   * UNSUBSCRIBE is sent now when the session is up, else when a session that the broker kept comes
+   * up. A refused or unsent UNSUBSCRIBE is sent again; if the SDK gives it up, on_subscription
+   * reports it (AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE), and only a session started clean then
+   * removes the filter at the broker, dropping that session's queued messages.
    *
    * @return AZ_IOT_OK.
    * @retval AZ_IOT_ERR_INVALID_ARG A NULL argument.
