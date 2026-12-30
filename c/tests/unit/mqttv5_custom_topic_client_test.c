@@ -1228,10 +1228,10 @@ static void a_refused_subscription_is_reported_and_not_restored(void** state)
   assert_string_equal(g_received.filter, "granted/#");
 }
 
-/* A SUBSCRIBE that failed without a refusal stays pending; subscribing again sends it again at
- * once.
+/* A SUBSCRIBE that failed without a refusal stays pending; subscribing again sends it again at the
+ * next do_work().
  */
-static void a_failed_subscription_can_be_retried_at_once(void** state)
+static void subscribing_again_after_a_failure_sends_the_subscribe_again(void** state)
 {
   fixture* test = (fixture*)*state;
   open_v5(test);
@@ -1245,6 +1245,8 @@ static void a_failed_subscription_can_be_retried_at_once(void** state)
   assert_int_equal(
       az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, FILTER, AZ_IOT_MQTT_QOS_1),
       AZ_IOT_OK);
+  assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_SUBSCRIBE, FILTER_EXPANDED), 0);
+  pump(test);
   assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_SUBSCRIBE, FILTER_EXPANDED), 1);
   ack(test, AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK, FILTER_EXPANDED, AZ_IOT_OK, 1, NULL);
   assert_int_equal(g_received.status, AZ_IOT_OK);
@@ -1607,7 +1609,7 @@ int main(void)
     cmocka_unit_test_setup_teardown(
         a_refused_subscription_is_reported_and_not_restored, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
-        a_failed_subscription_can_be_retried_at_once, setup_receive, teardown),
+        subscribing_again_after_a_failure_sends_the_subscribe_again, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
         a_subscription_the_sdk_cannot_send_is_reported_and_dropped, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(

@@ -417,9 +417,7 @@ az_iot_result az_iot_subscription_registry__add(
   }
   size_t const count = registry->capacity;
   size_t slot = find_live_subscription(registry, owner, topic_filter);
-  /* A filter still pending (its SUBSCRIBE failed without a refusal, say) is sent again. */
-  if (slot != count && registry->entries[slot].qos == qos
-      && registry->entries[slot].state != AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBE_PENDING)
+  if (slot != count && registry->entries[slot].qos == qos)
   {
     /* Registered again after its SUBSCRIBE failed without a refusal: the next do_work() sends it
      * again, rather than waiting for the next session. */
