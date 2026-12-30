@@ -534,7 +534,8 @@ size_t az_iot_subscription_registry__count_in_use(
     const az_iot_subscription_registry* registry,
     az_iot_connection_profile profile,
     const char* filter_prefix,
-    const char* excluded_filter)
+    const char* excluded_filter,
+    const char* device_id)
 {
   size_t const prefix_len = filter_prefix != NULL ? strlen(filter_prefix) : 0;
   size_t count = 0;
@@ -543,7 +544,9 @@ size_t az_iot_subscription_registry__count_in_use(
     const az_iot_connection_persistent_subscription* s = &registry->entries[i];
     if (s->state != AZ_IOT_CONNECTION_SUBSCRIPTION_FREE && s->profile == profile
         && (prefix_len == 0 || strncmp(s->topic_filter, filter_prefix, prefix_len) == 0)
-        && (excluded_filter == NULL || strcmp(s->topic_filter, excluded_filter) != 0))
+        && (excluded_filter == NULL
+            || !az_iot_topic_template__expansions_equal(
+                s->topic_filter, excluded_filter, device_id != NULL ? device_id : "")))
     {
       ++count;
     }

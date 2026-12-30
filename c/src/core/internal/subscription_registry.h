@@ -111,13 +111,16 @@ extern "C"
    *
    * @param filter_prefix Count only filters starting with it; NULL for all.
    * @param excluded_filter A filter not to count, so re-registering it is not counted twice; may
-   *        be NULL.
+   *        be NULL. Compared on the wire, as a new registration reclaims a slot: `{deviceId}`
+   *        expanded with @p device_id.
+   * @param device_id The device id `{deviceId}` expands to; NULL when none is known yet.
    */
   size_t az_iot_subscription_registry__count_in_use(
       const az_iot_subscription_registry* registry,
       az_iot_connection_profile profile,
       const char* filter_prefix,
-      const char* excluded_filter);
+      const char* excluded_filter,
+      const char* device_id);
 
   /** @brief Whether a live filter of @p owner, `{deviceId}` replaced by @p device_id, matches
    *  @p topic. */

@@ -10127,7 +10127,11 @@ size_t az_iot_connection_client__count_subscriptions_in_use(
     const char* excluded_filter)
 {
   return client != NULL ? az_iot_subscription_registry__count_in_use(
-                              &client->subscriptions, profile, filter_prefix, excluded_filter)
+                              &client->subscriptions,
+                              profile,
+                              filter_prefix,
+                              excluded_filter,
+                              az_iot_connection_client__device_id(client))
                         : 0;
 }
 

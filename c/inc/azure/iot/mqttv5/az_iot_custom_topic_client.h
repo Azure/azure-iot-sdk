@@ -139,8 +139,9 @@ extern "C"
     /** The filter as passed to az_iot_mqttv5_custom_topic_client_subscribe(). */
     const char* topic_filter;
     /**
-     * For AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE, the last failure: AZ_IOT_ERR_MQTT with the
-     * UNSUBACK code in @p reason_code, or the adapter's error with @p reason_code 0.
+     * For AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE, the last failure:
+     * AZ_IOT_ERR_SUBSCRIPTION_REFUSED with the UNSUBACK code in @p reason_code, or the adapter's
+     * error with @p reason_code 0.
      *
      * For AZ_IOT_SUBSCRIPTION_OPERATION_SUBSCRIBE:
      * - AZ_IOT_OK: granted, at @p reason_code's QoS.

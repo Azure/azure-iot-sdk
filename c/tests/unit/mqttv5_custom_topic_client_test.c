@@ -1542,6 +1542,32 @@ static void an_unacknowledged_unsubscribe_still_counts_against_the_limit(void** 
       AZ_IOT_OK);
 }
 
+/* A filter withdrawn but not yet UNSUBACKed is reclaimed by registering it again, `{deviceId}`
+ * expanded or not: no other broker filter is needed, so it fits at the limit. */
+static void reclaiming_a_withdrawn_filter_by_its_expansion_fits_at_the_limit(void** state)
+{
+  fixture* test = (fixture*)*state;
+  open_v5(test);
+  subscribe_granted(test, FILTER, FILTER_EXPANDED);
+  char filter[32];
+  for (int i = 1; i < AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SUBSCRIPTIONS; ++i)
+  {
+    (void)snprintf(filter, sizeof(filter), "t%d", i);
+    assert_int_equal(
+        az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, filter, AZ_IOT_MQTT_QOS_0),
+        AZ_IOT_OK);
+  }
+  assert_int_equal(az_iot_mqttv5_custom_topic_client_unsubscribe(&test->custom, FILTER), AZ_IOT_OK);
+
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_subscribe(
+          &test->custom, FILTER_EXPANDED, AZ_IOT_MQTT_QOS_1),
+      AZ_IOT_OK);
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, "other", AZ_IOT_MQTT_QOS_0),
+      AZ_IOT_ERR_NOT_ENOUGH_SPACE);
+}
+
 /* An UNSUBSCRIBE the broker keeps refusing is given up: the app is told, and the filter no longer
  * counts. */
 static void an_unsubscribe_given_up_is_reported_to_the_app(void** state)
@@ -1556,13 +1582,18 @@ static void an_unsubscribe_given_up_is_reported_to_the_app(void** state)
     pump(test);
     assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, FILTER_EXPANDED), i);
     assert_int_equal(g_received.results, 1);
-    ack(test, AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK, FILTER_EXPANDED, AZ_IOT_ERR_MQTT, 0x87, "denied");
+    ack(test,
+        AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK,
+        FILTER_EXPANDED,
+        AZ_IOT_ERR_SUBSCRIPTION_REFUSED,
+        0x87,
+        "denied");
   }
 
   assert_int_equal(g_received.results, 2);
   assert_int_equal(g_received.operation, AZ_IOT_SUBSCRIPTION_OPERATION_UNSUBSCRIBE);
   assert_string_equal(g_received.filter, FILTER);
-  assert_int_equal(g_received.status, AZ_IOT_ERR_MQTT);
+  assert_int_equal(g_received.status, AZ_IOT_ERR_SUBSCRIPTION_REFUSED);
   assert_int_equal(g_received.reason_code, 0x87);
   assert_string_equal(g_received.reason, "denied");
   pump(test);
@@ -1663,6 +1694,8 @@ int main(void)
         subscriptions_are_limited_as_the_broker_does, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
         an_unacknowledged_unsubscribe_still_counts_against_the_limit, setup_receive, teardown),
+    cmocka_unit_test_setup_teardown(
+        reclaiming_a_withdrawn_filter_by_its_expansion_fits_at_the_limit, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
         an_unsubscribe_given_up_is_reported_to_the_app, setup_receive, teardown),
     cmocka_unit_test(topic_filters_match_as_mqtt_defines),

@@ -612,7 +612,8 @@ extern "C"
    *
    * @param filter_prefix Count only filters starting with it; NULL for all.
    * @param excluded_filter A filter not to count, so re-registering it is not counted twice; may
-   *        be NULL.
+   *        be NULL. Compared on the wire (`{deviceId}` expanded), as a registration reclaims a
+   *        slot.
    */
   size_t az_iot_connection_client__count_subscriptions_in_use(
       const az_iot_connection_client* client,
