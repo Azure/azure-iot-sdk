@@ -51,7 +51,8 @@ extern "C"
      * from AZ_IOT_ERR_MQTT so a caller can separate a filter that will be
      * refused identically next time from one that failed because the service
      * was briefly unwell. What the connection does with that distinction is
-     * the subscription gate's decision, not this code's. */
+     * the subscription gate's decision, not this code's. On an UNSUBSCRIBE ack it is any
+     * UNSUBACK refusal, whatever its reason code. */
     AZ_IOT_ERR_SUBSCRIPTION_REFUSED,
     /* The credential set cannot complete a TLS handshake: there is no
      * certificate provider, or a client certificate is present but no private

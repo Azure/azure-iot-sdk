@@ -916,6 +916,91 @@ static void a_refused_publish_reports_an_error_and_no_event(void** state)
   client->iface->destroy(client);
 }
 
+/* A refused subscribe or unsubscribe says whether to wait for the next session (NOT_CONNECTED) or
+ * try again soon (BUSY); the registry gives an UNSUBSCRIBE up only on other errors. */
+static void a_refused_subscribe_or_unsubscribe_says_whether_to_retry(void** state)
+{
+  (void)state;
+  static const struct
+  {
+    int paho_rc;
+    az_iot_result expected;
+  } cases[] = {
+    { MQTTASYNC_SUCCESS, AZ_IOT_OK },
+    { MQTTASYNC_DISCONNECTED, AZ_IOT_ERR_NOT_CONNECTED },
+    { MQTTASYNC_NO_MORE_MSGIDS, AZ_IOT_ERR_BUSY },
+    { MQTTASYNC_MAX_BUFFERED_MESSAGES, AZ_IOT_ERR_BUSY },
+    { MQTTASYNC_FAILURE, AZ_IOT_ERR_MQTT },
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+  {
+    mock_paho_reset();
+    uint8_t workspace[AZ_IOT_PAHO_WORKSPACE_SIZE];
+    puback_sink sink = { 0 };
+    az_iot_mqtt_client* client
+        = connect_publishing_client(AZ_IOT_MQTT_VERSION_5, workspace, sizeof(workspace), &sink);
+    mock_paho_set_request_rc(cases[i].paho_rc);
+    uint16_t packet_id = 0;
+    assert_int_equal(
+        client->iface->subscribe(client, "app/#", AZ_IOT_MQTT_QOS_1, &packet_id),
+        cases[i].expected);
+    assert_int_equal(client->iface->unsubscribe(client, "app/#", &packet_id), cases[i].expected);
+    client->iface->destroy(client);
+  }
+}
+
+/* Keeps the last UNSUBSCRIBE_ACK the adapter raises. */
+static void on_unsuback(const az_iot_mqtt_event* e, void* ctx)
+{
+  puback_sink* s = (puback_sink*)ctx;
+  if (e->kind == AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK)
+  {
+    s->count++;
+    s->last = *e;
+  }
+}
+
+/* An UNSUBACK the broker refused is reported as one by status, which the core acts on: its reason
+ * code is diagnostics only. */
+static void an_unsuback_reason_code_is_classified_in_its_status(void** state)
+{
+  (void)state;
+  static const struct
+  {
+    int reason_code;
+    az_iot_result expected;
+  } cases[] = {
+    { MQTTREASONCODE_SUCCESS, AZ_IOT_OK },
+    { MQTTREASONCODE_NO_SUBSCRIPTION_FOUND, AZ_IOT_OK },
+    { MQTTREASONCODE_UNSPECIFIED_ERROR, AZ_IOT_ERR_SUBSCRIPTION_REFUSED },
+    { MQTTREASONCODE_NOT_AUTHORIZED, AZ_IOT_ERR_SUBSCRIPTION_REFUSED },
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+  {
+    mock_paho_reset();
+    uint8_t workspace[AZ_IOT_PAHO_WORKSPACE_SIZE];
+    puback_sink sink = { 0 };
+    az_iot_mqtt_client* client
+        = connect_publishing_client(AZ_IOT_MQTT_VERSION_5, workspace, sizeof(workspace), &sink);
+    client->iface->set_inbound_cb(client, on_unsuback, &sink);
+    uint16_t packet_id = 0;
+    assert_int_equal(client->iface->unsubscribe(client, "app/#", &packet_id), AZ_IOT_OK);
+
+    const MQTTAsync_responseOptions* resp = mock_paho_last_unsubscribe_response();
+    MQTTAsync_successData5 data = MQTTAsync_successData5_initializer;
+    data.reasonCode = (enum MQTTReasonCodes)cases[i].reason_code;
+    resp->onSuccess5(resp->context, &data);
+    for (int j = 0; j < 20 && sink.count == 0; ++j)
+    {
+      (void)client->iface->process_loop(client, 1);
+    }
+    assert_int_equal(sink.count, 1);
+    assert_int_equal(sink.last.status, cases[i].expected);
+    assert_int_equal(sink.last.protocol_code, cases[i].reason_code);
+    client->iface->destroy(client);
+  }
+}
+
 /* A completion still queued when the client is destroyed is freed with it (leak-checked). */
 static void a_completion_queued_at_destroy_is_freed(void** state)
 {
@@ -1122,6 +1207,10 @@ int main(void)
     cmocka_unit_test_setup_teardown(
         a_refused_publish_reports_an_error_and_no_event, setup, teardown),
     cmocka_unit_test_setup_teardown(a_completion_queued_at_destroy_is_freed, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_refused_subscribe_or_unsubscribe_says_whether_to_retry, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_unsuback_reason_code_is_classified_in_its_status, setup, teardown),
 #if defined(AZ_IOT_TEST_WRAP_MALLOC)
     cmocka_unit_test_setup_teardown(
         a_publish_without_memory_for_its_completion_is_not_sent, setup, teardown),

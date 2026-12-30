@@ -605,7 +605,7 @@ static void _azm_on_unsuback(az_mqtt5_client* client, az_mqtt5_suback_data const
   event.kind = AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK;
   event.packet_id = unsuback->packet_id;
   event.protocol_code = code;
-  event.status = code >= 0x80 ? AZ_IOT_ERR_MQTT : AZ_IOT_OK;
+  event.status = code >= 0x80 ? AZ_IOT_ERR_SUBSCRIPTION_REFUSED : AZ_IOT_OK;
   _azm_emit(_azm_of(client), &event);
 }
 #else

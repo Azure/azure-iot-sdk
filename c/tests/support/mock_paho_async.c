@@ -60,8 +60,10 @@ static MQTTProperty s_user_properties[MOCK_PAHO_MAX_USER_PROPERTIES];
 static int s_user_property_count;
 static int s_send_calls;
 static int s_send_rc;
+static int s_request_rc;
 static bool s_send_completes_at_once;
 static MQTTAsync_responseOptions s_last_send_response;
+static MQTTAsync_responseOptions s_last_unsubscribe_response;
 
 /* Accepted sends. Paho completes each exactly once: by a callback a test drives, during
  * MQTTAsync_sendMessage() when s_send_completes_at_once, or else in MQTTAsync_destroy(). */
@@ -83,6 +85,7 @@ static int s_added_property_count;
 
 void mock_paho_reset(void)
 {
+  s_request_rc = MQTTASYNC_SUCCESS;
   s_create_rc = MQTTASYNC_SUCCESS;
   s_set_callbacks_rc = MQTTASYNC_SUCCESS;
   s_set_disconnected_rc = MQTTASYNC_SUCCESS;
@@ -116,6 +119,7 @@ void mock_paho_reset(void)
   memset(s_sends, 0, sizeof(s_sends));
   s_send_count = 0;
   memset(&s_last_send_response, 0, sizeof(s_last_send_response));
+  memset(&s_last_unsubscribe_response, 0, sizeof(s_last_unsubscribe_response));
   s_properties_add_fail_at = -1;
   s_properties_add_calls = 0;
   s_added_property_count = 0;
@@ -329,15 +333,18 @@ int MQTTAsync_subscribe(
   (void)topic;
   (void)qos;
   (void)response;
-  return MQTTASYNC_SUCCESS;
+  return s_request_rc;
 }
 
 int MQTTAsync_unsubscribe(MQTTAsync handle, const char* topic, MQTTAsync_responseOptions* response)
 {
   (void)handle;
   (void)topic;
-  (void)response;
-  return MQTTASYNC_SUCCESS;
+  if (response != NULL && s_request_rc == MQTTASYNC_SUCCESS)
+  {
+    s_last_unsubscribe_response = *response;
+  }
+  return s_request_rc;
 }
 
 /* The send a completion is for; aborts on a second completion, which Paho never makes. */
@@ -520,6 +527,8 @@ int mock_paho_send_calls(void) { return s_send_calls; }
 
 void mock_paho_set_send_rc(int rc) { s_send_rc = rc; }
 
+void mock_paho_set_request_rc(int rc) { s_request_rc = rc; }
+
 void mock_paho_set_send_completes_at_once(bool completes_at_once)
 {
   s_send_completes_at_once = completes_at_once;
@@ -528,6 +537,11 @@ void mock_paho_set_send_completes_at_once(bool completes_at_once)
 const MQTTAsync_responseOptions* mock_paho_last_send_response(void)
 {
   return &s_last_send_response;
+}
+
+const MQTTAsync_responseOptions* mock_paho_last_unsubscribe_response(void)
+{
+  return &s_last_unsubscribe_response;
 }
 
 void MQTTProperties_free(MQTTProperties* properties) { (void)properties; }

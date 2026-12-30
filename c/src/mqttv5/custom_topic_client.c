@@ -12,21 +12,10 @@
 #include "internal/connection_client_internal.h"
 #include "internal/log_internal.h"
 #include "internal/span_writer.h"
+#include "internal/topic_template.h"
 
 /** @brief First topic level the SDK's own mqttv5 traffic uses; never a custom topic. */
 #define RESERVED_FIRST_LEVEL "ih"
-
-/**
- * @brief Append the literal @p length bytes at @p literal.
- *
- * @return false, appending nothing, when they cannot fit @p out_size (at most INT32_MAX), which
- *         also keeps @p length within the int32_t az_span_create() takes.
- */
-static bool append_literal(
-    az_iot_span_writer* writer,
-    const char* literal,
-    size_t length,
-    size_t out_size);
 
 /**
  * @brief Length of the well-formed UTF-8 sequence at @p s, or 0 if it is malformed.
@@ -100,42 +89,7 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_custom_topic_client_format_topic(
     return AZ_IOT_ERR_NOT_CONNECTED;
   }
 
-  static const char variable[] = AZ_IOT_MQTTV5_CUSTOM_TOPIC_DEVICE_ID_VARIABLE;
-  const size_t variable_len = sizeof(variable) - 1;
-
-  az_iot_span_writer writer;
-  az_iot_span_writer_init(&writer, az_span_create((uint8_t*)out, (int32_t)out_size));
-  const char* literal = topic_template;
-  const char* cursor = topic_template;
-  while (*cursor != '\0')
-  {
-    if (*cursor == '{' && strncmp(cursor, variable, variable_len) == 0)
-    {
-      if (!append_literal(&writer, literal, (size_t)(cursor - literal), out_size))
-      {
-        out[0] = '\0';
-        return AZ_IOT_ERR_NOT_ENOUGH_SPACE;
-      }
-      az_iot_span_writer_append_str(&writer, device_id);
-      cursor += variable_len;
-      literal = cursor;
-    }
-    else if (*cursor == '{' || *cursor == '}')
-    {
-      out[0] = '\0';
-      return AZ_IOT_ERR_INVALID_ARG;
-    }
-    else
-    {
-      ++cursor;
-    }
-  }
-  if (!append_literal(&writer, literal, (size_t)(cursor - literal), out_size))
-  {
-    out[0] = '\0';
-    return AZ_IOT_ERR_NOT_ENOUGH_SPACE;
-  }
-  return az_iot_span_writer_end_str(&writer, out_len);
+  return az_iot_topic_template__expand(topic_template, device_id, out, out_size, out_len);
 }
 
 AZ_NODISCARD az_iot_result az_iot_mqttv5_custom_topic_client_publish(
@@ -182,21 +136,6 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_custom_topic_client_publish(
   mqtt_message.message_expiry_seconds = message->message_expiry_seconds;
   return az_iot_connection_client__publish_with_result(
       client->_internal.conn, client, &mqtt_message, callback, user_ctx, NULL);
-}
-
-static bool append_literal(
-    az_iot_span_writer* writer,
-    const char* literal,
-    size_t length,
-    size_t out_size)
-{
-  if (length >= out_size)
-  {
-    return false;
-  }
-  az_iot_span_writer_append_span(
-      writer, az_span_create((uint8_t*)(uintptr_t)literal, (int32_t)length));
-  return true;
 }
 
 static size_t utf8_sequence_length(const uint8_t* s)

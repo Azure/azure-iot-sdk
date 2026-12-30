@@ -219,6 +219,13 @@ extern "C"
       az_iot_mock_call_kind kind,
       az_iot_result result);
 
+  /* Script the return code of every later call of the given kind, until replaced; AZ_IOT_OK
+   * restores the default. */
+  void az_iot_mock_mqtt_client_set_result(
+      az_iot_mock_mqtt_client* m,
+      az_iot_mock_call_kind kind,
+      az_iot_result result);
+
   /* Queue an inbound event to be delivered on the next process_loop() call. May be
    * called multiple times; events are delivered in FIFO order, one per process_loop
    * invocation (so the test controls timing). Returns true on success, false if the
