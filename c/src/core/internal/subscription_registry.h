@@ -146,7 +146,8 @@ extern "C"
   void az_iot_subscription_registry__stop_session(az_iot_subscription_registry* registry);
 
   /** @brief The session ended: every SUBSCRIBE and UNSUBSCRIBE still awaiting its ack is pending
-   *  again for the next session. */
+   *  again for the next session. Call once per session whose CONNECT was sent: a call without one
+   *  would take its grants for unconfirmed. */
   void az_iot_subscription_registry__end_session(az_iot_subscription_registry* registry);
 
   /** @brief Whether the session is writable and every FAILS_SESSION filter is granted, so the

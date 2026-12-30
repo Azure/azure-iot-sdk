@@ -1192,7 +1192,7 @@ static void paho_unsubscribe_success5(void* context, MQTTAsync_successData5* res
     enqueue_status_code(
         m,
         AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK,
-        code >= 0x80 ? AZ_IOT_ERR_MQTT : AZ_IOT_OK,
+        code >= 0x80 ? AZ_IOT_ERR_SUBSCRIPTION_REFUSED : AZ_IOT_OK,
         response ? (uint16_t)response->token : 0,
         paho_wire_code(code));
   }

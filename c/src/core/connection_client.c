@@ -1175,6 +1175,9 @@ static void end_session(az_iot_connection_client* c, az_iot_connection_session_e
   if (c->active_client)
   {
     destroy_session_mqtt_client(c, c->active_client);
+    /* The subscriptions in flight died with the session. Without one (a second teardown, as
+     * close() from FAULTED), no CONNECT was sent since the last, so the registry is unchanged. */
+    az_iot_subscription_registry__end_session(&c->subscriptions);
   }
   c->active_client = NULL;
   /* A birth-ack wait torn down at or past its deadline is a miss, whatever
@@ -1187,8 +1190,6 @@ static void end_session(az_iot_connection_client* c, az_iot_connection_session_e
   /* Abandon any in-flight MQTTv5 presence (birth) handshake: it belonged to the
    * now-destroyed session and must restart from CONNACK on the next connect. */
   c->presence.phase = PRESENCE_PHASE_NONE;
-  /* Same for the subscriptions in flight: their packet ids died with the session. */
-  az_iot_subscription_registry__end_session(&c->subscriptions);
   /* Complete any pending PUBACK correlation entries with an error. The
    * packet_ids belonged to the now-destroyed session and will never be
    * acknowledged, so silently dropping the callbacks would leave the caller

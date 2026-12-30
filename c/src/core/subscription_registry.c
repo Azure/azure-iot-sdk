@@ -797,9 +797,9 @@ az_iot_subscription_registry_ack_outcome az_iot_subscription_registry__settle_su
   return AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_REQUIRED_REFUSED;
 }
 
-/* A granted UNSUBSCRIBE frees the slot. One the broker refused counts towards giving it up. Any
- * other failure is local (Paho reports one this way, as the session ends): pending again,
- * uncounted, for the next write pass. */
+/* A granted UNSUBSCRIBE frees the slot. One the broker refused (AZ_IOT_ERR_SUBSCRIPTION_REFUSED,
+ * whatever protocol_code says) counts towards giving it up. Any other failure is local (Paho
+ * reports one this way, as the session ends): pending again, uncounted, for the next write pass. */
 bool az_iot_subscription_registry__settle_unsubscribe_ack(
     az_iot_subscription_registry* registry,
     const az_iot_subscription_registry_session* session,
@@ -816,7 +816,7 @@ bool az_iot_subscription_registry__settle_unsubscribe_ack(
     {
       memset(s, 0, sizeof(*s));
     }
-    else if (ack->protocol_code >= 0x80)
+    else if (ack->status == AZ_IOT_ERR_SUBSCRIPTION_REFUSED)
     {
       (void)count_unsubscribe_failure(
           registry,

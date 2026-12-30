@@ -161,4 +161,8 @@ void mock_paho_set_send_completes_at_once(bool completes_at_once);
  *         pending (MQTTASYNC_OPERATION_INCOMPLETE). */
 const MQTTAsync_responseOptions* mock_paho_last_send_response(void);
 
+/** @brief The response options of the last accepted MQTTAsync_unsubscribe() call, which a test
+ *         calls to deliver its UNSUBACK. */
+const MQTTAsync_responseOptions* mock_paho_last_unsubscribe_response(void);
+
 #endif /* AZ_IOT_TEST_MOCK_PAHO_ASYNC_H */
