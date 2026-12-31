@@ -1073,39 +1073,38 @@ static az_result _service_connect(az_mqtt_core* core, int64_t* deadline_ms)
 }
 
 /**
- * @brief Send PINGREQ when due and detect a missing response.
+ * @brief Get the time until keep-alive needs action: a PINGREQ to send or a PINGRESP overdue.
  *
- * @param[out] out_next_ms Milliseconds until keep-alive next needs attention; -1 if never.
+ * @return Milliseconds until then; 0 if due now; -1 if keep-alive is off or not connected.
  */
-static az_result _service_keep_alive(
-    az_mqtt_core* core,
-    int32_t* out_next_ms)
+static int32_t _get_milliseconds_until_keep_alive_is_due(az_mqtt_core const* core)
 {
-  *out_next_ms = -1;
   if (_S(core).state != AZ_MQTT_CLIENT_STATE_CONNECTED || _S(core).keep_alive_seconds == 0)
   {
+    return -1;
+  }
+  int64_t const keep_alive_ms = (int64_t)_S(core).keep_alive_seconds * 1000;
+  int64_t const since = _S(core).ping_outstanding ? _S(core).timer_ms : _S(core).last_send_time_ms;
+  int64_t const elapsed = _get_clock_ms() - since;
+  return elapsed >= keep_alive_ms ? 0 : (int32_t)(keep_alive_ms - elapsed);
+}
+
+/**
+ * @brief Send a PINGREQ when one is due, or fail when the PINGRESP to the last one is overdue.
+ *
+ * @note Call only after reading the packets already received: one may be the PINGRESP.
+ *
+ * @retval #AZ_MQTT_ERROR_KEEP_ALIVE_TIMEOUT No PINGRESP within the keep-alive.
+ */
+static az_result _send_due_pingreq_or_detect_missing_pingresp(az_mqtt_core* core)
+{
+  if (_get_milliseconds_until_keep_alive_is_due(core) != 0)
+  {
     return AZ_OK;
   }
-
-  int64_t const now = _get_clock_ms();
-  int64_t const keep_alive_ms = (int64_t)_S(core).keep_alive_seconds * 1000;
-
   if (_S(core).ping_outstanding)
   {
-    int64_t const waited = now - _S(core).timer_ms;
-    if (waited >= keep_alive_ms)
-    {
-      return AZ_MQTT_ERROR_KEEP_ALIVE_TIMEOUT;
-    }
-    *out_next_ms = (int32_t)(keep_alive_ms - waited);
-    return AZ_OK;
-  }
-
-  int64_t const idle = now - _S(core).last_send_time_ms;
-  if (idle < keep_alive_ms)
-  {
-    *out_next_ms = (int32_t)(keep_alive_ms - idle);
-    return AZ_OK;
+    return AZ_MQTT_ERROR_KEEP_ALIVE_TIMEOUT;
   }
 
   az_span send_buf = _S(core).send_buffer;
@@ -1119,7 +1118,6 @@ static az_result _service_keep_alive(
     // The response window starts once the PINGREQ is out, not before a slow send.
     _S(core).ping_outstanding = true;
     _S(core).timer_ms = _get_clock_ms();
-    *out_next_ms = (int32_t)keep_alive_ms;
   }
   return rc;
 }
@@ -1139,13 +1137,8 @@ az_result _az_mqtt_core_process_loop(
     return AZ_MQTT_ERROR_INVALID_STATE;
   }
 
-  int32_t next_keep_alive_ms;
-  az_result rc = _service_keep_alive(core, &next_keep_alive_ms);
-  if (az_result_failed(rc))
-  {
-    _az_mqtt_core_close(core, rc);
-    return rc;
-  }
+  az_result rc = AZ_OK;
+  int32_t const next_keep_alive_ms = _get_milliseconds_until_keep_alive_is_due(core);
 
   // Never sleep past the next keep-alive action.
   int32_t wait_ms = timeout_ms;
@@ -1227,8 +1220,8 @@ az_result _az_mqtt_core_process_loop(
     deadline = _get_clock_ms(); // Only what is already there from now on.
   }
 
-  // The wait may have been cut to the keep-alive time: act on it now.
-  rc = _service_keep_alive(core, &next_keep_alive_ms);
+  // After the read, so a PINGRESP already received counts; the wait may have been cut to now.
+  rc = _send_due_pingreq_or_detect_missing_pingresp(core);
   if (az_result_failed(rc))
   {
     _az_mqtt_core_close(core, rc);
