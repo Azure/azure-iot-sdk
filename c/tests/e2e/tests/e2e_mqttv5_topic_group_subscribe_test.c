@@ -83,6 +83,8 @@ typedef struct
   /* Messages whose payload is expected_payload. */
   char expected_payload[E2E_PAYLOAD_MAX];
   received_record received;
+  /* What on_other_message received: a second subscription's handler. */
+  received_record received_other;
 } fixture;
 
 static fixture g_fx;
@@ -105,9 +107,12 @@ static void on_publish(const az_iot_publish_result* result, void* user_ctx)
   record->done = 1;
 }
 
-static void on_message(const az_iot_mqttv5_custom_topic_received_message* message, void* user_ctx)
+/** @brief Copies the first message with fx->expected_payload into @p r; counts every one. */
+static void record_message(
+    fixture* fx,
+    received_record* r,
+    const az_iot_mqttv5_custom_topic_received_message* message)
 {
-  fixture* fx = (fixture*)user_ctx;
   const size_t expected_len = strlen(fx->expected_payload);
   if (expected_len == 0 || message->payload_len != expected_len
       || memcmp(message->payload, fx->expected_payload, expected_len) != 0)
@@ -115,7 +120,6 @@ static void on_message(const az_iot_mqttv5_custom_topic_received_message* messag
     printf("[e2e] unexpected message on '%s'\n", message->topic);
     return;
   }
-  received_record* r = &fx->received;
   if (r->count++ > 0)
   {
     printf("[e2e] duplicate on '%s'\n", message->topic);
@@ -145,6 +149,20 @@ static void on_message(const az_iot_mqttv5_custom_topic_received_message* messag
       (int)message->qos,
       (int)message->retain,
       (unsigned)message->message_expiry_seconds);
+}
+
+static void on_message(const az_iot_mqttv5_custom_topic_received_message* message, void* user_ctx)
+{
+  fixture* fx = (fixture*)user_ctx;
+  record_message(fx, &fx->received, message);
+}
+
+static void on_other_message(
+    const az_iot_mqttv5_custom_topic_received_message* message,
+    void* user_ctx)
+{
+  fixture* fx = (fixture*)user_ctx;
+  record_message(fx, &fx->received_other, message);
 }
 
 static void on_subscription(
@@ -205,12 +223,20 @@ static void format_topic(fixture* fx, const char* topic_template, char* out, siz
       AZ_IOT_OK);
 }
 
-/** @brief Subscribes to @p filter and waits for the broker's answer; asserts it is a grant. */
-static void subscribe_and_assert_granted(fixture* fx, const char* filter, az_iot_mqtt_qos qos)
+/**
+ * @brief Subscribes to @p filter with @p on_message_handler and waits for the broker's answer;
+ *        asserts it is a grant.
+ */
+static void subscribe_with_handler_and_assert_granted(
+    fixture* fx,
+    const char* filter,
+    az_iot_mqtt_qos qos,
+    az_iot_mqttv5_custom_topic_message_callback on_message_handler)
 {
   const int results = fx->subscription_results;
   assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&fx->custom, filter, qos), AZ_IOT_OK);
+      az_iot_mqttv5_custom_topic_client_subscribe(&fx->custom, filter, qos, on_message_handler, fx),
+      AZ_IOT_OK);
   for (time_t start = time(NULL);
        fx->subscription_results == results && (time(NULL) - start) < E2E_ACK_TIMEOUT_S;)
   {
@@ -220,6 +246,12 @@ static void subscribe_and_assert_granted(fixture* fx, const char* filter, az_iot
   assert_string_equal(fx->subscription_filter, filter);
   assert_int_equal(fx->subscription_status, AZ_IOT_OK);
   assert_int_equal(fx->subscription_reason_code, (int32_t)qos);
+}
+
+/** @brief subscribe_with_handler_and_assert_granted() with on_message. */
+static void subscribe_and_assert_granted(fixture* fx, const char* filter, az_iot_mqtt_qos qos)
+{
+  subscribe_with_handler_and_assert_granted(fx, filter, qos, on_message);
 }
 
 /**
@@ -238,6 +270,7 @@ static publish_record* publish_and_receive(
   publish_record* record = &fx->records[fx->records_used++];
 
   memset(&fx->received, 0, sizeof(fx->received));
+  memset(&fx->received_other, 0, sizeof(fx->received_other));
   snprintf(
       fx->expected_payload,
       sizeof(fx->expected_payload),
@@ -334,7 +367,7 @@ static int group_setup(void** state)
     fprintf(stderr, "[e2e] state observer registration failed\n");
     return -1;
   }
-  const az_iot_mqttv5_custom_topic_client_options options = { on_message, on_subscription, &g_fx };
+  const az_iot_mqttv5_custom_topic_client_options options = { on_subscription, &g_fx };
   if (az_iot_mqttv5_custom_topic_client_init(&g_fx.custom, &g_fx.dev.conn, &options) != AZ_IOT_OK)
   {
     fprintf(stderr, "[e2e] custom topic client init failed\n");
@@ -474,6 +507,40 @@ static void a_shared_subscription_receives_on_the_real_topic(void** state)
 }
 
 /*
+ * Two subscriptions that match the same topic, the filter and its shared form, each with its own
+ * handler: the broker sends one copy per subscription, named by its Subscription Identifier, and
+ * each handler gets only its own. Without identifiers each handler would get both copies.
+ */
+static void overlapping_subscriptions_each_get_their_own_copy(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  const int drops = fx->hub_drops;
+  char topic[AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_LEN + 1];
+  format_topic(fx, fx->pubsub_template, topic, sizeof(topic));
+
+  subscribe_and_assert_granted(fx, fx->pubsub_template, AZ_IOT_MQTT_QOS_1);
+  subscribe_with_handler_and_assert_granted(
+      fx, fx->shared_filter, AZ_IOT_MQTT_QOS_1, on_other_message);
+  const publish_record* record
+      = publish_and_receive(fx, topic, AZ_IOT_MQTT_QOS_1, E2E_DELIVERY_TIMEOUT_S);
+  for (time_t start = time(NULL); (time(NULL) - start) < E2E_SILENCE_S;)
+  {
+    pump(fx);
+  }
+  printf(
+      "[e2e] copies: %d to the filter, %d to the shared filter\n",
+      fx->received.count,
+      fx->received_other.count);
+
+  assert_published(record);
+  assert_int_equal(fx->received.count, 1);
+  assert_int_equal(fx->received_other.count, 1);
+  assert_string_equal(fx->received.topic, topic);
+  assert_string_equal(fx->received_other.topic, topic);
+  assert_session_kept(fx, drops);
+}
+
+/*
  * A new session (clean start) does not have the subscription: the SDK sends it again, reports the
  * new grant, and messages arrive.
  */
@@ -520,6 +587,7 @@ int main(void)
     cmocka_unit_test_teardown(a_qos0_subscription_receives_at_qos0, unsubscribe_all),
     cmocka_unit_test_teardown(an_unsubscribed_filter_receives_nothing, unsubscribe_all),
     cmocka_unit_test_teardown(a_shared_subscription_receives_on_the_real_topic, unsubscribe_all),
+    cmocka_unit_test_teardown(overlapping_subscriptions_each_get_their_own_copy, unsubscribe_all),
     cmocka_unit_test_teardown(a_subscription_is_sent_again_on_a_new_session, unsubscribe_all),
   };
   return az_iot_test_shard_run_group_tests_name(

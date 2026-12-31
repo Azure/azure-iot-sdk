@@ -246,7 +246,7 @@ static int group_setup(void** state)
     fprintf(stderr, "[e2e] state observer registration failed\n");
     return -1;
   }
-  const az_iot_mqttv5_custom_topic_client_options options = { on_message, on_subscription, &g_fx };
+  const az_iot_mqttv5_custom_topic_client_options options = { on_subscription, &g_fx };
   if (az_iot_mqttv5_custom_topic_client_init(&g_fx.custom, &g_fx.dev.conn, &options) != AZ_IOT_OK)
   {
     fprintf(stderr, "[e2e] custom topic client init failed\n");
@@ -536,7 +536,7 @@ static void a_subscription_no_topic_group_allows_is_refused(void** state)
   const int results = fx->subscription_results;
   assert_int_equal(
       az_iot_mqttv5_custom_topic_client_subscribe(
-          &fx->custom, "e2e-unlisted/{deviceId}/#", AZ_IOT_MQTT_QOS_1),
+          &fx->custom, "e2e-unlisted/{deviceId}/#", AZ_IOT_MQTT_QOS_1, on_message, fx),
       AZ_IOT_OK);
 
   for (time_t start = time(NULL);
