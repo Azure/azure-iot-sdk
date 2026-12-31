@@ -20,6 +20,10 @@ runs:
       run: |
         set -euo pipefail
         read -r -d '' -a packages <<< "$APT_PACKAGES" || true
+        # The runner image's packages.microsoft.com sources intermittently answer 403, which fails
+        # apt-get update; every package installed here comes from the Ubuntu archive.
+        mapfile -t microsoft_sources < <(sudo grep -lrs 'packages\.microsoft\.com' /etc/apt/sources.list.d || true)
+        if ((${#microsoft_sources[@]})); then sudo rm -f -- "${microsoft_sources[@]}"; fi
         run_apt_get_with_retries() {
           local attempt
           for attempt in 1 2 3; do
