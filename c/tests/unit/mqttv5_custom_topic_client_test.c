@@ -1111,16 +1111,20 @@ static void subscribe_granted(fixture* test, const char* filter, const char* exp
 /* The Subscription Identifier of the last SUBSCRIBE of @p topic. */
 static uint32_t identifier_of(fixture* test, const char* topic)
 {
-  for (size_t i = az_iot_mock_mqtt_client_call_count(test->mock); i > 0; --i)
+  const az_iot_mock_call* found = NULL;
+  for (size_t i = az_iot_mock_mqtt_client_call_count(test->mock); i > 0 && found == NULL; --i)
   {
     const az_iot_mock_call* call = az_iot_mock_mqtt_client_call_at(test->mock, i - 1);
     if (call->kind == AZ_IOT_MOCK_CALL_SUBSCRIBE && strcmp(call->topic, topic) == 0)
     {
-      return call->subscription_identifier;
+      found = call;
     }
   }
-  fail_msg("no SUBSCRIBE of '%s'", topic);
-  return 0;
+  if (found == NULL)
+  {
+    fail_msg("no SUBSCRIBE of '%s'", topic);
+  }
+  return found->subscription_identifier;
 }
 
 static void inject_with_identifiers(
