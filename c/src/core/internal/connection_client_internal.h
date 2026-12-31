@@ -150,27 +150,14 @@ extern "C"
  * for the connection's birth nonce and for per-request correlation ids alike. */
 #define AZ_IOT_CORRELATION_UUID_LEN 16u
 
-  /* Fill `out` with a fresh RFC 4122 version 4 UUID from
-   * az_iot_connection_client__random_bytes(). Feature clients use this for the
-   * per-attempt Correlation Data that the MQTTv5 request/response flows (twin
-   * GET, reported patch, ...) require. */
+  /**
+   * @brief Fills @p out with a fresh RFC 4122 version 4 UUID from the crypto backend's
+   * az_iot_crypto::random_bytes, or from a clock-seeded fallback when it has none or it fails.
+   * Feature clients use it for the Correlation Data of MQTTv5 requests (twin GET, reported patch).
+   */
   void az_iot_connection_client__gen_uuid(
       az_iot_connection_client* client,
       uint8_t out[AZ_IOT_CORRELATION_UUID_LEN]);
-
-  /**
-   * @brief Fills @p out with @p len bytes from the client's crypto backend
-   * (az_iot_crypto::random_bytes), falling back to a non-cryptographic
-   * generator seeded by the monotonic clock when it has none or it fails.
-   *
-   * @param[in,out] client Client whose backend and fallback state to use.
-   * @param[out]    out    Destination; nothing is written when NULL.
-   * @param[in]     len    Bytes to write.
-   */
-  void az_iot_connection_client__random_bytes(
-      az_iot_connection_client* client,
-      uint8_t* out,
-      size_t len);
 
   /* Copy the nonce of the last accepted birth-ack into `out`, also after its session
    * ended, so its versions (az_iot_connection_client__presence_twin_versions()) can be
