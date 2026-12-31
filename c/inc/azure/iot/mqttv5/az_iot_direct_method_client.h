@@ -18,9 +18,9 @@
  *
  * For each request the client answers at most once, in this order:
  *
- *   1. no handler registered for the name     MethodResult{METHOD_NOT_FOUND}
- *   2. response timeout < handler's minimum    MethodResult{INSUFFICIENT_TIME}
- *   3. limits.max_concurrent_invocations held  MethodResult{DEVICE_BUSY}
+ *   1. no handler registered for the name                    MethodResult{METHOD_NOT_FOUND}
+ *   2. response timeout < method's minimum_execution_seconds  MethodResult{INSUFFICIENT_TIME}
+ *   3. limits.max_concurrent_invocations held                MethodResult{DEVICE_BUSY}
  *   4. otherwise the handler runs once, and az_iot_mqttv5_direct_method_respond() sends
  *      MethodResult{EXECUTED, status, payload}.
  *
@@ -147,6 +147,11 @@ extern "C"
 /** @brief Bytes of the request id: a binary UUID in MQTT v5 Correlation Data. */
 #define AZ_IOT_MQTTV5_DM_REQUEST_ID_LEN 16u
 
+/** @brief Shortest MethodRequest response_timeout_seconds the service sends. */
+#define AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MIN_SECONDS 1u
+/** @brief Longest MethodRequest response_timeout_seconds the service sends. */
+#define AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MAX_SECONDS 300u
+
   /* What is received is never truncated into a buffer:
    *
    *   request id      16 bytes. Correlation data of any other length is dropped and logged.
@@ -158,7 +163,9 @@ extern "C"
    *                   fails the connect attempt with a log naming the fixed limit.
    *
    * A request whose payload is not a MethodRequest is answered with an empty MethodResult
-   * (OUTCOME_UNSPECIFIED), which the service reports as an internal error. A request with no
+   * (OUTCOME_UNSPECIFIED), which the service reports as an internal error. So is one whose
+   * response_timeout_seconds is absent or outside AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MIN_SECONDS to
+   * AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MAX_SECONDS, which the service never sends. A request with no
    * `type`, another `type`, or no 16-byte request id is dropped: it cannot be answered. */
 
   /** @brief Internal: one registered method, in the workspace. Opaque -- do NOT read _internal. */
@@ -289,13 +296,15 @@ extern "C"
    *
    * @param minimum_execution_seconds Shortest response timeout this method can work with. A
    *        request whose response_timeout_seconds is below it is answered INSUFFICIENT_TIME
-   *        without running the handler. 0 accepts any timeout.
+   *        without running the handler. 0 accepts any timeout; at most
+   *        AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MAX_SECONDS, since no request waits longer.
    *
    * Registering the same name twice replaces the previous registration rather than consuming a
    * second entry. Safe to call before or after the connection is open; the registry is local.
    *
    * @return AZ_IOT_ERR_INVALID_ARG for a NULL @p handler, or a NULL, empty or
-   *         over-long name; AZ_IOT_ERR_NOT_ENOUGH_SPACE when
+   *         over-long name, or @p minimum_execution_seconds above
+   *         AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MAX_SECONDS; AZ_IOT_ERR_NOT_ENOUGH_SPACE when
    *         limits.max_methods names are already registered.
    */
   AZ_NODISCARD az_iot_result az_iot_mqttv5_direct_method_client_register_method(

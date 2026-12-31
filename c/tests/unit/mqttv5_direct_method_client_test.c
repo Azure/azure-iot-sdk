@@ -1125,6 +1125,15 @@ static void register_method_validates_its_arguments(void** state)
   assert_int_equal(
       az_iot_mqttv5_direct_method_client_register_method(&fx->dm, too_long, 0, on_method, fx),
       AZ_IOT_OK);
+  /* No request waits longer than the maximum response timeout, so no method may need more. */
+  assert_int_equal(
+      az_iot_mqttv5_direct_method_client_register_method(
+          &fx->dm, "m", AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MAX_SECONDS + 1u, on_method, fx),
+      AZ_IOT_ERR_INVALID_ARG);
+  assert_int_equal(
+      az_iot_mqttv5_direct_method_client_register_method(
+          &fx->dm, "m", AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MAX_SECONDS, on_method, fx),
+      AZ_IOT_OK);
 }
 
 static void unregister_method_validates_its_arguments(void** state)
@@ -1320,24 +1329,30 @@ static void each_registered_method_runs_its_own_handler(void** state)
   assert_string_equal(rec.method_name, "ping");
 }
 
-/* Out-of-range values from the service still follow the rules: a request is never dropped for
- * them. A timeout of 0 gives the handler no time, so its result is not sent. */
-static void a_timeout_outside_1_to_300_follows_the_rules(void** state)
+/* A timeout the service never sends (absent, 0 or above 300) makes the request invalid: an empty
+ * MethodResult answers it, the handler does not run and no invocation is held. */
+static void a_timeout_outside_1_to_300_is_answered_with_an_empty_result(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
   invocation_record rec = { 0 };
-  run_one_invocation_with_timeout(fx, &rec, 0x51, 0);
-  assert_int_equal(
-      az_iot_mqttv5_direct_method_respond(&fx->dm, rec.request, 200, NULL, 0), AZ_IOT_ERR_TIMEOUT);
-  assert_int_equal(count_results(fx->mock), 0);
+  fx->rec = &rec;
+  uint8_t request_id[16];
+  make_request_id(request_id, 0x51);
+  send_request(fx, 0x51, "dump", NULL, 0);
+  assert_false(rec.fired);
+  assert_last_result_is_outcome(fx, request_id, OUTCOME_UNSPECIFIED);
+  make_request_id(request_id, 0x52);
+  send_request(fx, 0x52, "dump", NULL, AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MAX_SECONDS + 1u);
+  assert_false(rec.fired);
+  assert_last_result_is_outcome(fx, request_id, OUTCOME_UNSPECIFIED);
 
-  invocation_record late = { 0 };
-  run_one_invocation_with_timeout(fx, &late, 0x52, 301);
-  uint64_t const deadline = fx->dm._internal.invocations[late.request._internal.slot].deadline_ms;
-  assert_true(deadline >= az_iot_time_mono_ms() + 300000u);
-  assert_int_equal(
-      az_iot_mqttv5_direct_method_respond(&fx->dm, late.request, 200, NULL, 0), AZ_IOT_OK);
+  invocation_record held[CONCURRENT_CAPACITY];
+  memset(held, 0, sizeof(held));
+  for (size_t i = 0; i < CONCURRENT_CAPACITY; ++i)
+  {
+    run_one_invocation(fx, &held[i], (uint8_t)(0x80 + i));
+  }
 }
 
 /* The deadline is the receipt time plus the full response timeout, in milliseconds. */
@@ -1544,10 +1559,6 @@ static void a_timeout_under_the_minimum_is_insufficient_time(void** state)
 
   send_request(fx, 0x72, "slow", NULL, 10);
   assert_true(rec.fired);
-  /* A request with the timeout left out (0) is under any minimum above 0. */
-  make_request_id(request_id, 0x73);
-  send_request(fx, 0x73, "slow", NULL, 0);
-  assert_last_result_is_outcome(fx, request_id, OUTCOME_INSUFFICIENT_TIME);
 }
 
 /* Every invocation is held unanswered: the next request is DEVICE_BUSY without running its
@@ -2168,7 +2179,7 @@ int main(void)
     T(a_zero_status_and_an_empty_body_are_left_out),
     T(a_negative_status_reaches_the_wire),
     T(each_registered_method_runs_its_own_handler),
-    T(a_timeout_outside_1_to_300_follows_the_rules),
+    T(a_timeout_outside_1_to_300_is_answered_with_an_empty_result),
     T(the_deadline_is_receipt_plus_the_response_timeout),
     T(a_request_payload_past_128_kib_reaches_the_handler),
     T(unknown_request_fields_are_skipped),

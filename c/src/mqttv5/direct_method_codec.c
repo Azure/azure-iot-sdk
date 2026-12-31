@@ -12,6 +12,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "azure/iot/mqttv5/az_iot_direct_method_client.h"
+
 #include "internal/direct_method_codec.h"
 #include "internal/proto3.h"
 
@@ -75,6 +77,12 @@ AZ_NODISCARD az_iot_result az_iot_dm_proto_decode_method_request(
     {
       return AZ_IOT_ERR_PROTOCOL;
     }
+  }
+  /* Absent (0) is out of range too: the service always sets it. */
+  if (request.response_timeout_seconds < AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MIN_SECONDS
+      || request.response_timeout_seconds > AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MAX_SECONDS)
+  {
+    return AZ_IOT_ERR_PROTOCOL;
   }
   *out_request = request;
   return AZ_IOT_OK;

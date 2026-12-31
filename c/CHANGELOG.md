@@ -30,6 +30,10 @@ software updates. APIs may change before a stable release.
   `max_concurrent_invocations`) itself; otherwise the handler runs once and `respond()` sends
   `EXECUTED` with the status and body. Probes, ready ids, abandons, execution budgets and resends
   are gone.
+- mqttv5 direct methods: a request whose `response_timeout_seconds` is absent or outside
+  `AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MIN_SECONDS`..`AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MAX_SECONDS`
+  (1-300) is answered like a malformed one, with an empty `MethodResult`, and its handler does not
+  run. `register_method()` refuses a minimum above 300 s with `AZ_IOT_ERR_INVALID_ARG`.
 - Removed `az_iot_mqttv5_direct_method_client_set_probe_handler()`, its types,
   `limits.max_queued_notices` and `AZ_IOT_MQTTV5_DM_RESERVED_PUBACKS()`;
   `AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_WORKSPACE_SIZE()` takes three arguments. The client

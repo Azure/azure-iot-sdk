@@ -341,9 +341,12 @@ static void on_method_message(void* user_ctx, const az_iot_mqtt_message* msg)
   az_iot_dm_proto_method_request request;
   if (az_iot_dm_proto_decode_method_request(msg->payload, msg->payload_len, &request) != AZ_IOT_OK)
   {
-    AZ_IOT_LOG_WARN(
+    AZ_IOT_LOG_WARNF(
         AZ_IOT_LOG_COMPONENT_MQTTV5_DIRECT_METHOD,
-        "a method request's payload is not a MethodRequest; answering OUTCOME_UNSPECIFIED");
+        "a method request's payload is not a valid MethodRequest (malformed, or a response "
+        "timeout outside %u-%u s); answering OUTCOME_UNSPECIFIED",
+        (unsigned)AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MIN_SECONDS,
+        (unsigned)AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MAX_SECONDS);
     method_result_send_outcome(dm, msg->correlation_data, AZ_IOT_DM_PROTO_OUTCOME_UNSPECIFIED);
     return;
   }
@@ -597,6 +600,16 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_direct_method_client_register_method(
         "method name '%s' does not fit %u bytes; a request could never match it anyway",
         method_name,
         (unsigned)AZ_IOT_DM_METHOD_NAME_MAX);
+    return AZ_IOT_ERR_INVALID_ARG;
+  }
+  if (minimum_execution_seconds > AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MAX_SECONDS)
+  {
+    AZ_IOT_LOG_ERRORF(
+        AZ_IOT_LOG_COMPONENT_MQTTV5_DIRECT_METHOD,
+        "'%s' needs at least %u s, but no request waits longer than %u s",
+        method_name,
+        (unsigned)minimum_execution_seconds,
+        (unsigned)AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MAX_SECONDS);
     return AZ_IOT_ERR_INVALID_ARG;
   }
 

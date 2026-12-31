@@ -56,9 +56,10 @@ extern "C"
   /**
    * @brief Decode a MethodRequest.
    *
-   * @retval AZ_IOT_OK Decoded; a zero-length buffer is a valid message with every field default.
+   * @retval AZ_IOT_OK Decoded.
    * @retval AZ_IOT_ERR_PROTOCOL Truncated or malformed, a known field on the wrong wire type, or
-   *         response_timeout_seconds above UINT32_MAX.
+   *         response_timeout_seconds absent or outside
+   *         AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MIN_SECONDS..AZ_IOT_MQTTV5_DM_RESPONSE_TIMEOUT_MAX_SECONDS.
    * @retval AZ_IOT_ERR_INVALID_ARG @p out_request is NULL, or @p buffer is NULL with a length.
    */
   AZ_NODISCARD az_iot_result az_iot_dm_proto_decode_method_request(

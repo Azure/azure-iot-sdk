@@ -48,15 +48,27 @@ static void a_method_request_decodes_every_field(void** state)
   assert_int_equal(request.response_timeout_seconds, 300);
 }
 
-static void an_empty_method_request_decodes_to_defaults(void** state)
+static void a_method_request_timeout_outside_1_to_300_is_rejected(void** state)
 {
   (void)state;
   az_iot_dm_proto_method_request request;
-  memset(&request, 0xA5, sizeof(request));
-  assert_int_equal(az_iot_dm_proto_decode_method_request(NULL, 0, &request), AZ_IOT_OK);
-  assert_int_equal(request.method_name_len, 0);
-  assert_int_equal(request.payload_len, 0);
-  assert_int_equal(request.response_timeout_seconds, 0);
+  /* Absent, 0 and 301 (varint 0xAD 0x02) are out of range. */
+  static const uint8_t zero[] = { 0x18, 0x00 };
+  static const uint8_t above[] = { 0x18, 0xAD, 0x02 };
+  assert_int_equal(az_iot_dm_proto_decode_method_request(NULL, 0, &request), AZ_IOT_ERR_PROTOCOL);
+  assert_int_equal(
+      az_iot_dm_proto_decode_method_request(zero, sizeof(zero), &request), AZ_IOT_ERR_PROTOCOL);
+  assert_int_equal(
+      az_iot_dm_proto_decode_method_request(above, sizeof(above), &request), AZ_IOT_ERR_PROTOCOL);
+  /* 1 and 300 (varint 0xAC 0x02) are the bounds. */
+  static const uint8_t lowest[] = { 0x18, 0x01 };
+  static const uint8_t highest[] = { 0x18, 0xAC, 0x02 };
+  assert_int_equal(
+      az_iot_dm_proto_decode_method_request(lowest, sizeof(lowest), &request), AZ_IOT_OK);
+  assert_int_equal(request.response_timeout_seconds, 1);
+  assert_int_equal(
+      az_iot_dm_proto_decode_method_request(highest, sizeof(highest), &request), AZ_IOT_OK);
+  assert_int_equal(request.response_timeout_seconds, 300);
 }
 
 static void a_method_request_skips_fields_it_does_not_know(void** state)
@@ -76,33 +88,31 @@ static void a_method_request_payload_past_128_kib_decodes_whole(void** state)
   (void)state;
   /* The codec enforces no size limit: rule application happens in the client. */
   size_t const payload_len = 128u * 1024u + 1u;
-  uint8_t* wire = (uint8_t*)malloc(payload_len + 4u);
+  uint8_t* wire = (uint8_t*)malloc(payload_len + 6u);
   assert_non_null(wire);
   wire[0] = 0x12;
   wire[1] = 0x81; /* 131073 = 0x20001: varint 0x81 0x80 0x08 */
   wire[2] = 0x80;
   wire[3] = 0x08;
   memset(wire + 4, 'p', payload_len);
+  wire[payload_len + 4u] = 0x18; /* f3 = 5 */
+  wire[payload_len + 5u] = 0x05;
   az_iot_dm_proto_method_request request;
   assert_int_equal(
-      az_iot_dm_proto_decode_method_request(wire, payload_len + 4u, &request), AZ_IOT_OK);
+      az_iot_dm_proto_decode_method_request(wire, payload_len + 6u, &request), AZ_IOT_OK);
   assert_int_equal(request.payload_len, payload_len);
   assert_ptr_equal(request.payload, wire + 4);
   free(wire);
 }
 
-static void a_method_request_timeout_past_32_bits_is_rejected(void** state)
+static void a_method_request_timeout_past_32_bits_does_not_wrap(void** state)
 {
   (void)state;
-  /* f3 = 2^32: varint 0x80 0x80 0x80 0x80 0x10 */
-  static const uint8_t wire[] = { 0x18, 0x80, 0x80, 0x80, 0x80, 0x10 };
+  /* f3 = 2^32 + 5: varint 0x85 0x80 0x80 0x80 0x10. Truncated to 32 bits it would read as 5. */
+  static const uint8_t wire[] = { 0x18, 0x85, 0x80, 0x80, 0x80, 0x10 };
   az_iot_dm_proto_method_request request;
   assert_int_equal(
       az_iot_dm_proto_decode_method_request(wire, sizeof(wire), &request), AZ_IOT_ERR_PROTOCOL);
-  /* UINT32_MAX itself decodes. */
-  static const uint8_t max[] = { 0x18, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F };
-  assert_int_equal(az_iot_dm_proto_decode_method_request(max, sizeof(max), &request), AZ_IOT_OK);
-  assert_int_equal(request.response_timeout_seconds, UINT32_MAX);
 }
 
 static void a_malformed_method_request_is_rejected(void** state)
@@ -322,10 +332,10 @@ int main(void)
 {
   const struct CMUnitTest tests[] = {
     cmocka_unit_test(a_method_request_decodes_every_field),
-    cmocka_unit_test(an_empty_method_request_decodes_to_defaults),
+    cmocka_unit_test(a_method_request_timeout_outside_1_to_300_is_rejected),
     cmocka_unit_test(a_method_request_skips_fields_it_does_not_know),
     cmocka_unit_test(a_method_request_payload_past_128_kib_decodes_whole),
-    cmocka_unit_test(a_method_request_timeout_past_32_bits_is_rejected),
+    cmocka_unit_test(a_method_request_timeout_past_32_bits_does_not_wrap),
     cmocka_unit_test(a_malformed_method_request_is_rejected),
     cmocka_unit_test(decode_rejects_invalid_arguments),
     cmocka_unit_test(an_executed_result_encodes_every_field),
