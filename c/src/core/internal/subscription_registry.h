@@ -68,12 +68,15 @@ extern "C"
    * @brief Register @p topic_filter for @p owner, and send its SUBSCRIBE at once when the session
    *        is writable.
    *
-   * See az_iot_connection_client__add_subscription_on_connect() for the contract.
+   * See az_iot_connection_client__add_subscription_on_connect() for the contract, and
+   * az_iot_connection_client__add_application_subscription() for @p deliver_message.
    *
    * @return AZ_IOT_ERR_INVALID_ARG for an empty or too long filter; AZ_IOT_ERR_NOT_ENOUGH_SPACE
-   *         when every slot is taken; AZ_IOT_ERR_BUSY for a QoS change while the SUBSCRIBE is in
-   *         flight; the adapter's error when the SUBSCRIBE could not be sent (then nothing is
-   *         registered); AZ_IOT_OK otherwise.
+   *         when every slot is taken; AZ_IOT_ERR_ALREADY_INITIALIZED when @p deliver_message is
+   *         set and another live entry with a handler has the same filter on the wire;
+   *         AZ_IOT_ERR_BUSY for a QoS change while the SUBSCRIBE is in flight; the adapter's error
+   *         when the SUBSCRIBE could not be sent (then nothing is registered); AZ_IOT_OK
+   *         otherwise.
    */
   az_iot_result az_iot_subscription_registry__add(
       az_iot_subscription_registry* registry,
@@ -83,7 +86,9 @@ extern "C"
       const void* owner,
       az_iot_connection_profile profile,
       az_iot_subscription_failure_scope failure_scope,
-      az_iot_subscription_result_callback on_result);
+      az_iot_subscription_result_callback on_result,
+      az_iot_subscription_deliver_message_callback deliver_message,
+      az_iot_subscription_message_handler message_handler);
 
   /**
    * @brief Withdraw @p owner's @p topic_filter. Sends nothing: an UNSUBSCRIBE it needs is sent by
@@ -122,13 +127,21 @@ extern "C"
       const char* excluded_filter,
       const char* device_id);
 
-  /** @brief Whether a live filter of @p owner, `{deviceId}` replaced by @p device_id, matches
-   *  @p topic. */
-  bool az_iot_subscription_registry__owner_filter_matches(
+  /**
+   * @brief Hand @p message to the handlers of the application subscriptions it is for.
+   *
+   * With Subscription Identifiers: to each slot they name (identifier - 1, each once) that is live,
+   * has a handler and whose filter, `{deviceId}` replaced by @p device_id, matches the topic.
+   * Without: to every such slot, in slot order. Liveness is checked at each call, so a handler may
+   * change the registry.
+   *
+   * @param device_id NULL when none is known yet.
+   * @return The number of handlers called; 0 means the message is for no subscription.
+   */
+  size_t az_iot_subscription_registry__deliver_message(
       const az_iot_subscription_registry* registry,
-      const void* owner,
       const char* device_id,
-      const char* topic);
+      const az_iot_mqtt_message* message);
 
   /**
    * @brief Write pass: send every pending SUBSCRIBE and UNSUBSCRIBE while the session is writable.

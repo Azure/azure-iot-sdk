@@ -17,9 +17,6 @@
 /** @brief First topic level the SDK's own mqttv5 traffic uses; never a custom topic. */
 #define RESERVED_FIRST_LEVEL "ih"
 
-/** @brief Inbound prefix of every custom topic: the SDK's own prefixes are longer, so they win. */
-#define ANY_TOPIC_PREFIX ""
-
 /**
  * @brief Length of the well-formed UTF-8 sequence at @p s, or 0 if it is malformed.
  *
@@ -41,8 +38,10 @@ static bool is_valid_name(const char* name, bool is_filter);
 /** @brief Whether @p topic_filter is valid for az_iot_mqttv5_custom_topic_client_subscribe(). */
 static bool is_valid_topic_filter(const char* topic_filter);
 
-/** @brief An az_iot_inbound_handler_callback: hands a message on a live filter to the app. */
-static void deliver_message(void* user_ctx, const az_iot_mqtt_message* message);
+/** @brief An az_iot_subscription_deliver_message_callback: hands a message to the app's handler. */
+static void deliver_message(
+    const az_iot_mqtt_message* message,
+    az_iot_subscription_message_handler handler);
 
 /** @brief An az_iot_subscription_result_callback: hands a subscription result to the app. */
 static void report_subscription_result(
@@ -79,22 +78,10 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_custom_topic_client_init(
   {
     return result;
   }
-  if (options != NULL && options->on_message != NULL)
+  if (options != NULL)
   {
-    result = az_iot_connection_client__register_inbound_handler(
-        conn, ANY_TOPIC_PREFIX, deliver_message, client);
-    if (result != AZ_IOT_OK)
-    {
-      AZ_IOT_LOG_ERROR(
-          AZ_IOT_LOG_COMPONENT_MQTTV5_CUSTOM_TOPIC,
-          "init: cannot receive: another client on this connection does, or every inbound handler "
-          "is taken");
-      az_iot_connection_client__release_profile(conn);
-      return result;
-    }
     client->_internal.options = *options;
   }
-
   client->_internal.conn = conn;
   return AZ_IOT_OK;
 }
@@ -106,7 +93,6 @@ void az_iot_mqttv5_custom_topic_client_deinit(az_iot_mqttv5_custom_topic_client*
     if (client->_internal.conn != NULL)
     {
       (void)az_iot_connection_client__remove_subscriptions_for(client->_internal.conn, client);
-      (void)az_iot_connection_client__unregister_inbound_handlers(client->_internal.conn, client);
     }
     az_iot_connection_client__release_profile(client->_internal.conn);
     memset(client, 0, sizeof(*client));
@@ -116,14 +102,16 @@ void az_iot_mqttv5_custom_topic_client_deinit(az_iot_mqttv5_custom_topic_client*
 AZ_NODISCARD az_iot_result az_iot_mqttv5_custom_topic_client_subscribe(
     az_iot_mqttv5_custom_topic_client* client,
     const char* topic_filter,
-    az_iot_mqtt_qos qos)
+    az_iot_mqtt_qos qos,
+    az_iot_mqttv5_custom_topic_message_callback on_message,
+    void* user_ctx)
 {
-  if (client == NULL || topic_filter == NULL
+  if (client == NULL || topic_filter == NULL || on_message == NULL
       || (qos != AZ_IOT_MQTT_QOS_0 && qos != AZ_IOT_MQTT_QOS_1))
   {
     return AZ_IOT_ERR_INVALID_ARG;
   }
-  if (client->_internal.conn == NULL || client->_internal.options.on_message == NULL)
+  if (client->_internal.conn == NULL)
   {
     return AZ_IOT_ERR_NOT_SUPPORTED;
   }
@@ -158,13 +146,15 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_custom_topic_client_subscribe(
     return AZ_IOT_ERR_NOT_ENOUGH_SPACE;
   }
 
-  return az_iot_connection_client__add_subscription_on_connect(
+  az_iot_subscription_message_handler const handler = { (void (*)(void))on_message, user_ctx };
+  return az_iot_connection_client__add_application_subscription(
       client->_internal.conn,
       topic_filter,
       qos,
       client,
-      AZ_IOT_SUBSCRIPTION_FAILS_SELF,
-      report_subscription_result);
+      report_subscription_result,
+      deliver_message,
+      handler);
 }
 
 AZ_NODISCARD az_iot_result az_iot_mqttv5_custom_topic_client_unsubscribe(
@@ -259,18 +249,16 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_custom_topic_client_publish(
       client->_internal.conn, client, &mqtt_message, callback, user_ctx, NULL);
 }
 
-static void deliver_message(void* user_ctx, const az_iot_mqtt_message* message)
+static void deliver_message(
+    const az_iot_mqtt_message* message,
+    az_iot_subscription_message_handler handler)
 {
-  az_iot_mqttv5_custom_topic_client* client = (az_iot_mqttv5_custom_topic_client*)user_ctx;
-  /* Unsubscribed filters can still have messages on the way; the SDK's own topics that no feature
-   * client handles land here too. */
-  if (is_reserved_topic(message->topic)
-      || !az_iot_connection_client__subscription_matches_topic(
-          client->_internal.conn, client, message->topic))
+  /* An `ih/...` topic no feature client took is the SDK's, even on an app's `#`. */
+  if (is_reserved_topic(message->topic))
   {
     AZ_IOT_LOG_DEBUGF(
         AZ_IOT_LOG_COMPONENT_MQTTV5_CUSTOM_TOPIC,
-        "dropping a message on '%s': no subscription of this client matches it",
+        "dropping a message on '%s': an SDK topic",
         message->topic);
     return;
   }
@@ -289,7 +277,7 @@ static void deliver_message(void* user_ctx, const az_iot_mqtt_message* message)
   received.content_type = message->content_type;
   received.payload_format_indicator = message->payload_format_indicator;
   received.message_expiry_seconds = message->message_expiry_seconds;
-  client->_internal.options.on_message(&received, client->_internal.options.user_ctx);
+  ((az_iot_mqttv5_custom_topic_message_callback)handler.callback)(&received, handler.user_ctx);
 }
 
 static void report_subscription_result(

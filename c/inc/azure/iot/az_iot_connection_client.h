@@ -1389,6 +1389,21 @@ extern "C"
       size_t reason_string_len,
       const void* owner);
 
+  /* The handler an owner gave one application subscription: its typed callback, stored as a
+   * generic function pointer that the owner's az_iot_subscription_deliver_message_callback casts
+   * back (C11 6.3.2.3p8), and its context. */
+  typedef struct az_iot_subscription_message_handler
+  {
+    void (*callback)(void);
+    void* user_ctx;
+  } az_iot_subscription_message_handler;
+
+  /* Hands a message on an application subscription to its handler: the owner's conversion to its
+   * public message type. `handler` is a copy, so the callback may withdraw its own subscription. */
+  typedef void (*az_iot_subscription_deliver_message_callback)(
+      const az_iot_mqtt_message* message,
+      az_iot_subscription_message_handler handler);
+
   /* ------------------------------------------------------------------------- */
   /* Internal struct constants                                                 */
   /*                                                                           */
@@ -1757,6 +1772,12 @@ extern "C"
     /* Told the outcome of each SUBSCRIBE of a FAILS_SELF filter, and a given-up UNSUBSCRIBE. NULL
      * for a FAILS_SESSION filter, whose refusal fails the session instead, and with `owner`. */
     az_iot_subscription_result_callback on_result;
+    /* Set for an application subscription, whose messages are routed to `message_handler` by
+     * Subscription Identifier (slot index + 1). NULL for a feature client's own filter, whose
+     * messages its inbound handler takes by topic prefix; no identifier is sent for it. */
+    az_iot_subscription_deliver_message_callback deliver_message;
+    /* Passed to `deliver_message`. */
+    az_iot_subscription_message_handler message_handler;
     /* The time (az_iot_time_mono_ms()) by which the SUBACK must arrive, or a FAILS_SESSION
      * filter fails the session. Set by the first pass that owes the SUBSCRIBE in a session, written
      * or not (so a filter the adapter stays busy for, or queued behind one, still times out).

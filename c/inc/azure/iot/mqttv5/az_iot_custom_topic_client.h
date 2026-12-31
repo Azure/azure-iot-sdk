@@ -110,12 +110,13 @@ extern "C"
   } az_iot_mqttv5_custom_topic_received_message;
 
   /**
-   * @brief A message arrived on one of the client's subscriptions.
+   * @brief A message arrived on the subscription this was given for.
    *
    * @param message  Valid only during the call. The MQTT adapter acknowledges a QoS 1 message,
    *                 possibly before this is called (both bundled adapters do), so a message lost
    *                 while the app processes it is not delivered again.
-   * @param user_ctx az_iot_mqttv5_custom_topic_client_options::user_ctx.
+   * @param user_ctx The context passed with this callback to
+   *                 az_iot_mqttv5_custom_topic_client_subscribe().
    */
   typedef void (*az_iot_mqttv5_custom_topic_message_callback)(
       const az_iot_mqttv5_custom_topic_received_message* message,
@@ -174,19 +175,17 @@ extern "C"
       const az_iot_mqttv5_custom_topic_subscription_result* result,
       void* user_ctx);
 
-  /** @brief Callbacks for az_iot_mqttv5_custom_topic_client_init(). Start from
+  /** @brief Options for az_iot_mqttv5_custom_topic_client_init(). Start from
    *         az_iot_mqttv5_custom_topic_client_options_default(). */
   typedef struct az_iot_mqttv5_custom_topic_client_options
   {
-    /** Required to subscribe. Only one client per connection may set it. */
-    az_iot_mqttv5_custom_topic_message_callback on_message;
     /** Optional. Without it, refusals are only logged. */
     az_iot_mqttv5_custom_topic_subscription_callback on_subscription;
-    void* user_ctx; /**< Passed to both callbacks. */
+    void* user_ctx; /**< Passed to on_subscription. */
   } az_iot_mqttv5_custom_topic_client_options;
 
   /**
-   * @brief Returns options with no callbacks and no user context: a publish-only client.
+   * @brief Returns options with no callback and no user context.
    *
    * @return The options.
    */
@@ -209,18 +208,13 @@ extern "C"
    * @param client Not initialized, or deinitialized: initializing a live instance again leaks its
    *               hold on the mqttv5 profile.
    * @param conn   Must outlive @p client.
-   * @param options NULL, or without az_iot_mqttv5_custom_topic_client_options::on_message, for a
-   *                publish-only client. Copied.
+   * @param options NULL for none. Copied.
    *
    * @return AZ_IOT_OK on success.
    * @retval AZ_IOT_ERR_INVALID_ARG @p client or @p conn is NULL.
    * @retval AZ_IOT_ERR_CONNECTION_PROFILE_MISMATCH @p conn is already known to be mqttv3, or an
    *         mqttv3 client is attached to it. Otherwise a conflict fails the connection when its
    *         profile resolves.
-   * @retval AZ_IOT_ERR_ALREADY_INITIALIZED @p options sets on_message, and another client on
-   *         @p conn already receives.
-   * @retval AZ_IOT_ERR_NOT_SUPPORTED @p options sets on_message, and every inbound handler of
-   *         @p conn is taken (az_iot_connection_client_limits::max_inbound_handlers).
    */
   AZ_NODISCARD az_iot_result az_iot_mqttv5_custom_topic_client_init(
       az_iot_mqttv5_custom_topic_client* client,
@@ -304,8 +298,18 @@ extern "C"
    * comes up. Each new session sends it again, unless the broker kept the session (CONNACK Session
    * Present). Each broker answer, and each failure to send it later, reaches
    * az_iot_mqttv5_custom_topic_client_options::on_subscription; a refusal does not end the
-   * connection. Subscribing to a filter the client already holds only changes its QoS. The SDK
-   * never subscribes to a custom topic by itself.
+   * connection. Subscribing to a filter the client already holds replaces its @p on_message and
+   * @p user_ctx, and sends it again only if @p qos differs. The SDK never subscribes to a custom
+   * topic by itself.
+   *
+   * Each message goes to the @p on_message of the subscription the broker sent it for, named by
+   * the MQTT v5 Subscription Identifier the SDK puts on each SUBSCRIBE. When filters overlap (e.g.
+   * `a/#` and `a/+`, or a filter and its `$share/` form), the broker sends a copy for each, and
+   * each copy goes to its own subscription's @p on_message. If the broker does not support
+   * Subscription Identifiers, every subscription whose filter matches gets every copy, so
+   * overlapping filters each see the message more than once. A message is never delivered after
+   * its subscription is unsubscribed, refused or deinitialized, even if the broker had already
+   * sent it.
    *
    * @param topic_filter UTF-8 MQTT filter, copied: `+` and `#` only as whole levels, `#` last;
    *        first level not `ih` and not starting with `$`, except a shared subscription
@@ -315,11 +319,17 @@ extern "C"
    *        `{deviceId}` is replaced with the device id each time it is sent; a device id with `+`
    *        or `#` makes it a wider filter.
    * @param qos AZ_IOT_MQTT_QOS_0 or AZ_IOT_MQTT_QOS_1.
+   * @param on_message Required. Called with each message on this subscription; it may subscribe,
+   *        unsubscribe or deinit @p client.
+   * @param user_ctx Passed to @p on_message.
    *
    * @return AZ_IOT_OK when registered; the broker's answer comes through on_subscription.
-   * @retval AZ_IOT_ERR_INVALID_ARG A NULL argument, an invalid filter, or another QoS.
-   * @retval AZ_IOT_ERR_NOT_SUPPORTED @p client is not initialized, or was initialized without
-   *         on_message.
+   * @retval AZ_IOT_ERR_INVALID_ARG A NULL argument other than @p user_ctx, an invalid filter, or
+   *         another QoS.
+   * @retval AZ_IOT_ERR_NOT_SUPPORTED @p client is not initialized.
+   * @retval AZ_IOT_ERR_ALREADY_INITIALIZED Another subscription on the connection, of this or
+   *         another custom topic client, has the same filter once `{deviceId}` is replaced: the
+   *         broker keeps one subscription per filter, so its messages could not be told apart.
    * @retval AZ_IOT_ERR_NOT_ENOUGH_SPACE The device would hold more than
    *         AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SUBSCRIPTIONS filters, or more than
    *         AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SHARED_SUBSCRIPTIONS shared ones (an unsubscribed filter
@@ -327,13 +337,16 @@ extern "C"
    * the connection's az_iot_connection_client_limits::max_persistent_subscriptions (default 8) are
    * in use.
    * @retval AZ_IOT_ERR_BUSY Another QoS for a filter whose SUBSCRIBE still awaits its answer: retry
-   *         after on_subscription reports it. Also the adapter being busy; nothing was registered.
+   *         after on_subscription reports it; nothing changed. Also the adapter being busy; nothing
+   *         was registered.
    * @retval Other The adapter's error writing the SUBSCRIBE; nothing was registered.
    */
   AZ_NODISCARD az_iot_result az_iot_mqttv5_custom_topic_client_subscribe(
       az_iot_mqttv5_custom_topic_client* client,
       const char* topic_filter,
-      az_iot_mqtt_qos qos);
+      az_iot_mqtt_qos qos,
+      az_iot_mqttv5_custom_topic_message_callback on_message,
+      void* user_ctx);
 
   /**
    * @brief Stop receiving on @p topic_filter, as given to

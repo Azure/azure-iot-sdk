@@ -52,6 +52,24 @@ static bool subscription_filters_match(
   return az_iot_topic_template__expansions_equal(a, b, session->device_id);
 }
 
+/** @brief Whether @p s is live and its messages go to an application handler. */
+static bool subscription_takes_messages(const az_iot_connection_persistent_subscription* s)
+{
+  return subscription_is_live(s) && s->deliver_message != NULL;
+}
+
+/** @brief Whether the filter of @p s, `{deviceId}` replaced by @p device_id, matches @p topic. */
+static bool subscription_matches_topic(
+    const az_iot_connection_persistent_subscription* s,
+    const char* device_id,
+    const char* topic)
+{
+  char filter[AZ_IOT_PERSISTENT_SUB_TOPIC_MAX + AZ_IOT_DPS_DEVICE_ID_BUF];
+  return az_iot_topic_template__expand(s->topic_filter, device_id, filter, sizeof(filter), NULL)
+      == AZ_IOT_OK
+      && az_iot_topic_filter__matches(filter, topic);
+}
+
 /**
  * @brief Take slot @p index away from its owner, who withdrew the filter or had it refused.
  *
@@ -98,6 +116,8 @@ static void release_subscription(
   s->broker_hold = AZ_IOT_CONNECTION_BROKER_MAY_HOLD_FROM_EARLIER_GRANT;
   s->state = AZ_IOT_CONNECTION_SUBSCRIPTION_UNSUBSCRIBE_PENDING;
   s->unsubscribe_failures = 0;
+  s->deliver_message = NULL;
+  s->message_handler = (az_iot_subscription_message_handler){ 0 };
   if (!keep_owner)
   {
     s->owner = NULL;
@@ -331,7 +351,10 @@ static az_iot_result write_subscription(
   }
   /* Not moved by a retry, so an adapter that stays busy still times out. */
   start_suback_deadline(s, session);
-  result = mqtt->iface->subscribe(mqtt, filter, s->qos, 0, &pid);
+  /* The identifier routes the subscription's messages to its handler; the slot never moves, so
+   * each restore sends the same one. */
+  uint32_t const subscription_identifier = s->deliver_message != NULL ? (uint32_t)index + 1u : 0u;
+  result = mqtt->iface->subscribe(mqtt, filter, s->qos, subscription_identifier, &pid);
   if (result == AZ_IOT_OK)
   {
     s->state = AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBING;
@@ -408,7 +431,9 @@ az_iot_result az_iot_subscription_registry__add(
     const void* owner,
     az_iot_connection_profile profile,
     az_iot_subscription_failure_scope failure_scope,
-    az_iot_subscription_result_callback on_result)
+    az_iot_subscription_result_callback on_result,
+    az_iot_subscription_deliver_message_callback deliver_message,
+    az_iot_subscription_message_handler message_handler)
 {
   size_t n = strlen(topic_filter);
   if (n == 0 || n + 1 > AZ_IOT_PERSISTENT_SUB_TOPIC_MAX)
@@ -417,8 +442,28 @@ az_iot_result az_iot_subscription_registry__add(
   }
   size_t const count = registry->capacity;
   size_t slot = find_live_subscription(registry, owner, topic_filter);
+  if (deliver_message != NULL)
+  {
+    /* The broker keeps one subscription per filter, with the latest identifier, so a second
+     * handler on the same wire filter could never be told apart from the first. */
+    for (size_t i = 0; i < count; ++i)
+    {
+      if (i != slot && subscription_takes_messages(&registry->entries[i])
+          && subscription_filters_match(session, registry->entries[i].topic_filter, topic_filter))
+      {
+        AZ_IOT_LOG_ERRORF(
+            AZ_IOT_LOG_COMPONENT_CONNECTION,
+            "cannot register '%s': '%s' already has a message handler",
+            topic_filter,
+            registry->entries[i].topic_filter);
+        return AZ_IOT_ERR_ALREADY_INITIALIZED;
+      }
+    }
+  }
   if (slot != count && registry->entries[slot].qos == qos)
   {
+    registry->entries[slot].deliver_message = deliver_message;
+    registry->entries[slot].message_handler = message_handler;
     /* Registered again after its SUBSCRIBE failed without a refusal: the next do_work() sends it
      * again, rather than waiting for the next session. */
     if (registry->entries[slot].state == AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBE_PENDING
@@ -465,6 +510,8 @@ az_iot_result az_iot_subscription_registry__add(
   s->profile = profile;
   s->failure_scope = failure_scope;
   s->on_result = on_result;
+  s->deliver_message = deliver_message;
+  s->message_handler = message_handler;
   s->suback_deadline_ms = 0;
   s->state = AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBE_PENDING;
 
@@ -554,26 +601,73 @@ size_t az_iot_subscription_registry__count_in_use(
   return count;
 }
 
-bool az_iot_subscription_registry__owner_filter_matches(
+/**
+ * @brief Deliver @p message to the handler of slot @p index if, at this call, the slot takes
+ *        messages and its filter matches the topic.
+ * @return Whether it was delivered.
+ */
+static bool deliver_to_subscription(
     const az_iot_subscription_registry* registry,
-    const void* owner,
     const char* device_id,
-    const char* topic)
+    size_t index,
+    const az_iot_mqtt_message* message)
 {
-  for (size_t i = 0; i < registry->capacity; ++i)
+  const az_iot_connection_persistent_subscription* s = &registry->entries[index];
+  if (!subscription_takes_messages(s) || !subscription_matches_topic(s, device_id, message->topic))
   {
-    const az_iot_connection_persistent_subscription* s = &registry->entries[i];
-    char filter[AZ_IOT_PERSISTENT_SUB_TOPIC_MAX + AZ_IOT_DPS_DEVICE_ID_BUF];
-    if (subscription_is_live(s) && s->owner == owner
-        && az_iot_topic_template__expand(
-               s->topic_filter, device_id != NULL ? device_id : "", filter, sizeof(filter), NULL)
-            == AZ_IOT_OK
-        && az_iot_topic_filter__matches(filter, topic))
+    return false;
+  }
+  /* Copied first: the handler may withdraw or replace this very entry. */
+  az_iot_subscription_deliver_message_callback const deliver = s->deliver_message;
+  az_iot_subscription_message_handler const handler = s->message_handler;
+  deliver(message, handler);
+  return true;
+}
+
+size_t az_iot_subscription_registry__deliver_message(
+    const az_iot_subscription_registry* registry,
+    const char* device_id,
+    const az_iot_mqtt_message* message)
+{
+  const char* const id = device_id != NULL ? device_id : "";
+  if (message == NULL || message->topic == NULL)
+  {
+    return 0;
+  }
+  /* Copied first: a handler may run do_work(), and the message is the adapter's. */
+  uint32_t identifiers[AZ_IOT_MQTT_MAX_SUBSCRIPTION_IDENTIFIERS];
+  size_t const identifier_count
+      = message->subscription_identifier_count < AZ_IOT_MQTT_MAX_SUBSCRIPTION_IDENTIFIERS
+      ? message->subscription_identifier_count
+      : AZ_IOT_MQTT_MAX_SUBSCRIPTION_IDENTIFIERS;
+  memcpy(identifiers, message->subscription_identifiers, identifier_count * sizeof(uint32_t));
+
+  size_t delivered = 0;
+  if (identifier_count == 0)
+  {
+    /* The broker sent no identifier (none were sent, or it does not support them): every
+     * matching subscription gets the message. */
+    for (size_t i = 0; i < registry->capacity; ++i)
     {
-      return true;
+      delivered += deliver_to_subscription(registry, id, i, message) ? 1u : 0u;
+    }
+    return delivered;
+  }
+  for (size_t i = 0; i < identifier_count; ++i)
+  {
+    bool repeated = false;
+    for (size_t j = 0; j < i; ++j)
+    {
+      repeated = repeated || identifiers[j] == identifiers[i];
+    }
+    /* An identifier of no slot, or of one whose filter no longer matches, is from a withdrawn
+     * subscription or an earlier process. */
+    if (!repeated && identifiers[i] >= 1u && identifiers[i] <= registry->capacity)
+    {
+      delivered += deliver_to_subscription(registry, id, identifiers[i] - 1u, message) ? 1u : 0u;
     }
   }
-  return false;
+  return delivered;
 }
 
 /* A filter that cannot be sent costs what its refusal would: a FAILS_SESSION one fails the

@@ -916,6 +916,7 @@ typedef struct receive_record
 } receive_record;
 
 static receive_record g_received;
+static receive_record g_other; /* A second subscription's messages. */
 
 static void copy_or_flag(char* out, size_t out_size, const char* in, bool* was_null)
 {
@@ -992,15 +993,22 @@ static az_iot_mqttv5_custom_topic_client_options receive_options(void)
 {
   az_iot_mqttv5_custom_topic_client_options options
       = az_iot_mqttv5_custom_topic_client_options_default();
-  options.on_message = on_message;
   options.on_subscription = on_subscription;
   options.user_ctx = &g_received;
   return options;
 }
 
+/* Subscribes test->custom to @p filter, its messages recorded in g_received. */
+static az_iot_result subscribe_to(fixture* test, const char* filter, az_iot_mqtt_qos qos)
+{
+  return az_iot_mqttv5_custom_topic_client_subscribe(
+      &test->custom, filter, qos, on_message, &g_received);
+}
+
 static int setup_receive(void** state)
 {
   memset(&g_received, 0, sizeof(g_received));
+  memset(&g_other, 0, sizeof(g_other));
   fixture* test = (fixture*)calloc(1, sizeof(*test));
   assert_non_null(test);
 
@@ -1096,10 +1104,37 @@ static size_t calls_on(fixture* test, az_iot_mock_call_kind kind, const char* to
 
 static void subscribe_granted(fixture* test, const char* filter, const char* expanded)
 {
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, filter, AZ_IOT_MQTT_QOS_1),
-      AZ_IOT_OK);
+  assert_int_equal(subscribe_to(test, filter, AZ_IOT_MQTT_QOS_1), AZ_IOT_OK);
   ack(test, AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK, expanded, AZ_IOT_OK, 1, NULL);
+}
+
+/* The Subscription Identifier of the last SUBSCRIBE of @p topic. */
+static uint32_t identifier_of(fixture* test, const char* topic)
+{
+  for (size_t i = az_iot_mock_mqtt_client_call_count(test->mock); i > 0; --i)
+  {
+    const az_iot_mock_call* call = az_iot_mock_mqtt_client_call_at(test->mock, i - 1);
+    if (call->kind == AZ_IOT_MOCK_CALL_SUBSCRIBE && strcmp(call->topic, topic) == 0)
+    {
+      return call->subscription_identifier;
+    }
+  }
+  fail_msg("no SUBSCRIBE of '%s'", topic);
+  return 0;
+}
+
+static void inject_with_identifiers(
+    fixture* test,
+    const char* topic,
+    const uint32_t* identifiers,
+    size_t count)
+{
+  az_iot_mqtt_message message = { 0 };
+  message.topic = topic;
+  assert_true(count <= AZ_IOT_MQTT_MAX_SUBSCRIPTION_IDENTIFIERS);
+  memcpy(message.subscription_identifiers, identifiers, count * sizeof(uint32_t));
+  message.subscription_identifier_count = count;
+  inject_message(test, &message);
 }
 
 /* Drops the session and delivers the next one's CONNACK, with @p session_present. */
@@ -1124,7 +1159,7 @@ static void finish_presence(fixture* test)
 {
   ack(test, AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK, "ih/" DEVICE_ID "/dev/#", AZ_IOT_OK, 1, NULL);
 
-  const az_iot_mock_call* birth = find_publish(test, "ih/" DEVICE_ID "/srv/presence");
+  const az_iot_mock_call* birth = find_publish(test, "ih/" DEVICE_ID "/srv");
   assert_non_null(birth);
   az_iot_mqtt_user_property type = { "type", "birth-ack:1" };
   az_iot_mqtt_message message = { 0 };
@@ -1151,9 +1186,7 @@ static void subscribe_sends_the_filter_and_reports_the_grant(void** state)
   fixture* test = (fixture*)*state;
   open_v5(test);
 
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, FILTER, AZ_IOT_MQTT_QOS_1),
-      AZ_IOT_OK);
+  assert_int_equal(subscribe_to(test, FILTER, AZ_IOT_MQTT_QOS_1), AZ_IOT_OK);
   const az_iot_mock_call* sent
       = az_iot_mock_mqtt_client_last_of(test->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE);
   assert_non_null(sent);
@@ -1170,13 +1203,9 @@ static void subscribe_sends_the_filter_and_reports_the_grant(void** state)
 
   /* The same filter again at the same QoS sends nothing; another QoS is sent again. */
   az_iot_mock_mqtt_client_clear_calls(test->mock);
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, FILTER, AZ_IOT_MQTT_QOS_1),
-      AZ_IOT_OK);
+  assert_int_equal(subscribe_to(test, FILTER, AZ_IOT_MQTT_QOS_1), AZ_IOT_OK);
   assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_SUBSCRIBE, FILTER_EXPANDED), 0);
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, FILTER, AZ_IOT_MQTT_QOS_0),
-      AZ_IOT_OK);
+  assert_int_equal(subscribe_to(test, FILTER, AZ_IOT_MQTT_QOS_0), AZ_IOT_OK);
   assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_SUBSCRIBE, FILTER_EXPANDED), 1);
 }
 
@@ -1184,9 +1213,7 @@ static void subscribe_sends_the_filter_and_reports_the_grant(void** state)
 static void subscribe_before_open_is_sent_when_the_session_is_up(void** state)
 {
   fixture* test = (fixture*)*state;
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, FILTER, AZ_IOT_MQTT_QOS_1),
-      AZ_IOT_OK);
+  assert_int_equal(subscribe_to(test, FILTER, AZ_IOT_MQTT_QOS_1), AZ_IOT_OK);
   open_v5(test);
   assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_SUBSCRIBE, FILTER_EXPANDED), 1);
   ack(test, AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK, FILTER_EXPANDED, AZ_IOT_OK, 1, NULL);
@@ -1200,9 +1227,7 @@ static void a_refused_subscription_is_reported_and_not_restored(void** state)
   fixture* test = (fixture*)*state;
   open_v5(test);
   subscribe_granted(test, "granted/#", "granted/#");
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, "refused/#", AZ_IOT_MQTT_QOS_1),
-      AZ_IOT_OK);
+  assert_int_equal(subscribe_to(test, "refused/#", AZ_IOT_MQTT_QOS_1), AZ_IOT_OK);
   ack(test,
       AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK,
       "refused/#",
@@ -1238,16 +1263,12 @@ static void subscribing_again_after_a_failure_sends_the_subscribe_again(void** s
 {
   fixture* test = (fixture*)*state;
   open_v5(test);
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, FILTER, AZ_IOT_MQTT_QOS_1),
-      AZ_IOT_OK);
+  assert_int_equal(subscribe_to(test, FILTER, AZ_IOT_MQTT_QOS_1), AZ_IOT_OK);
   ack(test, AZ_IOT_MQTT_EVT_SUBSCRIBE_ACK, FILTER_EXPANDED, AZ_IOT_ERR_MQTT, 0, NULL);
   assert_int_equal(g_received.status, AZ_IOT_ERR_MQTT);
 
   az_iot_mock_mqtt_client_clear_calls(test->mock);
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, FILTER, AZ_IOT_MQTT_QOS_1),
-      AZ_IOT_OK);
+  assert_int_equal(subscribe_to(test, FILTER, AZ_IOT_MQTT_QOS_1), AZ_IOT_OK);
   assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_SUBSCRIBE, FILTER_EXPANDED), 0);
   pump(test);
   assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_SUBSCRIBE, FILTER_EXPANDED), 1);
@@ -1335,7 +1356,8 @@ static void a_message_reaches_the_app_with_its_properties(void** state)
   assert_string_equal(g_received.user_property, "");
 }
 
-/* Only topics a live filter of the client matches are delivered; never the SDK's own. */
+/* Only topics a live filter matches are delivered; never the SDK's own, even when named by an app
+ * subscription's identifier. Without identifiers, each matching filter gets the message. */
 static void only_messages_on_live_filters_are_delivered(void** state)
 {
   fixture* test = (fixture*)*state;
@@ -1344,17 +1366,19 @@ static void only_messages_on_live_filters_are_delivered(void** state)
   subscribe_granted(test, "$share/workers/jobs/+", "$share/workers/jobs/+");
 
   inject_on(test, "ih/" DEVICE_ID "/dev/unknown");
+  inject_with_identifiers(
+      test, "ih/" DEVICE_ID "/dev/unknown", (const uint32_t[]){ identifier_of(test, "#") }, 1);
   inject_on(test, "$other/x");
   assert_int_equal(g_received.messages, 0);
   inject_on(test, "jobs/1");
-  assert_int_equal(g_received.messages, 1);
+  assert_int_equal(g_received.messages, 2);
   assert_string_equal(g_received.topic, "jobs/1");
 
   assert_int_equal(az_iot_mqttv5_custom_topic_client_unsubscribe(&test->custom, "#"), AZ_IOT_OK);
   inject_on(test, "other/x");
-  assert_int_equal(g_received.messages, 1);
-  inject_on(test, "jobs/2");
   assert_int_equal(g_received.messages, 2);
+  inject_on(test, "jobs/2");
+  assert_int_equal(g_received.messages, 3);
 }
 
 /* unsubscribe() sends UNSUBSCRIBE with the device id; deinit() does it for every filter. */
@@ -1364,6 +1388,7 @@ static void unsubscribe_and_deinit_withdraw_filters(void** state)
   open_v5(test);
   subscribe_granted(test, FILTER, FILTER_EXPANDED);
   subscribe_granted(test, "other/+", "other/+");
+  uint32_t const other = identifier_of(test, "other/+");
 
   assert_int_equal(az_iot_mqttv5_custom_topic_client_unsubscribe(&test->custom, FILTER), AZ_IOT_OK);
   assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, FILTER_EXPANDED), 1);
@@ -1375,6 +1400,7 @@ static void unsubscribe_and_deinit_withdraw_filters(void** state)
   az_iot_mqttv5_custom_topic_client_deinit(&test->custom);
   assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, "other/+"), 1);
   inject_on(test, "other/x");
+  inject_with_identifiers(test, "other/x", (const uint32_t[]){ other }, 1);
   assert_int_equal(g_received.messages, 0);
 }
 
@@ -1407,25 +1433,20 @@ static void invalid_filters_are_rejected(void** state)
   };
   for (size_t i = 0; i < ARRAY_SIZE(invalid); ++i)
   {
-    assert_int_equal(
-        az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, invalid[i], AZ_IOT_MQTT_QOS_0),
-        AZ_IOT_ERR_INVALID_ARG);
+    assert_int_equal(subscribe_to(test, invalid[i], AZ_IOT_MQTT_QOS_0), AZ_IOT_ERR_INVALID_ARG);
   }
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, too_long, AZ_IOT_MQTT_QOS_0),
-      AZ_IOT_ERR_INVALID_ARG);
+  assert_int_equal(subscribe_to(test, too_long, AZ_IOT_MQTT_QOS_0), AZ_IOT_ERR_INVALID_ARG);
   too_long[AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_LEN] = '\0';
+  assert_int_equal(subscribe_to(test, too_long, AZ_IOT_MQTT_QOS_0), AZ_IOT_OK);
+  assert_int_equal(subscribe_to(test, "a", (az_iot_mqtt_qos)2), AZ_IOT_ERR_INVALID_ARG);
   assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, too_long, AZ_IOT_MQTT_QOS_0),
-      AZ_IOT_OK);
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, "a", (az_iot_mqtt_qos)2),
+      az_iot_mqttv5_custom_topic_client_subscribe(
+          NULL, "a", AZ_IOT_MQTT_QOS_0, on_message, &g_received),
       AZ_IOT_ERR_INVALID_ARG);
+  assert_int_equal(subscribe_to(test, NULL, AZ_IOT_MQTT_QOS_0), AZ_IOT_ERR_INVALID_ARG);
   assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(NULL, "a", AZ_IOT_MQTT_QOS_0),
-      AZ_IOT_ERR_INVALID_ARG);
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, NULL, AZ_IOT_MQTT_QOS_0),
+      az_iot_mqttv5_custom_topic_client_subscribe(
+          &test->custom, "a", AZ_IOT_MQTT_QOS_0, NULL, &g_received),
       AZ_IOT_ERR_INVALID_ARG);
 
   static const char* const valid[] = {
@@ -1439,36 +1460,216 @@ static void invalid_filters_are_rejected(void** state)
   };
   for (size_t i = 0; i < ARRAY_SIZE(valid); ++i)
   {
-    assert_int_equal(
-        az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, valid[i], AZ_IOT_MQTT_QOS_0),
-        AZ_IOT_OK);
+    assert_int_equal(subscribe_to(test, valid[i], AZ_IOT_MQTT_QOS_0), AZ_IOT_OK);
   }
 }
 
-/* Subscribing needs a client initialized with on_message; only one such client per connection. */
-static void receiving_needs_on_message_on_one_client(void** state)
+/* Another client on the same connection receives on its own subscriptions. */
+static void several_clients_receive_on_one_connection(void** state)
 {
   fixture* test = (fixture*)*state;
+  open_v5(test);
+  subscribe_granted(test, "a/#", "a/#");
   az_iot_mqttv5_custom_topic_client second;
-  const az_iot_mqttv5_custom_topic_client_options receiving = receive_options();
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_init(&second, &test->connection, &receiving),
-      AZ_IOT_ERR_ALREADY_INITIALIZED);
   assert_int_equal(
       az_iot_mqttv5_custom_topic_client_init(&second, &test->connection, NULL), AZ_IOT_OK);
   assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&second, "a", AZ_IOT_MQTT_QOS_0),
-      AZ_IOT_ERR_NOT_SUPPORTED);
-  az_iot_mqttv5_custom_topic_client_deinit(&second);
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&second, "a", AZ_IOT_MQTT_QOS_0),
-      AZ_IOT_ERR_NOT_SUPPORTED);
+      az_iot_mqttv5_custom_topic_client_subscribe(
+          &second, "b/#", AZ_IOT_MQTT_QOS_1, on_message, &g_other),
+      AZ_IOT_OK);
 
-  /* Once the receiving client is gone, another may receive. */
-  az_iot_mqttv5_custom_topic_client_deinit(&test->custom);
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_init(&second, &test->connection, &receiving), AZ_IOT_OK);
+  inject_on(test, "b/1");
+  assert_int_equal(g_received.messages, 0);
+  assert_int_equal(g_other.messages, 1);
+  inject_on(test, "a/1");
+  assert_int_equal(g_received.messages, 1);
+  assert_int_equal(g_other.messages, 1);
+
   az_iot_mqttv5_custom_topic_client_deinit(&second);
+  inject_on(test, "b/2");
+  assert_int_equal(g_other.messages, 1);
+}
+
+/* The SUBSCRIBE carries the identifier of its subscription; the SDK's own filters carry none. */
+static void each_subscription_is_sent_with_its_own_identifier(void** state)
+{
+  fixture* test = (fixture*)*state;
+  open_v5(test);
+  const az_iot_mock_call* presence
+      = az_iot_mock_mqtt_client_last_of(test->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE);
+  assert_non_null(presence);
+  assert_string_equal(presence->topic, "ih/" DEVICE_ID "/dev/#");
+  assert_int_equal(presence->subscription_identifier, 0);
+
+  subscribe_granted(test, "a/#", "a/#");
+  subscribe_granted(test, "a/+", "a/+");
+  uint32_t const hash = identifier_of(test, "a/#");
+  uint32_t const plus = identifier_of(test, "a/+");
+  assert_int_not_equal(hash, 0);
+  assert_int_not_equal(plus, 0);
+  assert_int_not_equal(hash, plus);
+
+  /* A new session sends the same one again. */
+  reconnect(test, false);
+  assert_int_equal(identifier_of(test, "a/#"), hash);
+  assert_int_equal(identifier_of(test, "a/+"), plus);
+}
+
+/* Overlapping filters each get the copies the broker sent for them, named by identifier. */
+static void overlapping_subscriptions_each_get_their_own_copy(void** state)
+{
+  fixture* test = (fixture*)*state;
+  open_v5(test);
+  subscribe_granted(test, "a/#", "a/#");
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_subscribe(
+          &test->custom, "a/+", AZ_IOT_MQTT_QOS_1, on_message, &g_other),
+      AZ_IOT_OK);
+  uint32_t const hash = identifier_of(test, "a/#");
+  uint32_t const plus = identifier_of(test, "a/+");
+
+  inject_with_identifiers(test, "a/x", (const uint32_t[]){ hash }, 1);
+  assert_int_equal(g_received.messages, 1);
+  assert_int_equal(g_other.messages, 0);
+  inject_with_identifiers(test, "a/x", (const uint32_t[]){ plus }, 1);
+  assert_int_equal(g_received.messages, 1);
+  assert_int_equal(g_other.messages, 1);
+
+  /* One copy for both (a broker may merge them): each once, even if named twice. */
+  inject_with_identifiers(test, "a/x", (const uint32_t[]){ plus, hash, plus }, 3);
+  assert_int_equal(g_received.messages, 2);
+  assert_int_equal(g_other.messages, 2);
+
+  /* Named but not matching the topic: dropped. */
+  inject_with_identifiers(test, "a/x/y", (const uint32_t[]){ plus }, 1);
+  assert_int_equal(g_other.messages, 2);
+
+  /* No identifiers (a broker without them): every matching subscription. */
+  inject_on(test, "a/x");
+  assert_int_equal(g_received.messages, 3);
+  assert_int_equal(g_other.messages, 3);
+}
+
+/* One handler per filter on the wire: another client, or another spelling, is refused. */
+static void a_filter_with_a_handler_is_not_taken_twice(void** state)
+{
+  fixture* test = (fixture*)*state;
+  open_v5(test);
+  subscribe_granted(test, FILTER, FILTER_EXPANDED);
+  az_iot_mqttv5_custom_topic_client second;
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_init(&second, &test->connection, NULL), AZ_IOT_OK);
+  az_iot_mock_mqtt_client_clear_calls(test->mock);
+
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_subscribe(
+          &second, FILTER, AZ_IOT_MQTT_QOS_1, on_message, &g_other),
+      AZ_IOT_ERR_ALREADY_INITIALIZED);
+  assert_int_equal(
+      subscribe_to(test, FILTER_EXPANDED, AZ_IOT_MQTT_QOS_1), AZ_IOT_ERR_ALREADY_INITIALIZED);
+  assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_SUBSCRIBE, FILTER_EXPANDED), 0);
+
+  /* Once withdrawn, the filter is free for another handler. */
+  assert_int_equal(az_iot_mqttv5_custom_topic_client_unsubscribe(&test->custom, FILTER), AZ_IOT_OK);
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_subscribe(
+          &second, FILTER_EXPANDED, AZ_IOT_MQTT_QOS_1, on_message, &g_other),
+      AZ_IOT_OK);
+  inject_with_identifiers(
+      test, "c/" DEVICE_ID "/cmd/x", (const uint32_t[]){ identifier_of(test, FILTER_EXPANDED) }, 1);
+  assert_int_equal(g_received.messages, 0);
+  assert_int_equal(g_other.messages, 1);
+  az_iot_mqttv5_custom_topic_client_deinit(&second);
+}
+
+/* Subscribing again replaces the handler; at the same QoS nothing is sent. */
+static void subscribing_again_replaces_the_handler(void** state)
+{
+  fixture* test = (fixture*)*state;
+  open_v5(test);
+  subscribe_granted(test, FILTER, FILTER_EXPANDED);
+  uint32_t const id = identifier_of(test, FILTER_EXPANDED);
+  az_iot_mock_mqtt_client_clear_calls(test->mock);
+
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_subscribe(
+          &test->custom, FILTER, AZ_IOT_MQTT_QOS_1, on_message, &g_other),
+      AZ_IOT_OK);
+  assert_int_equal(calls_on(test, AZ_IOT_MOCK_CALL_SUBSCRIBE, FILTER_EXPANDED), 0);
+  inject_with_identifiers(test, "c/" DEVICE_ID "/cmd/x", (const uint32_t[]){ id }, 1);
+  assert_int_equal(g_received.messages, 0);
+  assert_int_equal(g_other.messages, 1);
+}
+
+/* A copy the broker sent before an UNSUBSCRIBE is dropped, and so is one whose identifier now
+ * names a slot holding a filter that does not match. */
+static void late_and_stale_copies_are_dropped(void** state)
+{
+  fixture* test = (fixture*)*state;
+  open_v5(test);
+  subscribe_granted(test, "x/#", "x/#");
+  uint32_t const id = identifier_of(test, "x/#");
+  assert_int_equal(az_iot_mqttv5_custom_topic_client_unsubscribe(&test->custom, "x/#"), AZ_IOT_OK);
+  inject_with_identifiers(test, "x/1", (const uint32_t[]){ id }, 1);
+  assert_int_equal(g_received.messages, 0);
+
+  /* The slot is freed and taken by another filter, which gets the same identifier. */
+  ack(test, AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK, "x/#", AZ_IOT_OK, 0, NULL);
+  subscribe_granted(test, "y/#", "y/#");
+  assert_int_equal(identifier_of(test, "y/#"), id);
+  inject_with_identifiers(test, "x/2", (const uint32_t[]){ id }, 1);
+  assert_int_equal(g_received.messages, 0);
+  inject_with_identifiers(test, "y/1", (const uint32_t[]){ id }, 1);
+  assert_int_equal(g_received.messages, 1);
+
+  /* An identifier no slot has. */
+  inject_with_identifiers(test, "y/2", (const uint32_t[]){ 1000 }, 1);
+  assert_int_equal(g_received.messages, 1);
+}
+
+typedef struct unsubscribing_handler
+{
+  fixture* test;
+  int calls;
+} unsubscribing_handler;
+
+/* Unsubscribes both "a/#" and "a/+" at the first message. */
+static void unsubscribe_both(const az_iot_mqttv5_custom_topic_received_message* message, void* ctx)
+{
+  (void)message;
+  unsubscribing_handler* handler = (unsubscribing_handler*)ctx;
+  if (handler->calls++ == 0)
+  {
+    assert_int_equal(
+        az_iot_mqttv5_custom_topic_client_unsubscribe(&handler->test->custom, "a/#"), AZ_IOT_OK);
+    assert_int_equal(
+        az_iot_mqttv5_custom_topic_client_unsubscribe(&handler->test->custom, "a/+"), AZ_IOT_OK);
+  }
+}
+
+/* A handler may unsubscribe during delivery: a subscription withdrawn by then gets nothing. */
+static void a_handler_may_unsubscribe_during_delivery(void** state)
+{
+  fixture* test = (fixture*)*state;
+  open_v5(test);
+  unsubscribing_handler first = { test, 0 };
+  unsubscribing_handler second = { test, 0 };
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_subscribe(
+          &test->custom, "a/#", AZ_IOT_MQTT_QOS_1, unsubscribe_both, &first),
+      AZ_IOT_OK);
+  assert_int_equal(
+      az_iot_mqttv5_custom_topic_client_subscribe(
+          &test->custom, "a/+", AZ_IOT_MQTT_QOS_1, unsubscribe_both, &second),
+      AZ_IOT_OK);
+  uint32_t const hash = identifier_of(test, "a/#");
+  uint32_t const plus = identifier_of(test, "a/+");
+
+  inject_with_identifiers(test, "a/x", (const uint32_t[]){ hash, plus }, 2);
+  assert_int_equal(first.calls, 1);
+  assert_int_equal(second.calls, 0);
+  inject_on(test, "a/x");
+  assert_int_equal(first.calls + second.calls, 1);
 }
 
 /* The broker's per-session limits: 49 filters, 10 of them shared. Re-subscribing one already held
@@ -1480,37 +1681,23 @@ static void subscriptions_are_limited_as_the_broker_does(void** state)
   for (int i = 0; i < AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SHARED_SUBSCRIPTIONS; ++i)
   {
     (void)snprintf(filter, sizeof(filter), "$share/g/s%d", i);
-    assert_int_equal(
-        az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, filter, AZ_IOT_MQTT_QOS_0),
-        AZ_IOT_OK);
+    assert_int_equal(subscribe_to(test, filter, AZ_IOT_MQTT_QOS_0), AZ_IOT_OK);
   }
   assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(
-          &test->custom, "$share/g/over", AZ_IOT_MQTT_QOS_0),
-      AZ_IOT_ERR_NOT_ENOUGH_SPACE);
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, "$share/g/s0", AZ_IOT_MQTT_QOS_1),
-      AZ_IOT_OK);
+      subscribe_to(test, "$share/g/over", AZ_IOT_MQTT_QOS_0), AZ_IOT_ERR_NOT_ENOUGH_SPACE);
+  assert_int_equal(subscribe_to(test, "$share/g/s0", AZ_IOT_MQTT_QOS_1), AZ_IOT_OK);
 
   for (int i = AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SHARED_SUBSCRIPTIONS;
        i < AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SUBSCRIPTIONS;
        ++i)
   {
     (void)snprintf(filter, sizeof(filter), "t%d", i);
-    assert_int_equal(
-        az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, filter, AZ_IOT_MQTT_QOS_0),
-        AZ_IOT_OK);
+    assert_int_equal(subscribe_to(test, filter, AZ_IOT_MQTT_QOS_0), AZ_IOT_OK);
   }
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, "over", AZ_IOT_MQTT_QOS_0),
-      AZ_IOT_ERR_NOT_ENOUGH_SPACE);
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, "t20", AZ_IOT_MQTT_QOS_1),
-      AZ_IOT_OK);
+  assert_int_equal(subscribe_to(test, "over", AZ_IOT_MQTT_QOS_0), AZ_IOT_ERR_NOT_ENOUGH_SPACE);
+  assert_int_equal(subscribe_to(test, "t20", AZ_IOT_MQTT_QOS_1), AZ_IOT_OK);
   assert_int_equal(az_iot_mqttv5_custom_topic_client_unsubscribe(&test->custom, "t20"), AZ_IOT_OK);
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, "over", AZ_IOT_MQTT_QOS_0),
-      AZ_IOT_OK);
+  assert_int_equal(subscribe_to(test, "over", AZ_IOT_MQTT_QOS_0), AZ_IOT_OK);
 }
 
 /* A filter whose UNSUBSCRIBE the broker has not acknowledged may still be held, so it counts
@@ -1523,23 +1710,17 @@ static void an_unacknowledged_unsubscribe_still_counts_against_the_limit(void** 
   for (int i = 0; i < AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SUBSCRIPTIONS; ++i)
   {
     (void)snprintf(filter, sizeof(filter), "t%d", i);
-    assert_int_equal(
-        az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, filter, AZ_IOT_MQTT_QOS_0),
-        AZ_IOT_OK);
+    assert_int_equal(subscribe_to(test, filter, AZ_IOT_MQTT_QOS_0), AZ_IOT_OK);
   }
   az_iot_mock_mqtt_client_set_next_result(
       test->mock, AZ_IOT_MOCK_CALL_UNSUBSCRIBE, AZ_IOT_ERR_BUSY);
   assert_int_equal(az_iot_mqttv5_custom_topic_client_unsubscribe(&test->custom, "t0"), AZ_IOT_OK);
 
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, "other", AZ_IOT_MQTT_QOS_0),
-      AZ_IOT_ERR_NOT_ENOUGH_SPACE);
+  assert_int_equal(subscribe_to(test, "other", AZ_IOT_MQTT_QOS_0), AZ_IOT_ERR_NOT_ENOUGH_SPACE);
 
   pump(test);
   ack(test, AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK, "t0", AZ_IOT_OK, 0, NULL);
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, "other", AZ_IOT_MQTT_QOS_0),
-      AZ_IOT_OK);
+  assert_int_equal(subscribe_to(test, "other", AZ_IOT_MQTT_QOS_0), AZ_IOT_OK);
 }
 
 /* A filter withdrawn but not yet UNSUBACKed is reclaimed by registering it again, `{deviceId}`
@@ -1553,19 +1734,12 @@ static void reclaiming_a_withdrawn_filter_by_its_expansion_fits_at_the_limit(voi
   for (int i = 1; i < AZ_IOT_MQTTV5_CUSTOM_TOPIC_MAX_SUBSCRIPTIONS; ++i)
   {
     (void)snprintf(filter, sizeof(filter), "t%d", i);
-    assert_int_equal(
-        az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, filter, AZ_IOT_MQTT_QOS_0),
-        AZ_IOT_OK);
+    assert_int_equal(subscribe_to(test, filter, AZ_IOT_MQTT_QOS_0), AZ_IOT_OK);
   }
   assert_int_equal(az_iot_mqttv5_custom_topic_client_unsubscribe(&test->custom, FILTER), AZ_IOT_OK);
 
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(
-          &test->custom, FILTER_EXPANDED, AZ_IOT_MQTT_QOS_1),
-      AZ_IOT_OK);
-  assert_int_equal(
-      az_iot_mqttv5_custom_topic_client_subscribe(&test->custom, "other", AZ_IOT_MQTT_QOS_0),
-      AZ_IOT_ERR_NOT_ENOUGH_SPACE);
+  assert_int_equal(subscribe_to(test, FILTER_EXPANDED, AZ_IOT_MQTT_QOS_1), AZ_IOT_OK);
+  assert_int_equal(subscribe_to(test, "other", AZ_IOT_MQTT_QOS_0), AZ_IOT_ERR_NOT_ENOUGH_SPACE);
 }
 
 /* An UNSUBSCRIBE the broker keeps refusing is given up: the app is told, and the filter no longer
@@ -1689,7 +1863,18 @@ int main(void)
         unsubscribe_and_deinit_withdraw_filters, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(invalid_filters_are_rejected, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
-        receiving_needs_on_message_on_one_client, setup_receive, teardown),
+        several_clients_receive_on_one_connection, setup_receive, teardown),
+    cmocka_unit_test_setup_teardown(
+        each_subscription_is_sent_with_its_own_identifier, setup_receive, teardown),
+    cmocka_unit_test_setup_teardown(
+        overlapping_subscriptions_each_get_their_own_copy, setup_receive, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_filter_with_a_handler_is_not_taken_twice, setup_receive, teardown),
+    cmocka_unit_test_setup_teardown(
+        subscribing_again_replaces_the_handler, setup_receive, teardown),
+    cmocka_unit_test_setup_teardown(late_and_stale_copies_are_dropped, setup_receive, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_handler_may_unsubscribe_during_delivery, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
         subscriptions_are_limited_as_the_broker_does, setup_receive, teardown),
     cmocka_unit_test_setup_teardown(
