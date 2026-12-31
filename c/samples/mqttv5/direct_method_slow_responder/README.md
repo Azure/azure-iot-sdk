@@ -13,8 +13,8 @@ about 2 seconds **after** the handler returned, for work that does not fit insid
 - The MQTT adapter builds an MQTT 3.1.1 client for DPS, then an MQTT 5 one for the hub, in turn in one workspace.
 - Builds its client before `open()`: an mqttv5 client records the generation it needs instead of reading it from a live connection.
 - The handler keeps the request (a struct copy, nothing allocated) and returns; the pump loop answers later. `method_name` and `payload` do not outlive the handler, so the payload is copied out. A payload larger than that copy (256 bytes) is answered 413 at once.
-- The method is declared with the time it needs (3 s). A caller whose timeout cannot cover it is refused `INSUFFICIENT_TIME` at the probe, before its arguments are sent.
-- While one invocation is held, the probe handler answers `DEVICE_BUSY`, so the next caller is turned away before its arguments are sent.
+- The method is declared with the time it needs (3 s). A caller whose timeout is shorter is answered `INSUFFICIENT_TIME` by the SDK.
+- The client holds one invocation at a time (`limits.max_concurrent_invocations = 1`), so while one is held the SDK answers the next caller `DEVICE_BUSY`.
 - Platforms: Linux and Windows.
 
 ## Service requirements
@@ -86,7 +86,6 @@ Runs about 60 seconds, then closes. Exit code 0 when the hub connection was reac
 
 ```
 Connected. Listening for 'slowEcho' invocations (~60s)...
-probe for method 'slowEcho', caller waits 30 second(s) for a result
 method 'slowEcho' invoked, answering in ~2000 ms
 ```
 
@@ -104,6 +103,6 @@ method 'slowEcho' invoked, answering in ~2000 ms
 | What | Code |
 | --- | --- |
 | MQTT adapter and the workspace it builds each MQTT client in | `mqtt_adapter` (`az_iot_paho_get_adapter()`; az_mqtt: `az_iot_az_mqtt_get_adapter()`), `mqtt_limits`, `mqtt_workspace`; sizes in [`sample_utils.h`](../../common/sample_utils.h) |
-| Declare the method with its time budget | `az_iot_mqttv5_direct_method_client_register_method()` |
-| Busy probe | `on_probe()` |
+| Declare the method with the time it needs | `az_iot_mqttv5_direct_method_client_register_method()` |
+| One invocation at a time | `.limits = { .max_concurrent_invocations = 1 }`, `AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_WORKSPACE_SIZE()` |
 | Keep the request; answer from the pump | `on_slow_echo()`, `deferred_pump()` |

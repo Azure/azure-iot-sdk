@@ -22,10 +22,11 @@
  *   - MQTTv3 never learns the caller's timeout. The device sets its own with
  *     set_response_timeout(), and a caller who cannot wait is only told 429
  *     after its arguments arrived.
- *   - MQTTv5 carries the caller's budget. The method is declared WITH THE TIME IT
- *     NEEDS, so a caller whose timeout cannot cover it is refused at the probe;
- *     and while one invocation is held, the probe answers DEVICE_BUSY -- both
- *     before the arguments are sent.
+ *   - MQTTv5 carries the caller's timeout. The method is declared WITH THE TIME
+ *     IT NEEDS, so a caller whose timeout is shorter is answered
+ *     INSUFFICIENT_TIME; and with limits.max_concurrent_invocations = 1, a
+ *     caller arriving while one invocation is held is answered DEVICE_BUSY --
+ *     both by the SDK, without running the handler.
  *
  * Runs ~60 seconds once connected and, like unified/telemetry, builds for an assumed
  * generation before open() and rebuilds when DPS assigns the other one --
@@ -216,9 +217,9 @@ static void on_slow_echo(
       method_name ? method_name : "(null)",
       (unsigned)SLOW_ECHO_WORK_MS);
 
-  /* This sample holds one at a time. The MQTTv5 probe declines while one is held,
-   * but two probes can both be accepted before either execute arrives, so this
-   * branch is needed on both generations. */
+  /* This sample holds one at a time. MQTTv5 never gets here with one held: its
+   * client takes one invocation at a time and answers DEVICE_BUSY itself. MQTTv3
+   * has no such limit, so this branch is for it. */
   if (ctx->deferred.pending)
   {
     (void)respond(ctx->state, request, STATUS_TRY_AGAIN_LATER, NULL, 0);
@@ -262,22 +263,6 @@ static void on_method_mqttv3(
       &ctx->state->mqttv3, request, STATUS_NOT_FOUND, NULL, 0);
 }
 
-/* MQTTv5 only: saying busy at the probe spares the caller a wasted argument
- * transfer. */
-static az_iot_mqttv5_direct_method_probe_result on_probe_mqttv5(
-    const az_iot_mqttv5_direct_method_probe* probe,
-    void* user_ctx)
-{
-  user_context* ctx = (user_context*)user_ctx;
-  printf(
-      "probe for method '%s', caller waits %u second(s) for a result\n",
-      probe->method_name,
-      (unsigned)probe->response_timeout_seconds);
-
-  return ctx->deferred.pending ? AZ_IOT_MQTTV5_DM_PROBE_REJECT_DEVICE_BUSY
-                               : AZ_IOT_MQTTV5_DM_PROBE_ACCEPT;
-}
-
 /* Driven from the pump loop. Measured on a clock rather than counted in pump
  * calls: do_work()'s timeout is an upper bound on an idle wait and it returns
  * early whenever there is traffic, so a pump count is not a duration. */
@@ -297,7 +282,14 @@ static void deferred_pump(user_context* ctx)
       STATUS_OK,
       ctx->deferred.payload,
       ctx->deferred.payload_len);
-  if (result != AZ_IOT_OK)
+  /* Nothing was sent and the request is still live: try again on a later pump. */
+  if (result == AZ_IOT_ERR_BUSY
+      || (result == AZ_IOT_ERR_NOT_CONNECTED
+          && ctx->state->profile == AZ_IOT_CONNECTION_PROFILE_MQTT_V5))
+  {
+    ctx->deferred.pending = 1;
+  }
+  else if (result != AZ_IOT_OK)
   {
     printf("deferred response was not sent: %s\n", az_iot_result_to_string(result));
   }
@@ -318,23 +310,19 @@ static az_iot_result clients_build(
           &s->mqttv5,
           &s->connection_client,
           &(az_iot_mqttv5_direct_method_client_options){
-              .workspace = s->methods_workspace, .workspace_size = sizeof(s->methods_workspace) });
+              .limits = { .max_concurrent_invocations = 1 },
+              .workspace = s->methods_workspace,
+              .workspace_size = sizeof(s->methods_workspace) });
       if (result != AZ_IOT_OK)
       {
         return result;
       }
       s->profile = profile;
       s->methods_initialized = 1;
-      /* Declared with the time the work needs, so a caller whose timeout cannot
-       * cover it is turned away at the probe. */
-      result = az_iot_mqttv5_direct_method_client_register_method(
+      /* Declared with the time the work needs, so a caller whose timeout is
+       * shorter is answered INSUFFICIENT_TIME. */
+      return az_iot_mqttv5_direct_method_client_register_method(
           &s->mqttv5, SLOW_ECHO_METHOD, SLOW_ECHO_SECONDS, on_slow_echo, ctx);
-      if (result == AZ_IOT_OK)
-      {
-        result = az_iot_mqttv5_direct_method_client_set_probe_handler(
-            &s->mqttv5, on_probe_mqttv5, ctx);
-      }
-      return result;
     case AZ_IOT_CONNECTION_PROFILE_MQTT_V3:
       /* Default limits: 0 fields. */
       result = az_iot_mqttv3_direct_method_client_init(

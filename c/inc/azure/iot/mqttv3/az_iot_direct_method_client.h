@@ -85,8 +85,8 @@ extern "C"
   {
     az_iot_direct_method_slot slot;
     /* When it stops being worth answering. Held here rather than on az_iot_direct_method_slot
-     * so mqttv5, which shares that type, does not carry storage for a timeout it derives from
-     * the exec budget instead. */
+     * so mqttv5, which shares that type, does not carry storage for a timeout it keeps
+     * elsewhere. */
     uint64_t expires_at_ms;
     /* seq of the last invocation of this entry that a session end (or a respond() refused
      * NOT_CONNECTED) took, so respond() on it says NOT_CONNECTED rather than INVALID_ARG. A later

@@ -30,7 +30,7 @@ run it, and what to expect.
 | [unified/esp32](unified/esp32/README.md) | ESP32 (ESP-IDF): telemetry, twin and a direct method, identity from the `esp_secure_cert` partition. Runs in QEMU too. |
 | [mqttv5/telemetry](mqttv5/telemetry/README.md) | Telemetry on an mqttv5 hub. |
 | [mqttv5/twin_get_patch](mqttv5/twin_get_patch/README.md) | Device twin on an mqttv5 hub. |
-| [mqttv5/direct_method_responder](mqttv5/direct_method_responder/README.md) | Direct methods on an mqttv5 hub, with a probe handler. |
+| [mqttv5/direct_method_responder](mqttv5/direct_method_responder/README.md) | Direct methods on an mqttv5 hub, answered from the handler. |
 | [mqttv5/direct_method_slow_responder](mqttv5/direct_method_slow_responder/README.md) | Direct methods answered later, on an mqttv5 hub. |
 | [mqttv5/custom_topic_publisher](mqttv5/custom_topic_publisher/README.md) | Publish to a custom topic on an mqttv5 hub. |
 | [authentication/dps_csr_managed](authentication/dps_csr_managed/README.md) | DPS issues an operational certificate from a CSR. |

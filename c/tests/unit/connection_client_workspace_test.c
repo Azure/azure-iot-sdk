@@ -388,25 +388,17 @@ static void the_mqttv3_sizing_example_holds_its_feature_clients_exactly(void** s
   assert_example_limits_are_exact(false, &limits);
 }
 
-/** @brief PUBACK slots an mqttv5 direct method client reserves at its default limits. */
-#define DEFAULT_RESERVED_PUBACKS     \
-  AZ_IOT_MQTTV5_DM_RESERVED_PUBACKS( \
-      AZ_IOT_MQTTV5_DIRECT_METHOD_CLIENT_DEFAULT_MAX_CONCURRENT_INVOCATIONS)
-
 static void the_mqttv5_sizing_example_holds_its_feature_clients_exactly(void** state)
 {
   (void)state;
   /* docs/client-configuration.md, "Sizing the limits": telemetry, direct methods, twin. The
-   * direct method client reserves DEFAULT_RESERVED_PUBACKS slots; 4 are left to share. */
-  const az_iot_connection_client_limits limits
-      = { DEFAULT_RESERVED_PUBACKS + 4u, 1, 1, 4, 1, 2, 2 };
+   * direct method client publishes its results at QoS 0 and reserves no PUBACK slot. */
+  const az_iot_connection_client_limits limits = { 4, 1, 1, 3, 1, 2, 2 };
   assert_example_limits_are_exact(true, &limits);
 
-  az_iot_connection_client_limits reserved_only = limits;
-  reserved_only.max_pending_publishes = DEFAULT_RESERVED_PUBACKS;
-  assert_true(example_device_connects(true, &reserved_only));
-  reserved_only.max_pending_publishes--;
-  assert_false(example_device_connects(true, &reserved_only));
+  az_iot_connection_client_limits one_pending = limits;
+  one_pending.max_pending_publishes = 1;
+  assert_true(example_device_connects(true, &one_pending));
 }
 
 int main(void)

@@ -7,7 +7,7 @@
  * @file
  * @brief MQTT v5 twin client.
  *
- * Device -> service on `ih/{id}/srv/twin`, service -> device on `ih/{id}/dev/twin`,
+ * Device -> service on `ih/{id}/srv`, service -> device on `ih/{id}/dev/twin`,
  * protobuf bodies (common/Protos/twin.proto) at QoS 0, message kind in the `type`
  * user property. GET and reported patch correlate on a per-request UUID;
  * twin-push and desired-patch carry the connection's birth nonce.
@@ -36,7 +36,7 @@
 
 #define TWIN_TOPIC_ROOT "ih/"
 #define TWIN_INBOUND_SUFFIX "/dev/twin"
-#define TWIN_OUTBOUND_SUFFIX "/srv/twin"
+#define TWIN_OUTBOUND_SUFFIX AZ_IOT_SERVICE_BOUND_TOPIC_SUFFIX
 
 /* Outbound `type` values carry the schema version; inbound ones are matched as
  * "<name>:" TWIN_SCHEMA_VERSION. */

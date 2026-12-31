@@ -114,8 +114,8 @@ extern "C"
      * @brief Fills @p out with @p len bytes from a cryptographically secure
      * random number generator. Optional.
      *
-     * The mqttv5 connection nonce, request correlation ids and direct method
-     * ready ids are drawn from it. When it is NULL or fails, they come from a
+     * The mqttv5 connection nonce and request correlation ids are drawn from
+     * it. When it is NULL or fails, they come from a
      * non-cryptographic generator seeded by the monotonic clock, which can
      * repeat its sequence after a reboot with deterministic timing.
      *

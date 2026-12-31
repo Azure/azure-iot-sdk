@@ -611,8 +611,8 @@ copts.trusted_ca.path = "ca.pem";         /* server trust, any credential */
 ## Crypto backend
 
 `crypto` supplies SHA-256, RS256 verification and secure random bytes to every feature that needs
-them: software updates, SAS key signing, and on mqttv5 the connection nonce, request correlation
-ids and direct method ready ids. Set it once:
+them: software updates, SAS key signing, and on mqttv5 the connection nonce and request correlation
+ids. Set it once:
 
 ```c
 copts.crypto = az_iot_crypto_openssl(); /* or az_iot_crypto_mbedtls() */
