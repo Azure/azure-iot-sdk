@@ -3438,6 +3438,113 @@ static void v5_subscription_identifier_is_omitted_when_the_server_has_none(void*
   az_iot_test_proxy_stop(proxy);
 }
 
+/* Writes a QoS 0 MQTT 5 PUBLISH of @p topic carrying @p ids as Subscription Identifier properties,
+ * in order, into @p out; returns its length. Every field stays under 128 bytes. */
+static size_t build_publish_with_identifiers(
+    uint8_t* out,
+    size_t cap,
+    const char* topic,
+    const uint32_t* ids,
+    size_t count)
+{
+  uint8_t props[64];
+  size_t props_len = 0;
+  for (size_t i = 0; i < count; ++i)
+  {
+    props[props_len++] = 0x0B;
+    uint32_t v = ids[i];
+    do
+    {
+      const uint8_t low_bits = (uint8_t)(v & 0x7Fu);
+      v >>= 7;
+      props[props_len++] = (uint8_t)(low_bits | (v != 0 ? 0x80u : 0u));
+    } while (v != 0);
+  }
+  const size_t topic_len = strlen(topic);
+  const size_t remaining = 2 + topic_len + 1 + props_len;
+  assert_true(remaining < 128 && props_len < 128 && 2 + remaining <= cap);
+  size_t n = 0;
+  out[n++] = 0x30;
+  out[n++] = (uint8_t)remaining;
+  out[n++] = 0;
+  out[n++] = (uint8_t)topic_len;
+  memcpy(&out[n], topic, topic_len);
+  n += topic_len;
+  out[n++] = (uint8_t)props_len;
+  memcpy(&out[n], props, props_len);
+  return n + props_len;
+}
+
+/* A message the broker sends for several overlapping subscriptions carries one identifier for each:
+ * the adapter keeps the first AZ_IOT_MQTT_MAX_SUBSCRIPTION_IDENTIFIERS (4) in wire order and drops
+ * the rest. The PUBLISHes are injected when the SUBACK passes, as a broker would not send five
+ * identifiers on demand. */
+static void v5_subscription_identifiers_keep_the_first_four_in_wire_order(void** state)
+{
+  (void)state;
+  static const char k_four_topic[] = "az_iot/conformance/ids/four";
+  static const char k_five_topic[] = "az_iot/conformance/ids/five";
+  /* Not sorted, and 1- to 4-byte Variable Byte Integers. */
+  static const uint32_t k_four[] = { 5, 200, 3, AZ_IOT_MQTT_SUBSCRIPTION_IDENTIFIER_MAX };
+  static const uint32_t k_five[] = { 9, 16384, 7, 6, 1 };
+
+  uint16_t proxy_port = 0;
+  az_iot_test_proxy* proxy = start_proxy(&proxy_port);
+  uint8_t four[96];
+  uint8_t five[96];
+  az_iot_test_proxy_rule inject_four = { 0 };
+  inject_four.dir = AZ_IOT_TEST_PROXY_B2C;
+  inject_four.on_packet = AZ_IOT_TEST_PROXY_PKT_SUBACK;
+  inject_four.action = AZ_IOT_TEST_PROXY_ACTION_INJECT;
+  inject_four.inject_dir = AZ_IOT_TEST_PROXY_B2C;
+  inject_four.bytes = four;
+  inject_four.bytes_len = build_publish_with_identifiers(
+      four, sizeof(four), k_four_topic, k_four, sizeof(k_four) / sizeof(k_four[0]));
+  az_iot_test_proxy_rule inject_five = inject_four;
+  inject_five.bytes = five;
+  inject_five.bytes_len = build_publish_with_identifiers(
+      five, sizeof(five), k_five_topic, k_five, sizeof(k_five) / sizeof(k_five[0]));
+  const int four_rule = az_iot_test_proxy_add_rule(proxy, &inject_four);
+  const int five_rule = az_iot_test_proxy_add_rule(proxy, &inject_five);
+  assert_true(four_rule >= 0 && five_rule >= 0);
+
+  char cid[64];
+  unique_client_id(cid, sizeof(cid), "az-iot-conf-v5ids4");
+  char filter[128];
+  snprintf(filter, sizeof(filter), "az_iot/conformance/%s", cid);
+
+  conf_recorder rec = { 0 };
+  az_iot_mqtt_client* c = make_client();
+  connect_via_proxy(c, &rec, cid, proxy_port);
+
+  uint16_t sub_pid = 0;
+  assert_int_equal(c->iface->subscribe(c, filter, AZ_IOT_MQTT_QOS_0, 0, &sub_pid), AZ_IOT_OK);
+  int i4 = -1;
+  int i5 = -1;
+  unsigned long const deadline = conf_now_ms() + k_step_timeout_ms;
+  while (((i4 = recorded_message_on(&rec, k_four_topic)) < 0
+          || (i5 = recorded_message_on(&rec, k_five_topic)) < 0)
+         && conf_now_ms() < deadline)
+  {
+    (void)c->iface->process_loop(c, 50);
+  }
+  assert_int_equal(az_iot_test_proxy_rule_hits(proxy, (size_t)four_rule), 1);
+  assert_int_equal(az_iot_test_proxy_rule_hits(proxy, (size_t)five_rule), 1);
+  assert_true(i4 >= 0 && i5 >= 0);
+
+  assert_int_equal(rec.subscription_identifier_counts[i4], 4);
+  assert_int_equal(rec.subscription_identifier_counts[i5], 4);
+  for (size_t k = 0; k < 4; ++k)
+  {
+    assert_int_equal(rec.subscription_identifiers[i4][k], k_four[k]);
+    assert_int_equal(rec.subscription_identifiers[i5][k], k_five[k]);
+  }
+
+  (void)c->iface->disconnect(c);
+  destroy_client(c);
+  az_iot_test_proxy_stop(proxy);
+}
+
 /* A v3.1.1 broker must never be sent v5 properties.
  *
  * DPS and MQTTv3 hubs are both v3.1.1, and the same typed message struct
@@ -4852,7 +4959,8 @@ int az_iot_conformance_run_with_options(
             cmocka_unit_test(v5_many_properties_from_the_server_are_all_surfaced),
             cmocka_unit_test(v5_session_present_from_connack_is_reported),
             cmocka_unit_test(v5_subscription_identifiers_are_sent_and_surfaced),
-            cmocka_unit_test(v5_subscription_identifier_is_omitted_when_the_server_has_none) };
+            cmocka_unit_test(v5_subscription_identifier_is_omitted_when_the_server_has_none),
+            cmocka_unit_test(v5_subscription_identifiers_keep_the_first_four_in_wire_order) };
     failed = CONF_RUN_GROUP(v5_tests);
   }
   else
