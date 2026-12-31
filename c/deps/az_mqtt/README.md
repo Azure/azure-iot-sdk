@@ -2,6 +2,9 @@
 
 Zero-allocation MQTT client libraries in C for embedded and constrained environments, built on
 the [Azure SDK for C](https://github.com/Azure/azure-sdk-for-c) span and platform abstractions.
+That repository is archived: the submodule `deps/azure-sdk-for-c` tracks its maintained copy on
+branch [`deps/azure-sdk-for-c`](https://github.com/Azure/azure-iot-sdk/tree/deps/azure-sdk-for-c)
+of [Azure/azure-iot-sdk](https://github.com/Azure/azure-iot-sdk).
 
 ## Libraries
 
