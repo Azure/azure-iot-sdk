@@ -226,6 +226,7 @@ struct az_mqtt5_client
     uint16_t server_topic_alias_maximum;
     uint8_t server_maximum_qos;
     bool server_retain_available;
+    bool server_subscription_identifier_available;
   } _internal;
 };
 
@@ -335,6 +336,22 @@ AZ_NODISCARD az_result az_mqtt5_client_subscribe(
     az_mqtt5_client* client,
     az_mqtt5_subscription const* subscriptions,
     int32_t subscription_count,
+    uint16_t* out_packet_id);
+
+/**
+ * @brief Subscribe to topic(s) with a Subscription Identifier (3.8.2.1.2), as
+ *        az_mqtt5_client_subscribe() otherwise.
+ * @param[in]  subscription_identifier 1 to 268,435,455: every PUBLISH sent for these subscriptions
+ *             carries it (in publish_data.subscription_identifiers). 0 for none.
+ * @retval AZ_ERROR_ARG As az_mqtt5_client_subscribe(), or @p subscription_identifier out of range.
+ * @retval AZ_MQTT_ERROR_NOT_SUPPORTED A non-zero @p subscription_identifier, and the server's
+ *         CONNACK said Subscription Identifier Available = 0.
+ */
+AZ_NODISCARD az_result az_mqtt5_client_subscribe_with_identifier(
+    az_mqtt5_client* client,
+    az_mqtt5_subscription const* subscriptions,
+    int32_t subscription_count,
+    int32_t subscription_identifier,
     uint16_t* out_packet_id);
 
 /**

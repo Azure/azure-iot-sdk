@@ -146,6 +146,8 @@ typedef struct queued_event
   size_t correlation_data_len;
   /* v5 Reason String (heap copy); evt.reason_string points here. */
   char* reason_string;
+  /* Successful v5 CONNACK: its Subscription Identifier Available (true when absent). */
+  bool subscription_identifiers_available;
   /* AZ_IOT_MQTT_EVT_PUBLISH_ACK of a publish: client non-NULL, and the event's packet id. */
   paho_publish_completion publish;
   struct queued_event* next;
@@ -188,6 +190,10 @@ struct paho_client
    * the session that asked for it. Unused on v3.1.1, which has no reason
    * codes. */
   uint8_t disconnect_reason_code;
+
+  /* From the session's CONNACK, set when its CONNECTED event is dispatched (application thread),
+   * so subscribe() reads it without a lock. */
+  bool subscription_identifiers_available;
 };
 
 static paho_client* paho_self(az_iot_mqtt_client* c) { return (paho_client*)c; }
@@ -603,6 +609,20 @@ static bool extract_v5_props(queued_event* n, MQTTAsync_message* msg)
   if (me)
   {
     n->msg.message_expiry_seconds = (uint32_t)me->value.integer4;
+  }
+
+  /* Subscription Identifiers: one property per matching subscription. */
+  for (int i = 0; n->msg.subscription_identifier_count < AZ_IOT_MQTT_MAX_SUBSCRIPTION_IDENTIFIERS;
+       i++)
+  {
+    MQTTProperty* si
+        = MQTTProperties_getPropertyAt(props, MQTTPROPERTY_CODE_SUBSCRIPTION_IDENTIFIER, i);
+    if (!si)
+    {
+      break;
+    }
+    n->msg.subscription_identifiers[n->msg.subscription_identifier_count++]
+        = (uint32_t)si->value.integer4;
   }
   return true;
 }
@@ -1041,6 +1061,13 @@ static void paho_connect_success5(void* context, MQTTAsync_successData5* respons
   n->evt.kind = AZ_IOT_MQTT_EVT_CONNECTED;
   n->evt.status = AZ_IOT_OK;
   n->evt.session_present = (response && response->alt.connect.sessionPresent) ? true : false;
+  /* Absent means available (MQTT 5 3.2.2.3.12). */
+  MQTTProperty const* identifiers_available = response
+      ? MQTTProperties_getPropertyAt(
+            &response->properties, MQTTPROPERTY_CODE_SUBSCRIPTION_IDENTIFIERS_AVAILABLE, 0)
+      : NULL;
+  n->subscription_identifiers_available
+      = identifiers_available == NULL || identifiers_available->value.byte != 0;
   q_push(m, n);
 }
 
@@ -1828,9 +1855,10 @@ static az_iot_result paho_iface_subscribe(
     az_iot_mqtt_client* self,
     const char* topic_filter,
     az_iot_mqtt_qos qos,
+    uint32_t subscription_identifier,
     uint16_t* out_packet_id)
 {
-  if (!self || !topic_filter)
+  if (!self || !topic_filter || subscription_identifier > AZ_IOT_MQTT_SUBSCRIPTION_IDENTIFIER_MAX)
   {
     return AZ_IOT_ERR_INVALID_ARG;
   }
@@ -1846,6 +1874,17 @@ static az_iot_result paho_iface_subscribe(
   {
     resp.onSuccess5 = paho_subscribe_success5;
     resp.onFailure5 = paho_subscribe_failure5;
+    if (subscription_identifier != 0 && m->subscription_identifiers_available)
+    {
+      MQTTProperty p;
+      p.identifier = MQTTPROPERTY_CODE_SUBSCRIPTION_IDENTIFIER;
+      p.value.integer4 = (unsigned int)subscription_identifier;
+      if (MQTTProperties_add(&resp.properties, &p) != 0)
+      {
+        MQTTProperties_free(&resp.properties);
+        return AZ_IOT_ERR_OUT_OF_MEMORY;
+      }
+    }
   }
   else
   {
@@ -1853,6 +1892,7 @@ static az_iot_result paho_iface_subscribe(
     resp.onFailure = paho_subscribe_failure;
   }
   int rc = MQTTAsync_subscribe(m->paho, topic_filter, (int)qos, &resp);
+  MQTTProperties_free(&resp.properties);
   if (out_packet_id)
   {
     *out_packet_id = (uint16_t)resp.token;
@@ -2075,6 +2115,10 @@ static bool paho_dispatch_queued_events(paho_client* m)
     if (n->publish.client != NULL)
     {
       n->evt.packet_id = n->publish.packet_id;
+    }
+    if (n->evt.kind == AZ_IOT_MQTT_EVT_CONNECTED && n->evt.status == AZ_IOT_OK)
+    {
+      m->subscription_identifiers_available = n->subscription_identifiers_available;
     }
     if (m->inbound_cb)
     {

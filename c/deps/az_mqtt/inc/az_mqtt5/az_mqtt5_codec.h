@@ -96,6 +96,20 @@ AZ_NODISCARD az_result az_mqtt5_codec_encode_subscribe(
     uint16_t packet_id);
 
 /**
+ * @brief Encode a SUBSCRIBE packet with a Subscription Identifier (3.8.2.1.2).
+ * @param[in]     subscription_identifier 1 to 268,435,455, carried by every PUBLISH these
+ *                subscriptions match; 0 for none (as az_mqtt5_codec_encode_subscribe()).
+ * @retval AZ_ERROR_ARG As az_mqtt5_codec_encode_subscribe(), or @p subscription_identifier out of
+ *         range.
+ */
+AZ_NODISCARD az_result az_mqtt5_codec_encode_subscribe_with_identifier(
+    az_span* dest,
+    az_mqtt5_subscription const* subs,
+    int32_t sub_count,
+    uint16_t packet_id,
+    int32_t subscription_identifier);
+
+/**
  * @brief Encode an UNSUBSCRIBE packet.
  * @retval AZ_ERROR_ARG A Topic Filter empty, with a misplaced wildcard or not valid UTF-8.
  */

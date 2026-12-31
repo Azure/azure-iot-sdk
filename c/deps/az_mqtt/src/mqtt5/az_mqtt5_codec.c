@@ -804,13 +804,31 @@ AZ_NODISCARD az_result az_mqtt5_codec_encode_subscribe(
     int32_t sub_count,
     uint16_t packet_id)
 {
+  return az_mqtt5_codec_encode_subscribe_with_identifier(dest, subs, sub_count, packet_id, 0);
+}
+
+AZ_NODISCARD az_result az_mqtt5_codec_encode_subscribe_with_identifier(
+    az_span* dest,
+    az_mqtt5_subscription const* subs,
+    int32_t sub_count,
+    uint16_t packet_id,
+    int32_t subscription_identifier)
+{
   _az_PRECONDITION_NOT_NULL(dest);
   _az_PRECONDITION_NOT_NULL(subs);
   _az_PRECONDITION(sub_count > 0);
 
+  // 3.8.2.1.2: 1 to 268,435,455; 0 is a Protocol Error, so it stands for "none" here.
+  if (subscription_identifier < 0 || subscription_identifier > _AZ_MQTT_VBI_MAX)
+  {
+    return AZ_ERROR_ARG;
+  }
+  int32_t const properties_length
+      = subscription_identifier == 0 ? 0 : 1 + _az_mqtt_vbi_size(subscription_identifier);
+
   // Calculate remaining length
   int32_t remaining = 2; // Packet ID
-  remaining += 1; // Property Length (0 = no properties)
+  remaining += 1 + properties_length; // Property Length (below 128) and properties
 
   for (int32_t i = 0; i < sub_count; i++)
   {
@@ -838,8 +856,16 @@ AZ_NODISCARD az_result az_mqtt5_codec_encode_subscribe(
   if (az_result_failed(rc))
     return rc;
 
-  // Properties (none)
-  rc = _az_mqtt_write_byte(dest, 0);
+  // Properties
+  rc = _az_mqtt_write_byte(dest, (uint8_t)properties_length);
+  if (az_result_succeeded(rc) && subscription_identifier != 0)
+  {
+    rc = _az_mqtt_write_byte(dest, AZ_MQTT5_PROPERTY_SUBSCRIPTION_IDENTIFIER);
+    if (az_result_succeeded(rc))
+    {
+      rc = _az_mqtt_write_vbi(dest, subscription_identifier);
+    }
+  }
   if (az_result_failed(rc))
     return rc;
 

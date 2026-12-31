@@ -2,6 +2,9 @@
 
 Zero-allocation MQTT client libraries in C for embedded and constrained environments, built on
 the [Azure SDK for C](https://github.com/Azure/azure-sdk-for-c) span and platform abstractions.
+That repository is archived: the submodule `deps/azure-sdk-for-c` tracks its maintained copy on
+branch [`deps/azure-sdk-for-c`](https://github.com/Azure/azure-iot-sdk/tree/deps/azure-sdk-for-c)
+of [Azure/azure-iot-sdk](https://github.com/Azure/azure-iot-sdk).
 
 ## Libraries
 
@@ -143,6 +146,9 @@ The repository root is also an ESP-IDF component (options in [Kconfig](Kconfig))
   an acknowledgement above it closes the session with that result). A received packet above the
   client's own `connect_options.maximum_packet_size` (when non-zero) closes the session with
   `AZ_MQTT_ERROR_PACKET_TOO_LARGE`, after a best-effort DISCONNECT 0x95 (Packet too large).
+- mqttv5: `az_mqtt5_client_subscribe_with_identifier()` sends a Subscription Identifier (1 to
+  268,435,455), carried back in `publish_data.subscription_identifiers`. It fails with
+  `AZ_MQTT_ERROR_NOT_SUPPORTED` when the server's CONNACK said Subscription Identifier Available = 0.
 - CMake:
   - targets: `az_mqtt::mqttv5` / `az_mqtt::mqttv3` (were `az_mqtt5::client` / `az_mqtt3::client`);
   - options: `AZ_MQTT_*` (were `AZ_MQTT5_*` / `AZ_MQTT3_*`).
