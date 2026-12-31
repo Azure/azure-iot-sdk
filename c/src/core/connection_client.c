@@ -9074,18 +9074,6 @@ void az_iot_connection_client__gen_uuid(
   gen_uuid_v4(client, out);
 }
 
-void az_iot_connection_client__random_bytes(
-    az_iot_connection_client* client,
-    uint8_t* out,
-    size_t len)
-{
-  if (!client || !out)
-  {
-    return;
-  }
-  fill_random_bytes(client, out, len);
-}
-
 az_iot_result az_iot_connection_client__presence_nonce(
     const az_iot_connection_client* client,
     uint8_t out[AZ_IOT_CORRELATION_UUID_LEN])
