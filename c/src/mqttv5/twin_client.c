@@ -352,12 +352,17 @@ static void complete_twin_request(
         : AZ_IOT_ERR_NOT_ENOUGH_SPACE;
     return;
   }
+  /* Desired patches may have been lost with the subscription: whichever request found it, the
+   * snapshot is fetched again once it is granted again (request_pending_snapshot()). */
+  if (resubscribed && TI(t).desired_handler)
+  {
+    TI(t).desired_catch_up_pending = true;
+  }
   if (request.kind == TWIN_PENDING_SNAPSHOT)
   {
-    /* After a re-SUBSCRIBE, sent again on the next TICK; otherwise re-requested on the next
-     * desired event or reconnect. */
+    /* Without a re-SUBSCRIBE (now or by an earlier request), re-requested on the next desired event
+     * or reconnect. */
     AZ_IOT_LOG_WARN(AZ_IOT_LOG_COMPONENT_MQTTV5_TWIN, "the desired-snapshot GET went unanswered");
-    TI(t).desired_catch_up_pending = resubscribed;
     return;
   }
   report_twin_request(
@@ -521,11 +526,13 @@ static void request_snapshot_if_behind(az_iot_mqttv5_twin_client* t)
   }
 }
 
-/** @brief TICK: issue a snapshot an earlier call could not. @return Whether the client is still
+/** @brief TICK: issue a snapshot an earlier call could not, once `dev/#` is granted (again after
+ *         a recheck: connection spec section 2, rule 3). @return Whether the client is still
  *         initialized: a callback the submission runs may deinitialize it. */
 static bool request_pending_snapshot(az_iot_mqttv5_twin_client* t)
 {
-  if (!TI(t).desired_catch_up_pending || !az_iot_connection_client__is_connected(TI(t).conn))
+  if (!TI(t).desired_catch_up_pending || !az_iot_connection_client__is_connected(TI(t).conn)
+      || !az_iot_connection_client__device_bound_subscription_granted(TI(t).conn))
   {
     return true;
   }
@@ -1184,10 +1191,10 @@ az_iot_result az_iot_mqttv5_twin_client_set_desired_handler(
   }
   TI(twin).desired_handler = cb;
   TI(twin).desired_handler_ctx = user_ctx;
-  /* A new or resumed handler holds nothing yet. */
+  /* A new or resumed handler holds nothing yet: fetch the snapshot (now if connected). */
   TI(twin).desired_properties_device_version = 0;
   TI(twin).desired_snapshot_required = false;
-  request_snapshot_if_behind(twin);
+  request_snapshot(twin);
   return AZ_IOT_OK;
 }
 

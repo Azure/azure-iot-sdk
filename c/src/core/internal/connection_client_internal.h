@@ -141,11 +141,19 @@ extern "C"
    *
    * @param[in,out] client The client.
    * @return true when the SUBSCRIBE is sent again (now, or by the next do_work() when the
-   *         adapter is busy): the caller sends its request again now. false when no recheck
-   *         applies. A SUBSCRIBE that cannot be written ends the session.
+   *         adapter is busy): the caller sends its request again once
+   *         az_iot_connection_client__device_bound_subscription_granted() is true. false when no
+   *         recheck applies. A SUBSCRIBE that cannot be written ends the session.
    */
   bool az_iot_connection_client__recheck_device_bound_subscription(
       az_iot_connection_client* client);
+
+  /**
+   * @brief Whether `ih/{device_id}/dev/#` is granted: false while its SUBSCRIBE, after CONNACK or a
+   * recheck, awaits the SUBACK that grants it.
+   */
+  bool az_iot_connection_client__device_bound_subscription_granted(
+      const az_iot_connection_client* client);
 
   /**
    * @brief Whether @p deadline had passed when the current do_work() pass began. Input that pass

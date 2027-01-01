@@ -55,6 +55,9 @@ extern "C"
     AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_SETTLED,
     /** The broker refused a FAILS_SESSION filter: the connection must fail the session. */
     AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_REQUIRED_REFUSED,
+    /** A FAILS_SESSION filter's SUBACK came after its deadline: it is left awaiting its ack, so
+     *  the overdue check fails the session. */
+    AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_LATE,
   } az_iot_subscription_registry_ack_outcome;
 
   /** @brief Make @p registry empty, over @p capacity zeroed slots in @p entries, which the
@@ -181,11 +184,15 @@ extern "C"
    *
    * A FAILS_SELF owner is told the outcome. A refused FAILS_SELF filter is dropped; any other
    * failure of one keeps it pending for the next write pass.
+   *
+   * @param[in] pass_started_ms When the caller's do_work() pass began: an ack whose deadline had
+   * passed by then is late. Acks dispatched later in a pass that began in time are in time.
    */
   az_iot_subscription_registry_ack_outcome az_iot_subscription_registry__settle_subscribe_ack(
       az_iot_subscription_registry* registry,
       const az_iot_subscription_registry_session* session,
-      const az_iot_mqtt_event* ack);
+      const az_iot_mqtt_event* ack,
+      uint64_t pass_started_ms);
 
   /**
    * @brief Apply an UNSUBACK to the withdrawn filter awaiting it.

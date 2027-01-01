@@ -5055,10 +5055,18 @@ static void begin_feature_subscriptions(az_iot_connection_client* c)
 static bool settle_subscribe_ack(az_iot_connection_client* c, const az_iot_mqtt_event* ack)
 {
   az_iot_subscription_registry_session const session = subscription_session_of(c);
-  switch (az_iot_subscription_registry__settle_subscribe_ack(&c->subscriptions, &session, ack))
+  switch (az_iot_subscription_registry__settle_subscribe_ack(
+      &c->subscriptions, &session, ack, c->do_work_pass_started_ms))
   {
     case AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_UNTRACKED:
       return false;
+    case AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_LATE:
+      /* A miss: the overdue check after this process_loop() ends the session. */
+      AZ_IOT_LOG_DEBUGF(
+          AZ_IOT_LOG_COMPONENT_CONNECTION,
+          "SUBACK for packet id %u ignored: its timeout expired",
+          (unsigned)ack->packet_id);
+      return true;
     case AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_REQUIRED_REFUSED:
       /* When the session is already failing or being closed, this ack belongs to an ending
        * session: it must not replace that failure or its detail. */
@@ -6360,6 +6368,17 @@ static void process_sas_token_request(az_iot_connection_client* c)
 }
 
 /**
+ * @brief Whether FAILS_SESSION SUBACK deadlines apply: to a hub session coming up or up, not
+ * after close(), which waits for the peer's DISCONNECT instead.
+ */
+static bool required_subscription_acks_are_timed(const az_iot_connection_client* c)
+{
+  return !c->user_close
+      && (c->state[AZ_IOT_CONN_SCOPE_HUB] == AZ_IOT_CONN_STATE_CONNECTING
+          || c->state[AZ_IOT_CONN_SCOPE_HUB] == AZ_IOT_CONN_STATE_CONNECTED);
+}
+
+/**
  * @brief @p timeout_ms, capped so a process_loop() wait ends by the next
  * connection deadline: a session's SAS token renewal, a planned hub session
  * end's settle and disconnect bounds, the gated SUBACKs' timeout, an open
@@ -6427,8 +6446,9 @@ static uint32_t limit_wait_to_connection_deadlines(az_iot_connection_client* c, 
     remaining = unix_left < remaining ? unix_left : remaining;
   }
   remaining = planned_end_left < remaining ? planned_end_left : remaining;
-  uint64_t const suback_deadline_ms
-      = az_iot_subscription_registry__earliest_required_ack_deadline(&c->subscriptions);
+  uint64_t const suback_deadline_ms = required_subscription_acks_are_timed(c)
+      ? az_iot_subscription_registry__earliest_required_ack_deadline(&c->subscriptions)
+      : 0;
   if (suback_deadline_ms != 0)
   {
     uint64_t const suback_left = suback_deadline_ms > now ? suback_deadline_ms - now : 0;
@@ -8201,9 +8221,7 @@ static az_iot_result do_work_pass(az_iot_connection_client* client, uint32_t tim
    * Only for a session that is coming up or up, and not after close(): close() moves to
    * DISCONNECTING but tears down only when the peer's DISCONNECT arrives, and the deadline must not
    * fault a connection that is shutting down cleanly. */
-  if (!client->user_close
-      && (client->state[AZ_IOT_CONN_SCOPE_HUB] == AZ_IOT_CONN_STATE_CONNECTING
-          || client->state[AZ_IOT_CONN_SCOPE_HUB] == AZ_IOT_CONN_STATE_CONNECTED)
+  if (required_subscription_acks_are_timed(client)
       && az_iot_subscription_registry__required_ack_overdue(&client->subscriptions))
   {
     az_iot_subscription_registry__stop_session(&client->subscriptions);
@@ -8651,6 +8669,14 @@ bool az_iot_connection_client__recheck_device_bound_subscription(az_iot_connecti
       "request timed out on a resumed session; re-subscribing " DEVICE_BOUND_FILTER);
   write_pending_subscriptions(client);
   return true;
+}
+
+bool az_iot_connection_client__device_bound_subscription_granted(
+    const az_iot_connection_client* client)
+{
+  return client
+      && az_iot_subscription_registry__is_subscribed(
+             &client->subscriptions, &client->device_bound_subscription, DEVICE_BOUND_FILTER);
 }
 
 void az_iot_connection_client__expire_suback_deadlines(az_iot_connection_client* client)

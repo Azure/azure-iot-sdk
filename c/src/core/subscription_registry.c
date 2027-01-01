@@ -772,7 +772,8 @@ bool az_iot_subscription_registry__subscribe_again(
 az_iot_subscription_registry_ack_outcome az_iot_subscription_registry__settle_subscribe_ack(
     az_iot_subscription_registry* registry,
     const az_iot_subscription_registry_session* session,
-    const az_iot_mqtt_event* ack)
+    const az_iot_mqtt_event* ack,
+    uint64_t pass_started_ms)
 {
   size_t i = 0;
   while (i < registry->capacity
@@ -786,6 +787,10 @@ az_iot_subscription_registry_ack_outcome az_iot_subscription_registry__settle_su
     return AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_UNTRACKED;
   }
   az_iot_connection_persistent_subscription* s = &registry->entries[i];
+  if (s->suback_deadline_ms != 0 && pass_started_ms >= s->suback_deadline_ms)
+  {
+    return AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_LATE;
+  }
   const bool gated = s->failure_scope == AZ_IOT_SUBSCRIPTION_FAILS_SESSION;
   size_t const reason_string_len = ack->reason_string != NULL ? ack->reason_string_len : 0;
   s->suback_deadline_ms = 0;
