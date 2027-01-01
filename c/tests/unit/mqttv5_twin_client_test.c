@@ -2612,6 +2612,39 @@ static void a_desired_patch_during_the_connect_get_is_applied_after_it(void** st
   assert_int_equal(count_gets(fx), 1);
 }
 
+/* An idle probe ahead of the handler raises the announced version too: an older answer to a GET
+ * already on the wire does not end the resync (twin spec 4.3 rules 1, 8). */
+static void an_idle_probe_ahead_outlasts_an_older_get_answer(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  enable_desired_updates(fx);
+  open_to_connected(fx);
+  desired_record rec = { 0 };
+  set_desired_in_sync(fx, &rec);
+  inject_desired(fx, 1, "{\"a\":1}");
+
+  get_record app = { 0 };
+  uint8_t corr[16];
+  issue_get(fx, &app, corr);
+  size_t const gets = count_gets(fx);
+  inject_desired(fx, 5, NULL);
+  assert_int_equal(count_gets(fx), gets); /* The probe's need joins the GET on the wire. */
+
+  /* TwinGetResponse { 1: desired_version = 2, 3: desired_payload } */
+  const uint8_t body[] = { 0x08, 0x02, 0x1A, 0x07, '{', '"', 's', '"', ':', '2', '}' };
+  inject_twin(fx, "twin-get-response:1", corr, body, sizeof(body));
+  assert_true(app.fired);
+  assert_int_equal(rec.version, 2);
+  assert_int_equal(count_gets(fx), gets + 1);
+
+  answer_last_get(fx, 5, "{\"s\":5}");
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
+  assert_int_equal(rec.version, 5);
+  inject_desired(fx, 6, "{}");
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH);
+  assert_int_equal(count_gets(fx), gets + 1);
+}
+
 /* A probe during a resync raises the announced version; GETs continue until the snapshot reaches
  * it (twin spec 4.3 rules 1, 8, 9). */
 static void a_probe_during_a_resync_fetches_until_its_version(void** state)
@@ -3978,6 +4011,8 @@ int main(void)
         a_desired_patch_during_the_connect_get_is_applied_after_it, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_probe_during_a_resync_fetches_until_its_version, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_idle_probe_ahead_outlasts_an_older_get_answer, setup, teardown),
     cmocka_unit_test_setup_teardown(a_gap_in_the_buffered_patches_fetches_again, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_full_desired_patch_buffer_is_dropped_and_fetched_again, setup, teardown),

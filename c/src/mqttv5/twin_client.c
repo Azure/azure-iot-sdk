@@ -1366,33 +1366,26 @@ static bool on_desired_patch(az_iot_mqttv5_twin_client* t, const az_iot_mqtt_mes
   {
     return true;
   }
-  uint64_t const applied = TI(t).desired_version;
-  if (TI(t).desired_resyncing)
+  if (!TI(t).desired_resyncing)
   {
-    if (has_payload)
+    uint64_t const applied = TI(t).desired_version;
+    if (version <= applied)
     {
-      buffer_desired_patch(t, version, patch, patch_len);
+      return true;
     }
-    else
+    if (has_payload && version == applied + 1u)
     {
-      raise_desired_announced_version(t, version);
+      return deliver_desired(t, AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH, version, patch, patch_len);
     }
+    TI(t).desired_resyncing = true;
   }
-  else if (version <= applied)
+  if (has_payload)
   {
-    return true;
-  }
-  else if (has_payload && version == applied + 1u)
-  {
-    return deliver_desired(t, AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH, version, patch, patch_len);
+    buffer_desired_patch(t, version, patch, patch_len);
   }
   else
   {
-    if (has_payload)
-    {
-      buffer_desired_patch(t, version, patch, patch_len);
-    }
-    TI(t).desired_resyncing = true;
+    raise_desired_announced_version(t, version);
   }
   TI(t).work_pending = true;
   return true;
