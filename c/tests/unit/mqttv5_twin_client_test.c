@@ -2193,6 +2193,34 @@ static void a_snapshot_timeout_after_a_skipped_subscribe_is_sent_again(void** st
   expire_held_twin_requests(fx);
   assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
   assert_int_equal(az_iot_mock_mqtt_client_count_of(fx->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE), 1);
+  assert_int_equal(count_gets(fx), 1);
+  assert_true(az_iot_test_grant_pending_subscriptions(&fx->conn, fx->mock));
+  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
+  assert_int_equal(count_gets(fx), 2);
+}
+
+/* A re-SUBSCRIBE refused with BUSY is retried; the snapshot waits until dev/# is granted. */
+static void a_snapshot_waits_for_a_busy_resubscribe_to_be_granted(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  enable_desired_updates(fx);
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_connected(fx);
+  answer_last_get(fx, 5, "{\"s\":5}");
+  drop_session(fx);
+  assert_int_equal(az_iot_connection_client_open(&fx->conn), AZ_IOT_OK);
+  fx->mock = az_iot_mock_mqtt_adapter_last_client();
+  assert_true(az_iot_test_complete_mqttv5_connect_with_session_present(&fx->conn, fx->mock, true));
+  assert_int_equal(count_gets(fx), 1);
+
+  az_iot_mock_mqtt_client_set_next_result(fx->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE, AZ_IOT_ERR_BUSY);
+  expire_held_twin_requests(fx);
+  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
+  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
+  assert_int_equal(count_gets(fx), 1);
+
+  assert_true(az_iot_test_grant_pending_subscriptions(&fx->conn, fx->mock));
   assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
   assert_int_equal(count_gets(fx), 2);
 }
@@ -3363,6 +3391,9 @@ static void only_an_unanswered_request_rechecks_a_skipped_subscribe(void** state
   expire_wire_request_timeouts(fx);
   assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
   assert_int_equal(az_iot_mock_mqtt_client_count_of(fx->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE), 1);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 2);
+  assert_true(az_iot_test_grant_pending_subscriptions(&fx->conn, fx->mock));
+  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
   assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 3);
 }
 
@@ -4062,6 +4093,8 @@ int main(void)
         a_timeout_after_a_skipped_subscribe_resubscribes_once, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_snapshot_timeout_after_a_skipped_subscribe_is_sent_again, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_snapshot_waits_for_a_busy_resubscribe_to_be_granted, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_patch_while_disconnected_is_sent_once_connected, setup, teardown),
     cmocka_unit_test_setup_teardown(
