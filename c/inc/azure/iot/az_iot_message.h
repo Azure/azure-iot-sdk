@@ -321,8 +321,9 @@ extern "C"
    */
   typedef struct az_iot_twin_client_limits
   {
-    /** Twin requests (GET and reported patch) awaiting their answer. A request past it is
-     * refused with AZ_IOT_ERR_NOT_SUPPORTED. Default
+    /** Twin requests awaiting their answer: mqttv3 GETs and reported patches; mqttv5 application
+     * GETs only (one reported patch is held besides). A request past it is refused with
+     * AZ_IOT_ERR_NOT_SUPPORTED. Default
      * AZ_IOT_TWIN_CLIENT_DEFAULT_MAX_PENDING_REQUESTS (8), at most
      * AZ_IOT_TWIN_CLIENT_MAX_PENDING_REQUESTS_LIMIT (1024). */
     size_t max_pending_requests;

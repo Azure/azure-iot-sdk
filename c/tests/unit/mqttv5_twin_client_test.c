@@ -417,17 +417,36 @@ static void open_to_connected_with_versions(fixture* fx, uint8_t desired, uint8_
   learn_versions_from_a_get(fx, desired, reported);
 }
 
-/** @brief End the time limit of every twin request the tracker holds, without the clock. */
-static void expire_held_twin_requests(fixture* fx)
+/** @brief End the application time limit of every waiting GET, without the clock. */
+static void expire_get_waiters(fixture* fx)
 {
-  for (size_t i = 0; i < fx->twin._internal.tracked_message_count; ++i)
+  for (size_t i = 0; i < fx->twin._internal.max_pending_requests; ++i)
   {
-    if (fx->twin._internal.requests[i].kind != 0)
+    if (fx->twin._internal.waiters[i].in_use)
     {
-      az_iot_deadline__expire_now(
-          &fx->twin._internal.tracker._internal.entries[i]._internal.deadline);
+      az_iot_deadline__expire_now(&fx->twin._internal.waiters[i].deadline);
     }
   }
+}
+
+/** @brief End the resend timeout (twin spec 4.6) of each twin request on the wire. */
+static void expire_wire_request_timeouts(fixture* fx)
+{
+  if (fx->twin._internal.get.live)
+  {
+    az_iot_deadline__expire_now(&fx->twin._internal.get.resend_deadline);
+  }
+  if (fx->twin._internal.patch.live)
+  {
+    az_iot_deadline__expire_now(&fx->twin._internal.patch.resend_deadline);
+  }
+}
+
+/** @brief End every twin time limit: the GET waiters' and the wire requests'. */
+static void expire_held_twin_requests(fixture* fx)
+{
+  expire_get_waiters(fx);
+  expire_wire_request_timeouts(fx);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -473,20 +492,23 @@ static void get_publishes_a_conformant_request(void** state)
   assert_memory_equal(pub->payload, expect, sizeof(expect));
 }
 
-/* The correlation id is a fresh UUID per attempt, not a counter: two GETs must
- * not collide, or one response would complete the wrong request. */
+/* The correlation id is a fresh UUID per GET on the wire, not a counter: a late answer to an
+ * earlier GET must not complete a later one. */
 static void each_request_carries_a_distinct_correlation_id(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
 
   get_record first = { 0 };
-  get_record second = { 0 };
   uint8_t corr_a[16];
-  uint8_t corr_b[16];
   issue_get(fx, &first, corr_a);
-  issue_get(fx, &second, corr_b);
+  const uint8_t body[] = { 0x08, 0x01 };
+  inject_twin(fx, "twin-get-response:1", corr_a, body, sizeof(body));
+  assert_true(first.fired);
 
+  get_record second = { 0 };
+  uint8_t corr_b[16];
+  issue_get(fx, &second, corr_b);
   assert_memory_not_equal(corr_a, corr_b, sizeof(corr_a));
 
   /* It is also a well-formed v4 UUID, which is what the service expects. */
@@ -804,23 +826,110 @@ static void get_with_a_full_pending_table_is_rejected(void** state)
       az_iot_mqttv5_twin_client_get(&fx->twin, on_get, &overflow), AZ_IOT_ERR_NOT_SUPPORTED);
 }
 
+#define TWIN_GET_TYPE "twin-get:1"
+#define TWIN_PATCH_TYPE "twin-reported-patch:1"
+
+static const az_iot_mock_call* last_get(fixture* fx);
+static size_t count_gets(fixture* fx);
+
+/* Most recent twin publish of @p type on the current session's client, or NULL. */
+static const az_iot_mock_call* last_publish_of(fixture* fx, const char* type)
+{
+  size_t n = az_iot_mock_mqtt_client_call_count(fx->mock);
+  for (size_t i = n; i > 0; --i)
+  {
+    const az_iot_mock_call* c = az_iot_mock_mqtt_client_call_at(fx->mock, i - 1);
+    if (is_twin_request(c) && strcmp(c->user_type, type) == 0)
+    {
+      return c;
+    }
+  }
+  return NULL;
+}
+
+/* Twin publishes of @p type on the current session's client, refused ones included. */
+static size_t count_publishes_of(fixture* fx, const char* type)
+{
+  size_t count = 0;
+  size_t n = az_iot_mock_mqtt_client_call_count(fx->mock);
+  for (size_t i = 0; i < n; ++i)
+  {
+    const az_iot_mock_call* c = az_iot_mock_mqtt_client_call_at(fx->mock, i);
+    if (is_twin_request(c) && strcmp(c->user_type, type) == 0)
+    {
+      count++;
+    }
+  }
+  return count;
+}
+
+/* Copy the 16-byte correlation data of @p call to @p out. */
+static void copy_correlation(const az_iot_mock_call* call, uint8_t out[16])
+{
+  assert_non_null(call);
+  assert_int_equal(call->correlation_data_len, 16);
+  memcpy(out, call->correlation_data, 16);
+}
+
+static const uint8_t k_patch[] = "{\"x\":1}";
+
+/* Make the reported patch {"x":1}. */
+static void make_patch(fixture* fx, patch_record* rec)
+{
+  assert_int_equal(
+      az_iot_mqttv5_twin_client_patch_reported(
+          &fx->twin, k_patch, sizeof(k_patch) - 1, on_patch, rec),
+      AZ_IOT_OK);
+}
+
+/* The last patch publish is {"x":1} with @p if_match: ReportedPatch { 2: payload, 1: if_match },
+ * field 1 after the payload, which stays where it was framed. */
+static void assert_last_patch_is(fixture* fx, uint8_t if_match)
+{
+  const az_iot_mock_call* pub = last_publish_of(fx, TWIN_PATCH_TYPE);
+  assert_non_null(pub);
+  uint8_t expect[] = { 0x12, 0x07, '{', '"', 'x', '"', ':', '1', '}', 0x08, 0x00 };
+  expect[10] = if_match;
+  assert_int_equal(pub->payload_len, sizeof(expect));
+  assert_memory_equal(pub->payload, expect, sizeof(expect));
+}
+
+/* Answer the last patch with ReportedPatchResponse { 1: result, 2: version }. */
+static void answer_last_patch(fixture* fx, uint8_t result, uint8_t version)
+{
+  uint8_t corr[16];
+  copy_correlation(last_publish_of(fx, TWIN_PATCH_TYPE), corr);
+  uint8_t body[] = { 0x08, 0x00, 0x10, 0x00 };
+  body[1] = result;
+  body[3] = version;
+  inject_twin(fx, "twin-reported-patch-response:1", corr, body, sizeof(body));
+}
+
+/* Answer the last GET with TwinGetResponse { 1: desired, 2: reported } and no payloads. */
+static void answer_last_get_with_versions(fixture* fx, uint8_t desired, uint8_t reported)
+{
+  uint8_t corr[16];
+  copy_correlation(last_publish_of(fx, TWIN_GET_TYPE), corr);
+  uint8_t body[] = { 0x08, 0x00, 0x10, 0x00 };
+  body[1] = desired;
+  body[3] = reported;
+  inject_twin(fx, "twin-get-response:1", corr, body, sizeof(body));
+}
+
 /* ------------------------------------------------------------------------- */
 /* reported patch                                                            */
 /* ------------------------------------------------------------------------- */
 
-/* The patch is wrapped in ReportedPatch{if_match, payload}, with if_match
- * seeded from the last response that carried the reported version, so
- * optimistic concurrency works without the application tracking anything. */
+/* The patch is wrapped in ReportedPatch{if_match, payload}, with if_match the last reported
+ * version the client learned, so optimistic concurrency works without the application tracking
+ * anything. */
 static void patch_frames_if_match_from_the_last_reported_version(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected_with_versions(fx, 7, 9);
 
   patch_record rec = { 0 };
-  static const uint8_t patch[] = "{\"x\":1}";
-  assert_int_equal(
-      az_iot_mqttv5_twin_client_patch_reported(&fx->twin, patch, sizeof(patch) - 1, on_patch, &rec),
-      AZ_IOT_OK);
+  make_patch(fx, &rec);
 
   const az_iot_mock_call* pub = find_twin_request(fx->mock);
   assert_non_null(pub);
@@ -828,33 +937,27 @@ static void patch_frames_if_match_from_the_last_reported_version(void** state)
   assert_string_equal(pub->user_type, "twin-reported-patch:1");
   assert_string_equal(pub->content_type, "application/protobuf");
   assert_int_equal(pub->correlation_data_len, 16);
-
-  /* ReportedPatch { 1: if_match = 9 (the reported version), 2: payload }. */
-  const uint8_t expect[] = {
-    0x08, 0x09, 0x12, 0x07, '{', '"', 'x', '"', ':', '1', '}',
-  };
-  assert_int_equal(pub->payload_len, sizeof(expect));
-  assert_memory_equal(pub->payload, expect, sizeof(expect));
+  assert_last_patch_is(fx, 9);
 }
 
-/* With no authoritative version yet, if_match is 0 and proto3 omits it, so the
- * body is the payload field alone. */
-static void patch_without_a_known_version_omits_if_match(void** state)
+/* With no reported version yet, the client reads it first with a versions-only GET
+ * (SECTIONS_UNSPECIFIED, an empty body), then sends the patch with it: if_match is never 0. */
+static void patch_without_a_known_version_reads_it_first(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
 
   patch_record rec = { 0 };
-  static const uint8_t patch[] = "{\"x\":1}";
-  assert_int_equal(
-      az_iot_mqttv5_twin_client_patch_reported(&fx->twin, patch, sizeof(patch) - 1, on_patch, &rec),
-      AZ_IOT_OK);
+  make_patch(fx, &rec);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 0);
+  const az_iot_mock_call* get = last_publish_of(fx, TWIN_GET_TYPE);
+  assert_non_null(get);
+  assert_int_equal(get->payload_len, 0);
 
-  const az_iot_mock_call* pub = find_twin_request(fx->mock);
-  assert_non_null(pub);
-  const uint8_t expect[] = { 0x12, 0x07, '{', '"', 'x', '"', ':', '1', '}' };
-  assert_int_equal(pub->payload_len, sizeof(expect));
-  assert_memory_equal(pub->payload, expect, sizeof(expect));
+  answer_last_get_with_versions(fx, 0, 9);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 1);
+  assert_last_patch_is(fx, 9);
+  assert_false(rec.fired);
 }
 
 /* An accepted patch reports the verdict and the new authoritative version. */
@@ -883,46 +986,33 @@ static void a_patch_response_reports_the_verdict(void** state)
   assert_int_equal(rec.version, 10);
 }
 
-/* A rejected write is not a failed exchange: the status is OK and the verdict
- * carries the reason. It used to be indistinguishable from success. The client
- * adopts the version the service returned, so the retry is correct without the
- * application tracking versions itself. */
+/* VERSION_MISMATCH at a version that is neither if_match nor if_match + 1 is checked with a
+ * reported GET; the version it reads reaches the caller as the verdict, and the next patch
+ * carries it. */
 static void a_version_mismatch_reaches_the_caller_and_corrects_the_retry(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected_with_versions(fx, 7, 9);
 
   patch_record rec = { 0 };
-  static const uint8_t patch[] = "{\"x\":1}";
-  assert_int_equal(
-      az_iot_mqttv5_twin_client_patch_reported(&fx->twin, patch, sizeof(patch) - 1, on_patch, &rec),
-      AZ_IOT_OK);
-  const az_iot_mock_call* pub = find_twin_request(fx->mock);
-  uint8_t corr[16];
-  memcpy(corr, pub->correlation_data, sizeof(corr));
+  make_patch(fx, &rec);
+  answer_last_patch(fx, 2, 12);
+  assert_false(rec.fired);
+  assert_int_equal(count_gets(fx), 2);
+  const uint8_t reported_get[] = { 0x08, 0x02 };
+  assert_int_equal(last_get(fx)->payload_len, sizeof(reported_get));
+  assert_memory_equal(last_get(fx)->payload, reported_get, sizeof(reported_get));
 
-  /* ReportedPatchResponse { 1: result = VERSION_MISMATCH, 2: version = 12 } */
-  const uint8_t body[] = { 0x08, 0x02, 0x10, 0x0C };
-  inject_twin(fx, "twin-reported-patch-response:1", corr, body, sizeof(body));
-
+  answer_last_get_with_versions(fx, 7, 12);
   assert_true(rec.fired);
   assert_int_equal(rec.status, AZ_IOT_OK);
   assert_int_equal(rec.verdict, AZ_IOT_MQTTV5_TWIN_PATCH_VERSION_MISMATCH);
   assert_int_equal(rec.version, 12);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 1);
 
-  /* The retry carries the corrected if_match. */
   patch_record retry = { 0 };
-  assert_int_equal(
-      az_iot_mqttv5_twin_client_patch_reported(
-          &fx->twin, patch, sizeof(patch) - 1, on_patch, &retry),
-      AZ_IOT_OK);
-  const az_iot_mock_call* second = find_twin_request(fx->mock);
-  assert_non_null(second);
-  const uint8_t expect[] = {
-    0x08, 0x0C, 0x12, 0x07, '{', '"', 'x', '"', ':', '1', '}',
-  };
-  assert_int_equal(second->payload_len, sizeof(expect));
-  assert_memory_equal(second->payload, expect, sizeof(expect));
+  make_patch(fx, &retry);
+  assert_last_patch_is(fx, 12);
 }
 
 /* The SDK does not allocate, so without a buffer to frame the patch into there
@@ -1041,7 +1131,7 @@ static void patch_rejects_a_null_patch_with_a_length(void** state)
 static void an_empty_patch_is_publishable(void** state)
 {
   fixture* fx = (fixture*)*state;
-  open_to_connected(fx);
+  open_to_connected_with_versions(fx, 0, 9);
 
   patch_record rec = { 0 };
   assert_int_equal(
@@ -1049,7 +1139,7 @@ static void an_empty_patch_is_publishable(void** state)
 
   const az_iot_mock_call* pub = find_twin_request(fx->mock);
   assert_non_null(pub);
-  const uint8_t expect[] = { 0x12, 0x00 };
+  const uint8_t expect[] = { 0x12, 0x00, 0x08, 0x09 };
   assert_int_equal(pub->payload_len, sizeof(expect));
   assert_memory_equal(pub->payload, expect, sizeof(expect));
 }
@@ -1480,42 +1570,16 @@ static void the_largest_get_body_fits(void** state)
   assert_int_equal(last_get(fx)->payload_len, 24);
 }
 
-/* Patch reported and return the if_match it carried (0 when omitted). */
-static uint8_t patch_and_read_if_match(fixture* fx)
-{
-  /* No callback: the request outlives this frame. */
-  static const uint8_t patch[] = "{}";
-  assert_int_equal(
-      az_iot_mqttv5_twin_client_patch_reported(&fx->twin, patch, sizeof(patch) - 1, NULL, NULL),
-      AZ_IOT_OK);
-  const az_iot_mock_call* pub = find_twin_request(fx->mock);
-  assert_non_null(pub);
-  return (pub->payload[0] == 0x08) ? pub->payload[1] : 0;
-}
-
-/* Reported version 0 is authoritative (proto3 omits it on the wire). */
-static void a_reported_version_reset_to_zero_is_adopted(void** state)
+/* With no patch unacknowledged, a GET raises the reported version but never lowers it. */
+static void a_get_never_lowers_the_reported_version(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected_with_versions(fx, 0, 9);
-  assert_int_equal(patch_and_read_if_match(fx), 9);
+  learn_versions_from_a_get(fx, 0, 3);
 
-  /* GET response without reported_version: the service is at 0. */
-  get_record rec = { 0 };
-  uint8_t corr[16];
-  issue_get(fx, &rec, corr);
-  inject_twin(fx, "twin-get-response:1", corr, NULL, 0);
-  assert_int_equal(patch_and_read_if_match(fx), 0);
-
-  /* Patch response carrying version 0. */
-  learn_versions_from_a_get(fx, 0, 9);
-  assert_int_equal(patch_and_read_if_match(fx), 9);
-  const az_iot_mock_call* pub = find_twin_request(fx->mock);
-  uint8_t pcorr[16];
-  memcpy(pcorr, pub->correlation_data, sizeof(pcorr));
-  const uint8_t resp[] = { 0x08, 0x01 }; /* OK, version 0 */
-  inject_twin(fx, "twin-reported-patch-response:1", pcorr, resp, sizeof(resp));
-  assert_int_equal(patch_and_read_if_match(fx), 0);
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+  assert_last_patch_is(fx, 9);
 }
 
 /* A gap seen before hub CONNECTED is fetched once CONNECTED. */
@@ -1533,12 +1597,12 @@ static void a_gap_before_connected_is_fetched_once_connected(void** state)
   assert_int_equal(count_gets(fx), 1);
 }
 
-/* A refused GET publish keeps the request: the connection's next do_work() sends it again. A
- * refused reported patch is refused to the caller with AZ_IOT_ERR_BUSY and holds no slot. */
-static void a_refused_get_is_sent_again_and_a_refused_patch_is_busy(void** state)
+/* A publish the adapter refuses stays queued and is sent again, under the same correlation data,
+ * by the connection's next do_work(). A second patch is AZ_IOT_ERR_BUSY meanwhile. */
+static void a_refused_publish_is_sent_again_and_a_second_patch_is_busy(void** state)
 {
   fixture* fx = (fixture*)*state;
-  open_to_connected(fx);
+  open_to_connected_with_versions(fx, 0, 9);
 
   get_record rec = { 0 };
   az_iot_mock_mqtt_client_set_next_result(fx->mock, AZ_IOT_MOCK_CALL_PUBLISH, AZ_IOT_ERR_BUSY);
@@ -1550,21 +1614,24 @@ static void a_refused_get_is_sent_again_and_a_refused_patch_is_busy(void** state
   assert_true(rec.fired);
   assert_int_equal(rec.status, AZ_IOT_OK);
 
-  static const uint8_t patch[] = "{}";
-  patch_record refused = { 0 };
-  for (int i = 0; i < AZ_IOT_TWIN_CLIENT_DEFAULT_MAX_PENDING_REQUESTS + 1; ++i)
-  {
-    az_iot_mock_mqtt_client_set_next_result(fx->mock, AZ_IOT_MOCK_CALL_PUBLISH, AZ_IOT_ERR_BUSY);
-    assert_int_equal(
-        az_iot_mqttv5_twin_client_patch_reported(
-            &fx->twin, patch, sizeof(patch) - 1, on_patch, &refused),
-        AZ_IOT_ERR_BUSY);
-  }
-  assert_false(refused.fired);
+  patch_record patched = { 0 };
+  az_iot_mock_mqtt_client_set_next_result(fx->mock, AZ_IOT_MOCK_CALL_PUBLISH, AZ_IOT_ERR_BUSY);
+  make_patch(fx, &patched);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 1);
+  uint8_t refused[16];
+  copy_correlation(last_publish_of(fx, TWIN_PATCH_TYPE), refused);
+  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 2);
+  assert_memory_equal(
+      last_publish_of(fx, TWIN_PATCH_TYPE)->correlation_data, refused, sizeof(refused));
+
+  patch_record second = { 0 };
   assert_int_equal(
       az_iot_mqttv5_twin_client_patch_reported(
-          &fx->twin, patch, sizeof(patch) - 1, on_patch, &refused),
-      AZ_IOT_OK);
+          &fx->twin, k_patch, sizeof(k_patch) - 1, on_patch, &second),
+      AZ_IOT_ERR_BUSY);
+  assert_false(patched.fired);
+  assert_false(second.fired);
 }
 
 /* A refused snapshot publish stays in flight and is sent again, so it is still answered. */
@@ -1585,26 +1652,6 @@ static void a_refused_snapshot_publish_is_sent_again(void** state)
   answer_last_get(fx, 4, "{\"s\":4}");
   assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
   assert_int_equal(rec.version, 4);
-}
-
-/* An in-order patch while still behind (the fetch was lost) fetches again. */
-static void an_in_order_patch_while_behind_fetches_again(void** state)
-{
-  fixture* fx = (fixture*)*state;
-  open_to_connected(fx);
-  desired_record rec = { 0 };
-  set_desired(fx, &rec);
-
-  inject_desired(fx, 1, "{\"a\":1}");
-  inject_desired(fx, 4, "{}"); /* gap: GET */
-  expire_held_twin_requests(fx);
-  assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK); /* GET lost */
-  size_t before = count_gets(fx);
-
-  inject_desired(fx, 2, "{\"b\":2}");
-  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH);
-  assert_int_equal(rec.version, 2);
-  assert_int_equal(count_gets(fx), before + 1);
 }
 
 /* At desired version 0 the document is empty: a live handler has nothing to fetch. */
@@ -1688,23 +1735,6 @@ static void set_desired_handler_rejects_a_null_client(void** state)
 /* explicit if_match, options, timeouts                                      */
 /* ------------------------------------------------------------------------- */
 
-static void patch_reported_if_match_sends_the_given_version(void** state)
-{
-  fixture* fx = (fixture*)*state;
-  open_to_connected_with_versions(fx, 0, 9);
-
-  patch_record rec = { 0 };
-  static const uint8_t patch[] = "{}";
-  assert_int_equal(
-      az_iot_mqttv5_twin_client_patch_reported_if_match(
-          &fx->twin, 42, patch, sizeof(patch) - 1, on_patch, &rec),
-      AZ_IOT_OK);
-  const az_iot_mock_call* pub = find_twin_request(fx->mock);
-  const uint8_t expect[] = { 0x08, 0x2A, 0x12, 0x02, '{', '}' };
-  assert_int_equal(pub->payload_len, sizeof(expect));
-  assert_memory_equal(pub->payload, expect, sizeof(expect));
-}
-
 static void get_with_options_encodes_the_selector_and_filters(void** state)
 {
   fixture* fx = (fixture*)*state;
@@ -1755,9 +1785,10 @@ static void the_default_get_options_request_both_sections(void** state)
   assert_int_equal(opts.if_not_match_reported, 0);
 }
 
-/* An unanswered request completes once, with AZ_IOT_ERR_TIMEOUT; nothing is re-sent. Its time
- * limit is the configured request timeout, counted from the call. */
-static void an_unanswered_get_times_out_without_a_retry(void** state)
+/* An unanswered GET completes once, with AZ_IOT_ERR_TIMEOUT, at the configured request timeout
+ * counted from the call. The GET on the wire is then dropped, and a late answer changes
+ * nothing. */
+static void an_unanswered_get_times_out_for_the_application(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
@@ -1771,55 +1802,55 @@ static void an_unanswered_get_times_out_without_a_retry(void** state)
   issue_get(fx, &rec, corr);
   uint64_t const returned_before_ms = az_iot_time_mono_ms();
   assert_in_range(
-      fx->twin._internal.tracker._internal.entries[0]._internal.deadline._internal.at_ms,
+      fx->twin._internal.waiters[0].deadline._internal.at_ms,
       called_after_ms + request_timeout_ms,
       returned_before_ms + request_timeout_ms);
-  expire_held_twin_requests(fx);
+  expire_get_waiters(fx);
   assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
 
   assert_true(rec.fired);
   assert_int_equal(rec.status, AZ_IOT_ERR_TIMEOUT);
   assert_int_equal(count_gets(fx), 1);
+  assert_false(fx->twin._internal.get.live);
 
-  /* A late answer changes nothing. */
   rec.fired = false;
   const uint8_t body[] = { 0x08, 0x01 };
   inject_twin(fx, "twin-get-response:1", corr, body, sizeof(body));
   assert_false(rec.fired);
 }
 
-static void an_unanswered_patch_times_out_and_frees_its_slot(void** state)
+/* A patch has no application timeout: at its twin spec 4.6 timeout it is sent again, same
+ * if_match and payload, under new correlation data. An answer to the earlier send is dropped. */
+static void an_unanswered_patch_is_sent_again_at_its_timeout(void** state)
 {
   fixture* fx = (fixture*)*state;
-  open_to_connected(fx);
+  open_to_connected_with_versions(fx, 0, 9);
 
-  patch_record recs[AZ_IOT_TWIN_CLIENT_DEFAULT_MAX_PENDING_REQUESTS];
-  memset(recs, 0, sizeof(recs));
-  static const uint8_t patch[] = "{}";
-  for (int i = 0; i < AZ_IOT_TWIN_CLIENT_DEFAULT_MAX_PENDING_REQUESTS; ++i)
-  {
-    assert_int_equal(
-        az_iot_mqttv5_twin_client_patch_reported(
-            &fx->twin, patch, sizeof(patch) - 1, on_patch, &recs[i]),
-        AZ_IOT_OK);
-  }
-  expire_held_twin_requests(fx);
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+  uint8_t first[16];
+  copy_correlation(last_publish_of(fx, TWIN_PATCH_TYPE), first);
+
+  expire_wire_request_timeouts(fx);
   assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
-  for (int i = 0; i < AZ_IOT_TWIN_CLIENT_DEFAULT_MAX_PENDING_REQUESTS; ++i)
-  {
-    assert_int_equal(recs[i].status, AZ_IOT_ERR_TIMEOUT);
-    assert_false(recs[i].had_result);
-  }
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 2);
+  assert_last_patch_is(fx, 9);
+  assert_memory_not_equal(
+      last_publish_of(fx, TWIN_PATCH_TYPE)->correlation_data, first, sizeof(first));
+  assert_false(rec.fired);
 
-  patch_record again = { 0 };
-  assert_int_equal(
-      az_iot_mqttv5_twin_client_patch_reported(
-          &fx->twin, patch, sizeof(patch) - 1, on_patch, &again),
-      AZ_IOT_OK);
+  const uint8_t ok[] = { 0x08, 0x01, 0x10, 0x0A };
+  inject_twin(fx, "twin-reported-patch-response:1", first, ok, sizeof(ok));
+  assert_false(rec.fired);
+
+  answer_last_patch(fx, 1, 10);
+  assert_true(rec.fired);
+  assert_int_equal(rec.verdict, AZ_IOT_MQTTV5_TWIN_PATCH_OK);
+  assert_int_equal(rec.version, 10);
 }
 
-/* An expired snapshot is not re-sent on a timer; the next desired event re-requests. */
-static void an_unanswered_snapshot_is_re_requested_by_the_next_gap(void** state)
+/* An unanswered desired GET is sent again at its timeout, under new correlation data. */
+static void an_unanswered_desired_get_is_sent_again_at_its_timeout(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
@@ -1828,13 +1859,17 @@ static void an_unanswered_snapshot_is_re_requested_by_the_next_gap(void** state)
 
   inject_desired(fx, 3, "{}");
   assert_int_equal(count_gets(fx), 1);
-  expire_held_twin_requests(fx);
-  assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
-  assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
-  assert_int_equal(count_gets(fx), 1);
+  uint8_t first[16];
+  copy_correlation(last_get(fx), first);
 
-  inject_desired(fx, 4, "{}");
+  expire_wire_request_timeouts(fx);
+  assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
   assert_int_equal(count_gets(fx), 2);
+  assert_memory_not_equal(last_get(fx)->correlation_data, first, sizeof(first));
+
+  answer_last_get(fx, 3, "{\"s\":3}");
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
+  assert_int_equal(rec.version, 3);
 }
 
 static void set_request_timeout_and_do_work_reject_a_null_client(void** state)
@@ -1844,9 +1879,9 @@ static void set_request_timeout_and_do_work_reject_a_null_client(void** state)
   assert_int_equal(az_iot_mqttv5_twin_client_do_work(NULL), AZ_IOT_ERR_INVALID_ARG);
 }
 
-/* A session end leaves the snapshot in flight: it is sent again, under its id, on the next
- * session, and its answer is delivered. */
-static void a_session_end_resends_the_snapshot_on_the_next_session(void** state)
+/* A session end drops the GET in flight (twin spec 4.7): the next session sends a new one, under
+ * new correlation data, and an answer to the old one is dropped. */
+static void a_session_end_drops_the_desired_get(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
@@ -1854,12 +1889,15 @@ static void a_session_end_resends_the_snapshot_on_the_next_session(void** state)
   set_desired(fx, &rec);
   inject_desired(fx, 3, "{}");
   uint8_t first_corr[16];
-  memcpy(first_corr, last_get(fx)->correlation_data, sizeof(first_corr));
+  copy_correlation(last_get(fx), first_corr);
 
   reconnect(fx);
   assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
   assert_int_equal(count_gets(fx), 1);
-  assert_memory_equal(last_get(fx)->correlation_data, first_corr, sizeof(first_corr));
+  assert_memory_not_equal(last_get(fx)->correlation_data, first_corr, sizeof(first_corr));
+
+  const uint8_t stale[] = { 0x08, 0x03, 0x1A, 0x02, '{', '}' };
+  inject_twin(fx, "twin-get-response:1", first_corr, stale, sizeof(stale));
   assert_false(rec.fired);
 
   answer_last_get(fx, 3, "{\"s\":3}");
@@ -1868,9 +1906,9 @@ static void a_session_end_resends_the_snapshot_on_the_next_session(void** state)
 }
 
 /* A hub session ended for a provisioning session (a software update check) is
- * an ordinary session end: the snapshot stays in flight and is sent again, under
- * its id, by the hub session that reconnects afterwards. */
-static void a_session_ended_for_a_provisioning_session_resends_the_snapshot_after_reconnect(
+ * an ordinary session end: the desired GET is dropped, and the hub session that reconnects
+ * afterwards sends a new one. */
+static void a_session_ended_for_a_provisioning_session_sends_a_new_desired_get_after_reconnect(
     void** state)
 {
   fixture* fx = (fixture*)*state;
@@ -1909,7 +1947,7 @@ static void a_session_ended_for_a_provisioning_session_resends_the_snapshot_afte
   assert_non_null(find_subscribe(fx->mock, "ih/ut-device/dev/#"));
   assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
   assert_int_equal(count_gets(fx), 1);
-  assert_memory_equal(last_get(fx)->correlation_data, first_corr, sizeof(first_corr));
+  assert_memory_not_equal(last_get(fx)->correlation_data, first_corr, sizeof(first_corr));
   assert_false(rec.fired);
 
   answer_last_get(fx, 3, "{\"s\":3}");
@@ -1979,8 +2017,9 @@ static void concurrent_get_and_patch_correlate_independently(void** state)
 /* session end                                                               */
 /* ------------------------------------------------------------------------- */
 
-/* A GET unanswered when its session ends is sent again, under its id, on the next session. */
-static void a_pending_get_is_sent_again_on_the_next_session(void** state)
+/* A GET waiting when its session ends keeps waiting: the next session sends a new GET for it,
+ * under new correlation data, and an answer to the old one is dropped. */
+static void a_waiting_get_is_sent_again_on_the_next_session(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
@@ -1993,14 +2032,19 @@ static void a_pending_get_is_sent_again_on_the_next_session(void** state)
   assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
   assert_false(rec.fired);
   assert_int_equal(count_gets(fx), 1);
-  assert_memory_equal(last_get(fx)->correlation_data, corr, sizeof(corr));
+  assert_memory_not_equal(last_get(fx)->correlation_data, corr, sizeof(corr));
+
+  const uint8_t body[] = { 0x08, 0x01 };
+  inject_twin(fx, "twin-get-response:1", corr, body, sizeof(body));
+  assert_false(rec.fired);
 
   answer_last_get(fx, 1, NULL);
   assert_true(rec.fired);
   assert_int_equal(rec.status, AZ_IOT_OK);
 }
 
-static void every_pending_get_is_sent_again_not_just_the_first(void** state)
+/* Every GET waiting at a session end shares the one GET the next session sends. */
+static void every_waiting_get_shares_one_get_on_the_next_session(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
@@ -2014,10 +2058,12 @@ static void every_pending_get_is_sent_again_not_just_the_first(void** state)
 
   reconnect(fx);
   assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
-  assert_int_equal(count_gets(fx), AZ_IOT_TWIN_CLIENT_DEFAULT_MAX_PENDING_REQUESTS);
+  assert_int_equal(count_gets(fx), 1);
+  answer_last_get(fx, 1, NULL);
   for (int i = 0; i < AZ_IOT_TWIN_CLIENT_DEFAULT_MAX_PENDING_REQUESTS; ++i)
   {
-    assert_false(recs[i].fired);
+    assert_true(recs[i].fired);
+    assert_int_equal(recs[i].status, AZ_IOT_OK);
   }
 }
 
@@ -2103,23 +2149,28 @@ static void a_snapshot_timeout_after_a_skipped_subscribe_is_sent_again(void** st
   assert_int_equal(count_gets(fx), 2);
 }
 
-/* A reported patch while disconnected is refused and holds no slot. */
-static void a_patch_while_disconnected_is_refused(void** state)
+/* A patch made while disconnected is accepted and sent once connected; another one is BUSY until
+ * it is acknowledged. */
+static void a_patch_while_disconnected_is_sent_once_connected(void** state)
 {
   fixture* fx = (fixture*)*state;
-  open_to_connected(fx);
+  open_to_connected_with_versions(fx, 0, 9);
   drop_session(fx);
 
-  static const uint8_t patch[] = "{}";
   patch_record rec = { 0 };
-  for (int i = 0; i < AZ_IOT_TWIN_CLIENT_DEFAULT_MAX_PENDING_REQUESTS + 1; ++i)
-  {
-    assert_int_equal(
-        az_iot_mqttv5_twin_client_patch_reported(
-            &fx->twin, patch, sizeof(patch) - 1, on_patch, &rec),
-        AZ_IOT_ERR_NOT_CONNECTED);
-  }
-  assert_false(rec.fired);
+  make_patch(fx, &rec);
+  patch_record other = { 0 };
+  assert_int_equal(
+      az_iot_mqttv5_twin_client_patch_reported(
+          &fx->twin, k_patch, sizeof(k_patch) - 1, on_patch, &other),
+      AZ_IOT_ERR_BUSY);
+
+  reopen_hooked(fx, NULL);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 1);
+  assert_last_patch_is(fx, 9);
+  answer_last_patch(fx, 1, 10);
+  assert_true(rec.fired);
+  assert_false(other.fired);
 }
 
 /* Queue a GET whose first send is refused, and end its time limit: the next flush expires it. */
@@ -2157,7 +2208,7 @@ static void patch_from_get_callback(
 static void a_patch_from_a_callback_of_a_patch_call_keeps_the_outer_patch(void** state)
 {
   fixture* fx = (fixture*)*state;
-  open_to_connected(fx);
+  open_to_connected_with_versions(fx, 0, 9);
   nested_call call = { fx, false, AZ_IOT_OK };
   queue_an_expired_get(fx, patch_from_get_callback, &call);
 
@@ -2172,7 +2223,7 @@ static void a_patch_from_a_callback_of_a_patch_call_keeps_the_outer_patch(void**
       = az_iot_mock_mqtt_client_last_of(fx->mock, AZ_IOT_MOCK_CALL_PUBLISH);
   assert_non_null(sent);
   assert_string_equal(sent->user_type, "twin-reported-patch:1");
-  assert_int_equal(sent->payload_len, 2u + (sizeof(outer) - 1));
+  assert_int_equal(sent->payload_len, 2u + (sizeof(outer) - 1) + 2u);
   assert_memory_equal(sent->payload + 2, outer, sizeof(outer) - 1);
 }
 
@@ -2204,23 +2255,26 @@ static void a_client_deinitialized_by_a_callback_during_a_request_call(void** st
   assert_false(rec.fired);
 }
 
-/* A callback that deinitializes the client while an answered request is released: the answer is
- * not reported to a deinitialized client. */
+/* A GET callback that deinitializes the client while an answer is delivered: no other waiter is
+ * called on the deinitialized client. */
 static void a_client_deinitialized_by_a_callback_during_an_answer(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
-  get_record answered = { 0 };
-  uint8_t corr[16];
-  issue_get(fx, &answered, corr);
   nested_call call = { fx, false, AZ_IOT_OK };
-  queue_an_expired_get(fx, deinit_from_get_callback, &call);
+  assert_int_equal(
+      az_iot_mqttv5_twin_client_get(&fx->twin, deinit_from_get_callback, &call), AZ_IOT_OK);
+  get_record later = { 0 };
+  assert_int_equal(az_iot_mqttv5_twin_client_get(&fx->twin, on_get, &later), AZ_IOT_OK);
+  assert_int_equal(count_gets(fx), 1);
 
+  uint8_t corr[16];
+  copy_correlation(last_get(fx), corr);
   const uint8_t body[] = { 0x08, 0x01 };
   queue_twin_on(fx, TWIN_DEV_TOPIC, "twin-get-response:1", corr, 16u, body, sizeof(body));
   (void)az_iot_connection_client_do_work(&fx->conn, 0);
   assert_true(call.fired);
-  assert_false(answered.fired);
+  assert_false(later.fired);
 }
 
 static void count_puback(az_iot_result status, void* user_ctx)
@@ -2293,7 +2347,7 @@ static void replace_encode_buffer_from_get_callback(
 static void the_encode_buffer_cannot_be_replaced_during_a_patch_call(void** state)
 {
   fixture* fx = (fixture*)*state;
-  open_to_connected(fx);
+  open_to_connected_with_versions(fx, 0, 9);
   buffer_swap_call call = { fx, AZ_IOT_OK };
   queue_an_expired_get(fx, replace_encode_buffer_from_get_callback, &call);
 
@@ -2364,8 +2418,9 @@ static void set_desired_from_get_callback(
   set_desired(call->fx, call->rec);
 }
 
-/* A desired handler set from a callback a patch call runs gets its snapshot on a later TICK. */
-static void a_snapshot_refused_during_another_call_is_issued_on_a_later_tick(void** state)
+/* A desired handler set from a callback that a patch call runs: the patch's version read and the
+ * handler's snapshot share one GET, whose answer feeds both. */
+static void a_desired_handler_set_from_a_callback_shares_the_get_with_the_patch(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected_with_versions(fx, 3, 0);
@@ -2373,44 +2428,695 @@ static void a_snapshot_refused_during_another_call_is_issued_on_a_later_tick(voi
   desired_call call = { fx, &rec };
   queue_an_expired_get(fx, set_desired_from_get_callback, &call);
 
-  static const uint8_t patch[] = "{}";
   patch_record patched = { 0 };
-  assert_int_equal(
-      az_iot_mqttv5_twin_client_patch_reported(
-          &fx->twin, patch, sizeof(patch) - 1, on_patch, &patched),
-      AZ_IOT_OK);
-  size_t const before = count_gets(fx);
-  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
-  assert_int_equal(count_gets(fx), before + 1u);
-  answer_last_get(fx, 3, "{\"s\":3}");
+  make_patch(fx, &patched);
+  const uint8_t desired_get[] = { 0x08, 0x01 };
+  assert_int_equal(last_get(fx)->payload_len, sizeof(desired_get));
+  assert_memory_equal(last_get(fx)->payload, desired_get, sizeof(desired_get));
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 0);
+
+  uint8_t corr[16];
+  copy_correlation(last_get(fx), corr);
+  /* TwinGetResponse { 1: 3, 2: 9, 3: {"s":3} } */
+  const uint8_t body[] = { 0x08, 0x03, 0x10, 0x09, 0x1A, 0x07, '{', '"', 's', '"', ':', '3', '}' };
+  inject_twin(fx, "twin-get-response:1", corr, body, sizeof(body));
   assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
   assert_int_equal(rec.version, 3);
+  assert_last_patch_is(fx, 9);
 }
 
-/* A pending patch is failed too, and reports no verdict: the exchange never
- * completed, so there is nothing the service decided. */
-static void a_pending_patch_is_failed_with_no_verdict(void** state)
+/* A patch unacknowledged at a session end is kept (twin spec 4.7) and sent again on the next
+ * session, same if_match and payload, under new correlation data. */
+static void a_patch_unacknowledged_at_a_session_end_is_sent_again(void** state)
 {
   fixture* fx = (fixture*)*state;
-  open_to_connected(fx);
-
+  open_to_connected_with_versions(fx, 0, 9);
   patch_record rec = { 0 };
-  static const uint8_t patch[] = "{\"x\":1}";
-  assert_int_equal(
-      az_iot_mqttv5_twin_client_patch_reported(&fx->twin, patch, sizeof(patch) - 1, on_patch, &rec),
-      AZ_IOT_OK);
+  make_patch(fx, &rec);
+  uint8_t first[16];
+  copy_correlation(last_publish_of(fx, TWIN_PATCH_TYPE), first);
 
-  assert_true(az_iot_mock_mqtt_client_inject_disconnected(fx->mock));
-  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
+  reconnect(fx);
+  assert_false(rec.fired);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 1);
+  assert_last_patch_is(fx, 9);
+  assert_memory_not_equal(
+      last_publish_of(fx, TWIN_PATCH_TYPE)->correlation_data, first, sizeof(first));
 
+  const uint8_t ok[] = { 0x08, 0x01, 0x10, 0x0A };
+  inject_twin(fx, "twin-reported-patch-response:1", first, ok, sizeof(ok));
+  assert_false(rec.fired);
+  answer_last_patch(fx, 1, 10);
   assert_true(rec.fired);
-  assert_int_equal(rec.status, AZ_IOT_ERR_NOT_CONNECTED);
-  assert_false(rec.had_result);
+  assert_int_equal(rec.verdict, AZ_IOT_MQTTV5_TWIN_PATCH_OK);
 }
 
 /* ------------------------------------------------------------------------- */
 /* argument rejection and lifecycle                                          */
 /* ------------------------------------------------------------------------- */
+
+/* Jitter of 0: the twin spec 4.6 timeouts are exactly their bases. */
+static uint64_t no_jitter(void* context)
+{
+  (void)context;
+  return 0u;
+}
+
+/* Run the delivery tracker's connection observer before the twin's (they register the other way
+ * round), so an outcome reaches the twin before its own event does. */
+static void put_the_tracker_observer_first(fixture* fx)
+{
+  az_iot_connection_feature_observer* observers = fx->conn.feature_observers;
+  size_t twin_index = SIZE_MAX;
+  size_t tracker_index = SIZE_MAX;
+  for (size_t i = 0; i < fx->conn.opts.limits.max_feature_observers; ++i)
+  {
+    if (observers[i].user_ctx == &fx->twin)
+    {
+      twin_index = i;
+    }
+    else if (observers[i].user_ctx == &fx->twin._internal.tracker)
+    {
+      tracker_index = i;
+    }
+  }
+  assert_true(twin_index < tracker_index && tracker_index != SIZE_MAX);
+  az_iot_connection_feature_observer const twin_observer = observers[twin_index];
+  observers[twin_index] = observers[tracker_index];
+  observers[tracker_index] = twin_observer;
+}
+
+/* What DPS does on an assignment to another hub or device id: count it, then tell the
+ * IDENTITY_CHANGED observers in registration order. */
+static void announce_identity_change(az_iot_connection_client* conn)
+{
+  ++conn->identity_changes;
+  az_iot_connection_feature_event const event = { AZ_IOT_CONNECTION_FEATURE_EVENT_IDENTITY_CHANGED,
+                                                  NULL,
+                                                  AZ_IOT_CONNECTION_SESSION_END_LOST,
+                                                  NULL,
+                                                  NULL };
+  for (size_t i = 0; i < conn->opts.limits.max_feature_observers; ++i)
+  {
+    const az_iot_connection_feature_observer* observer = &conn->feature_observers[i];
+    if (observer->cb != NULL
+        && (observer->events & AZ_IOT_CONNECTION_FEATURE_EVENT_IDENTITY_CHANGED))
+    {
+      observer->cb(&event, observer->user_ctx);
+    }
+  }
+}
+
+/* Assert @p deadline ends @p delay_ms after a time in [@p from_ms, now]. */
+static void assert_deadline_after(
+    const az_iot_deadline* deadline,
+    uint64_t from_ms,
+    uint64_t delay_ms)
+{
+  assert_true(az_iot_deadline__is_set(deadline));
+  assert_in_range(deadline->_internal.at_ms, from_ms + delay_ms, az_iot_time_mono_ms() + delay_ms);
+}
+
+/* Fail the next publish on the current session's client with AZ_IOT_ERR_NOT_ENOUGH_SPACE. */
+static void refuse_the_next_publish_as_too_large(fixture* fx)
+{
+  az_iot_mock_mqtt_client_set_next_result(
+      fx->mock, AZ_IOT_MOCK_CALL_PUBLISH, AZ_IOT_ERR_NOT_ENOUGH_SPACE);
+}
+
+/* Reconnect with the twin observer first, or the tracker's. */
+static void reconnect_in_order(
+    fixture* fx,
+    bool tracker_first,
+    void (*before_connected)(fixture* fx))
+{
+  if (tracker_first)
+  {
+    put_the_tracker_observer_first(fx);
+  }
+  drop_session(fx);
+  reopen_hooked(fx, before_connected);
+}
+
+/* ------------------------------------------------------------------------- */
+/* one GET on the wire (twin spec 4.4, 9.1)                                  */
+/* ------------------------------------------------------------------------- */
+/* A GET the GET on the wire covers shares it, and each waiter sees only what it asked for. */
+static void a_get_covered_by_the_get_on_the_wire_shares_it(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected(fx);
+
+  get_record both = { 0 };
+  assert_int_equal(az_iot_mqttv5_twin_client_get(&fx->twin, on_get, &both), AZ_IOT_OK);
+  az_iot_mqttv5_twin_get_options desired_only = az_iot_mqttv5_twin_get_options_default();
+  desired_only.sections = AZ_IOT_MQTTV5_TWIN_SECTIONS_DESIRED;
+  get_record desired = { 0 };
+  assert_int_equal(
+      az_iot_mqttv5_twin_client_get_with_options(&fx->twin, &desired_only, on_get, &desired),
+      AZ_IOT_OK);
+  assert_int_equal(count_gets(fx), 1);
+
+  uint8_t corr[16];
+  copy_correlation(last_get(fx), corr);
+  /* TwinGetResponse { 1: 3, 2: 9, 3: {"d":3}, 4: {"r":9} } */
+  const uint8_t body[] = { 0x08, 0x03, 0x10, 0x09, 0x1A, 0x07, '{', '"', 'd', '"', ':',
+                           '3',  '}',  0x22, 0x07, '{',  '"',  'r', '"', ':', '9', '}' };
+  inject_twin(fx, "twin-get-response:1", corr, body, sizeof(body));
+  assert_true(both.fired);
+  assert_true(both.desired.has_payload);
+  assert_true(both.reported.has_payload);
+  assert_true(desired.fired);
+  assert_true(desired.desired.has_payload);
+  assert_false(desired.reported.has_payload);
+  assert_int_equal(desired.reported.version, 9);
+}
+
+/* A GET the GET on the wire does not cover replaces it with one for both, under new correlation
+ * data; an answer to the replaced one is dropped. */
+static void a_get_not_covered_by_the_get_on_the_wire_replaces_it(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected(fx);
+
+  az_iot_mqttv5_twin_get_options options = az_iot_mqttv5_twin_get_options_default();
+  options.sections = AZ_IOT_MQTTV5_TWIN_SECTIONS_DESIRED;
+  get_record desired = { 0 };
+  assert_int_equal(
+      az_iot_mqttv5_twin_client_get_with_options(&fx->twin, &options, on_get, &desired), AZ_IOT_OK);
+  uint8_t first[16];
+  copy_correlation(last_get(fx), first);
+  options.sections = AZ_IOT_MQTTV5_TWIN_SECTIONS_REPORTED;
+  get_record reported = { 0 };
+  assert_int_equal(
+      az_iot_mqttv5_twin_client_get_with_options(&fx->twin, &options, on_get, &reported),
+      AZ_IOT_OK);
+  assert_int_equal(count_gets(fx), 2);
+  assert_memory_not_equal(last_get(fx)->correlation_data, first, sizeof(first));
+  const uint8_t both_sections[] = { 0x08, 0x03 };
+  assert_int_equal(last_get(fx)->payload_len, sizeof(both_sections));
+  assert_memory_equal(last_get(fx)->payload, both_sections, sizeof(both_sections));
+
+  const uint8_t body[] = { 0x08, 0x03, 0x10, 0x09 };
+  inject_twin(fx, "twin-get-response:1", first, body, sizeof(body));
+  assert_false(desired.fired);
+  assert_false(reported.fired);
+
+  answer_last_get_with_versions(fx, 3, 9);
+  assert_true(desired.fired);
+  assert_true(reported.fired);
+}
+
+/* A GET on the wire for two minutes or more is not shared: a new GET replaces it. */
+static void a_get_on_the_wire_for_two_minutes_is_not_shared(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected(fx);
+
+  get_record first = { 0 };
+  assert_int_equal(az_iot_mqttv5_twin_client_get(&fx->twin, on_get, &first), AZ_IOT_OK);
+  az_iot_deadline__expire_now(&fx->twin._internal.get_attach_deadline);
+  get_record second = { 0 };
+  assert_int_equal(az_iot_mqttv5_twin_client_get(&fx->twin, on_get, &second), AZ_IOT_OK);
+  assert_int_equal(count_gets(fx), 2);
+
+  answer_last_get_with_versions(fx, 3, 9);
+  assert_true(first.fired);
+  assert_true(second.fired);
+}
+
+/* ------------------------------------------------------------------------- */
+/* reported patch rules (twin spec 4.5)                                      */
+/* ------------------------------------------------------------------------- */
+
+/* Until the patch is acknowledged, another patch and a new encode buffer are AZ_IOT_ERR_BUSY:
+ * the patch is sent again from the buffer. */
+static void a_second_patch_and_a_new_encode_buffer_are_busy_until_the_patch_is_acknowledged(
+    void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected_with_versions(fx, 0, 9);
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+
+  patch_record second = { 0 };
+  assert_int_equal(
+      az_iot_mqttv5_twin_client_patch_reported(
+          &fx->twin, k_patch, sizeof(k_patch) - 1, on_patch, &second),
+      AZ_IOT_ERR_BUSY);
+  uint8_t other_buffer[64];
+  assert_int_equal(
+      az_iot_mqttv5_twin_client_set_encode_buffer(&fx->twin, AZ_SPAN_FROM_BUFFER(other_buffer)),
+      AZ_IOT_ERR_BUSY);
+
+  answer_last_patch(fx, 1, 10);
+  assert_true(rec.fired);
+  assert_false(second.fired);
+  make_patch(fx, &second);
+  assert_last_patch_is(fx, 10);
+}
+
+/* A patch over AZ_IOT_MQTTV5_TWIN_REPORTED_PATCH_MAX bytes is refused; one of exactly that
+ * size is sent. */
+static void a_patch_over_the_maximum_size_is_rejected(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  static uint8_t payload[AZ_IOT_MQTTV5_TWIN_REPORTED_PATCH_MAX + 1u];
+  static uint8_t buffer[AZ_IOT_MQTTV5_TWIN_REPORTED_PATCH_MAX + 32u];
+  memset(payload, ' ', sizeof(payload));
+  assert_int_equal(
+      az_iot_mqttv5_twin_client_set_encode_buffer(&fx->twin, AZ_SPAN_FROM_BUFFER(buffer)),
+      AZ_IOT_OK);
+  open_to_connected_with_versions(fx, 0, 9);
+
+  patch_record rec = { 0 };
+  assert_int_equal(
+      az_iot_mqttv5_twin_client_patch_reported(&fx->twin, payload, sizeof(payload), on_patch, &rec),
+      AZ_IOT_ERR_INVALID_ARG);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 0);
+  assert_int_equal(
+      az_iot_mqttv5_twin_client_patch_reported(
+          &fx->twin, payload, sizeof(payload) - 1u, on_patch, &rec),
+      AZ_IOT_OK);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 1);
+}
+
+/* A reported version of 0 never becomes if_match: the version is read again at the GET's
+ * timeout, and the patch is sent once it is known. */
+static void a_reported_version_of_zero_never_becomes_if_match(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected(fx);
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+
+  answer_last_get_with_versions(fx, 0, 0);
+  assert_int_equal(count_gets(fx), 1);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 0);
+
+  az_iot_deadline__expire_now(&fx->twin._internal.get.resend_deadline);
+  assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
+  assert_int_equal(count_gets(fx), 2);
+  answer_last_get_with_versions(fx, 0, 9);
+  assert_last_patch_is(fx, 9);
+  assert_false(rec.fired);
+}
+
+/* VERSION_MISMATCH at if_match contradicts itself: the patch is sent again at once, then only
+ * at its timeout. */
+static void a_version_mismatch_at_if_match_is_sent_again_once_then_at_its_timeout(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected_with_versions(fx, 0, 9);
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+
+  answer_last_patch(fx, 2, 9);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 2);
+  assert_last_patch_is(fx, 9);
+  answer_last_patch(fx, 2, 9);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 2);
+
+  az_iot_deadline__expire_now(&fx->twin._internal.patch.resend_deadline);
+  assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 3);
+  assert_last_patch_is(fx, 9);
+  assert_false(rec.fired);
+}
+
+/* VERSION_MISMATCH at if_match + 1: the patch was applied by an earlier send. */
+static void a_version_mismatch_at_the_next_version_is_success(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected_with_versions(fx, 0, 9);
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+
+  answer_last_patch(fx, 2, 10);
+  assert_true(rec.fired);
+  assert_int_equal(rec.status, AZ_IOT_OK);
+  assert_int_equal(rec.verdict, AZ_IOT_MQTTV5_TWIN_PATCH_OK);
+  assert_int_equal(rec.version, 10);
+}
+
+/* VERSION_MISMATCH without a version is checked with a reported GET; a GET at if_match sends
+ * the patch again. */
+static void a_version_mismatch_without_a_version_reads_it_then_sends_again(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected_with_versions(fx, 0, 9);
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+
+  answer_last_patch(fx, 2, 0);
+  assert_int_equal(count_gets(fx), 2);
+  answer_last_get_with_versions(fx, 0, 9);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 2);
+  assert_last_patch_is(fx, 9);
+  assert_false(rec.fired);
+}
+
+/* PAYLOAD_INVALID ends the patch with its verdict; its version is the next if_match. */
+static void a_rejected_payload_reaches_the_caller_with_the_reported_version(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected_with_versions(fx, 0, 9);
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+
+  answer_last_patch(fx, 3, 11);
+  assert_true(rec.fired);
+  assert_int_equal(rec.verdict, AZ_IOT_MQTTV5_TWIN_PATCH_PAYLOAD_INVALID);
+  assert_int_equal(rec.version, 11);
+  patch_record next = { 0 };
+  make_patch(fx, &next);
+  assert_last_patch_is(fx, 11);
+}
+
+/* INTERNAL_ERROR, THROTTLED, UNSPECIFIED, an unknown result and an unreadable answer leave the
+ * outcome unknown: the patch is sent again at its timeout, under new correlation data. */
+static void a_patch_without_a_verdict_is_sent_again_at_its_timeout(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected_with_versions(fx, 0, 9);
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+
+  const uint8_t results[] = { 5, 6, 0, 99 };
+  for (size_t i = 0; i <= sizeof(results); ++i)
+  {
+    size_t const sent = count_publishes_of(fx, TWIN_PATCH_TYPE);
+    uint8_t corr[16];
+    copy_correlation(last_publish_of(fx, TWIN_PATCH_TYPE), corr);
+    if (i < sizeof(results))
+    {
+      answer_last_patch(fx, results[i], 9);
+    }
+    else
+    {
+      const uint8_t truncated[] = { 0x08 };
+      inject_twin(fx, "twin-reported-patch-response:1", corr, truncated, sizeof(truncated));
+    }
+    assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), sent);
+    az_iot_deadline__expire_now(&fx->twin._internal.patch.resend_deadline);
+    assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
+    assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), sent + 1u);
+    assert_last_patch_is(fx, 9);
+    assert_memory_not_equal(
+        last_publish_of(fx, TWIN_PATCH_TYPE)->correlation_data, corr, sizeof(corr));
+  }
+  assert_false(rec.fired);
+}
+
+/* A GET answer from before the patch was made does not speak for it: at if_match it does not
+ * end the wait for the patch's timeout. */
+static void a_get_answer_from_before_the_patch_does_not_send_it_again(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected_with_versions(fx, 0, 9);
+  get_record got = { 0 };
+  assert_int_equal(az_iot_mqttv5_twin_client_get(&fx->twin, on_get, &got), AZ_IOT_OK);
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+  answer_last_patch(fx, 5, 9);
+
+  answer_last_get_with_versions(fx, 0, 9);
+  assert_true(got.fired);
+  assert_false(rec.fired);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 1);
+}
+
+/* A GET answer at if_match + 1 acknowledges the patch: its tracker entry ends and a late patch
+ * answer is dropped. */
+static void a_get_answer_at_the_next_version_acknowledges_the_patch(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected_with_versions(fx, 0, 9);
+  get_record got = { 0 };
+  assert_int_equal(az_iot_mqttv5_twin_client_get(&fx->twin, on_get, &got), AZ_IOT_OK);
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+  uint8_t patch_corr[16];
+  copy_correlation(last_publish_of(fx, TWIN_PATCH_TYPE), patch_corr);
+
+  answer_last_get_with_versions(fx, 0, 10);
+  assert_true(rec.fired);
+  assert_int_equal(rec.verdict, AZ_IOT_MQTTV5_TWIN_PATCH_OK);
+  assert_int_equal(rec.version, 10);
+  assert_false(az_iot_test_has_unsettled_deliveries(&fx->conn));
+
+  rec.fired = false;
+  const uint8_t ok[] = { 0x08, 0x01, 0x10, 0x0A };
+  inject_twin(fx, "twin-reported-patch-response:1", patch_corr, ok, sizeof(ok));
+  assert_false(rec.fired);
+}
+
+/* ------------------------------------------------------------------------- */
+/* timeouts (twin spec 4.6)                                                  */
+/* ------------------------------------------------------------------------- */
+
+/* Each unanswered send waits longer (5, 6, 8 minutes, plus jitter); an answer starts the
+ * schedule over. */
+static void the_resend_timeout_follows_the_schedule_and_starts_over_after_an_answer(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  az_iot_connection_client__set_defensive_timeout_random_source(&fx->conn, no_jitter, NULL);
+  open_to_connected_with_versions(fx, 0, 9);
+  patch_record rec = { 0 };
+  uint64_t from_ms = az_iot_time_mono_ms();
+  make_patch(fx, &rec);
+  assert_deadline_after(&fx->twin._internal.patch.resend_deadline, from_ms, 300000u);
+
+  const uint32_t next_ms[] = { 360000u, 480000u };
+  for (size_t i = 0; i < 2; ++i)
+  {
+    expire_wire_request_timeouts(fx);
+    from_ms = az_iot_time_mono_ms();
+    assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
+    assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), i + 2u);
+    assert_deadline_after(&fx->twin._internal.patch.resend_deadline, from_ms, next_ms[i]);
+  }
+
+  from_ms = az_iot_time_mono_ms();
+  answer_last_patch(fx, 5, 9);
+  assert_deadline_after(&fx->twin._internal.patch.resend_deadline, from_ms, 300000u);
+  assert_false(rec.fired);
+}
+
+/* Only an unanswered request checks a skipped SUBSCRIBE before it is sent again: one answered
+ * without a verdict is sent again without it. */
+static void only_an_unanswered_request_rechecks_a_skipped_subscribe(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected_with_versions(fx, 0, 9);
+  drop_session(fx);
+  assert_int_equal(az_iot_connection_client_open(&fx->conn), AZ_IOT_OK);
+  fx->mock = az_iot_mock_mqtt_adapter_last_client();
+  assert_true(az_iot_test_complete_mqttv5_connect_with_session_present(&fx->conn, fx->mock, true));
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+
+  answer_last_patch(fx, 5, 9);
+  az_iot_deadline__expire_now(&fx->twin._internal.patch.resend_deadline);
+  assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 2);
+  assert_int_equal(az_iot_mock_mqtt_client_count_of(fx->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE), 0);
+
+  expire_wire_request_timeouts(fx);
+  assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
+  assert_int_equal(az_iot_mock_mqtt_client_count_of(fx->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE), 1);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 3);
+}
+
+/* The connection waits no longer than the twin's next deadline: here a GET's request timeout. */
+static void the_connection_wait_ends_at_the_next_twin_deadline(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected(fx);
+  assert_int_equal(az_iot_mqttv5_twin_client_set_request_timeout(&fx->twin, 2000u), AZ_IOT_OK);
+  get_record rec = { 0 };
+  assert_int_equal(az_iot_mqttv5_twin_client_get(&fx->twin, on_get, &rec), AZ_IOT_OK);
+  (void)az_iot_connection_client_do_work(&fx->conn, 60000u);
+  assert_true(
+      az_iot_mock_mqtt_client_last_of(fx->mock, AZ_IOT_MOCK_CALL_PROCESS_LOOP)->timeout_ms
+      <= 2000u);
+}
+
+/* ------------------------------------------------------------------------- */
+/* session end, discards, identity (twin spec 4.7)                           */
+/* ------------------------------------------------------------------------- */
+
+/* A patch still queued (the adapter refused it) at a session end is sent once on the next
+ * session, whichever observer hears of the end first. */
+static void a_queued_patch_at_a_session_end_is_sent_once_on_the_next_session(void** state)
+{
+  for (int tracker_first = 0; tracker_first < 2; ++tracker_first)
+  {
+    fixture* fx = (fixture*)*state;
+    if (tracker_first)
+    {
+      assert_int_equal(teardown(state), 0);
+      assert_int_equal(setup(state), 0);
+      fx = (fixture*)*state;
+    }
+    open_to_connected_with_versions(fx, 0, 9);
+    az_iot_mock_mqtt_client_set_next_result(fx->mock, AZ_IOT_MOCK_CALL_PUBLISH, AZ_IOT_ERR_BUSY);
+    patch_record rec = { 0 };
+    make_patch(fx, &rec);
+
+    reconnect_in_order(fx, tracker_first != 0, NULL);
+    assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
+    assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 1);
+    assert_last_patch_is(fx, 9);
+    answer_last_patch(fx, 1, 10);
+    assert_true(rec.fired);
+    assert_int_equal(rec.verdict, AZ_IOT_MQTTV5_TWIN_PATCH_OK);
+  }
+}
+
+/* A patch unacknowledged at a session end is sent again on a resumed session that skips the
+ * SUBSCRIBE (twin spec 4.7). */
+static void a_patch_unacknowledged_at_a_session_end_is_sent_again_when_the_subscribe_is_skipped(
+    void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected_with_versions(fx, 0, 9);
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+  drop_session(fx);
+
+  assert_int_equal(az_iot_connection_client_open(&fx->conn), AZ_IOT_OK);
+  fx->mock = az_iot_mock_mqtt_adapter_last_client();
+  assert_true(az_iot_test_complete_mqttv5_connect_with_session_present(&fx->conn, fx->mock, true));
+  assert_int_equal(az_iot_mock_mqtt_client_count_of(fx->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE), 0);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 1);
+  assert_last_patch_is(fx, 9);
+  answer_last_patch(fx, 1, 10);
+  assert_true(rec.fired);
+  assert_int_equal(rec.verdict, AZ_IOT_MQTTV5_TWIN_PATCH_OK);
+}
+
+/* A patch the adapter cannot fit fails the call, not the callback, and holds nothing. */
+static void a_patch_the_adapter_cannot_fit_fails_the_call(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected_with_versions(fx, 0, 9);
+  refuse_the_next_publish_as_too_large(fx);
+  patch_record rec = { 0 };
+  assert_int_equal(
+      az_iot_mqttv5_twin_client_patch_reported(
+          &fx->twin, k_patch, sizeof(k_patch) - 1, on_patch, &rec),
+      AZ_IOT_ERR_NOT_ENOUGH_SPACE);
+  assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
+  assert_false(rec.fired);
+
+  make_patch(fx, &rec);
+  assert_last_patch_is(fx, 9);
+}
+
+/* A patch made offline that the adapter cannot fit once connected fails its callback, once. */
+static void a_patch_made_offline_that_cannot_be_sent_fails_its_callback_once(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected_with_versions(fx, 0, 9);
+  drop_session(fx);
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+
+  reopen_hooked(fx, refuse_the_next_publish_as_too_large);
+  assert_true(rec.fired);
+  assert_int_equal(rec.status, AZ_IOT_ERR_NOT_ENOUGH_SPACE);
+  assert_false(rec.had_result);
+  rec.fired = false;
+  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
+  assert_false(rec.fired);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 1);
+}
+
+/* A sent patch whose resend cannot be sent may have been applied: the next patch reads the
+ * reported version first (twin spec 4.5 rule 3) instead of reusing the old if_match. */
+static void a_sent_patch_that_cannot_be_sent_again_makes_the_next_patch_read_the_version(
+    void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected_with_versions(fx, 0, 9);
+  patch_record first = { 0 };
+  make_patch(fx, &first);
+  assert_last_patch_is(fx, 9);
+  drop_session(fx);
+
+  reopen_hooked(fx, refuse_the_next_publish_as_too_large);
+  assert_true(first.fired);
+  assert_int_equal(first.status, AZ_IOT_ERR_NOT_ENOUGH_SPACE);
+
+  size_t const gets = count_publishes_of(fx, TWIN_GET_TYPE);
+  size_t const patches = count_publishes_of(fx, TWIN_PATCH_TYPE); /* the refused resend */
+  patch_record second = { 0 };
+  make_patch(fx, &second);
+  assert_int_equal(count_publishes_of(fx, TWIN_GET_TYPE), gets + 1);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), patches);
+  answer_last_get_with_versions(fx, 0, 10);
+  assert_last_patch_is(fx, 10);
+  assert_false(second.fired);
+}
+
+/* A GET the adapter cannot fit fails its waiter with AZ_IOT_ERR_NOT_ENOUGH_SPACE. */
+static void a_get_the_adapter_cannot_fit_fails_its_waiter(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected(fx);
+  refuse_the_next_publish_as_too_large(fx);
+  get_record rec = { 0 };
+  assert_int_equal(az_iot_mqttv5_twin_client_get(&fx->twin, on_get, &rec), AZ_IOT_OK);
+  assert_true(rec.fired);
+  assert_int_equal(rec.status, AZ_IOT_ERR_NOT_ENOUGH_SPACE);
+}
+
+/* An identity change fails the patch and the waiting GETs with AZ_IOT_ERR_NOT_CONNECTED and
+ * forgets the reported version, whichever observer hears of it first. */
+static void an_identity_change_fails_the_patch_and_the_gets_and_forgets_the_version(void** state)
+{
+  for (int tracker_first = 0; tracker_first < 2; ++tracker_first)
+  {
+    fixture* fx = (fixture*)*state;
+    if (tracker_first)
+    {
+      assert_int_equal(teardown(state), 0);
+      assert_int_equal(setup(state), 0);
+      fx = (fixture*)*state;
+      put_the_tracker_observer_first(fx);
+    }
+    open_to_connected_with_versions(fx, 0, 9);
+    get_record got = { 0 };
+    assert_int_equal(az_iot_mqttv5_twin_client_get(&fx->twin, on_get, &got), AZ_IOT_OK);
+    patch_record rec = { 0 };
+    make_patch(fx, &rec);
+
+    announce_identity_change(&fx->conn);
+    assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
+    assert_true(rec.fired);
+    assert_int_equal(rec.status, AZ_IOT_ERR_NOT_CONNECTED);
+    assert_true(got.fired);
+    assert_int_equal(got.status, AZ_IOT_ERR_NOT_CONNECTED);
+
+    size_t const gets = count_gets(fx);
+    patch_record next = { 0 };
+    make_patch(fx, &next);
+    assert_int_equal(count_gets(fx), gets + 1u);
+    assert_int_equal(last_get(fx)->payload_len, 0);
+  }
+}
+
+/* deinit drops an unacknowledged patch without calling its callback. */
+static void deinit_drops_an_unacknowledged_patch_silently(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected_with_versions(fx, 0, 9);
+  patch_record rec = { 0 };
+  make_patch(fx, &rec);
+  az_iot_mqttv5_twin_client_deinit(&fx->twin);
+  assert_false(rec.fired);
+}
 
 static void init_rejects_a_null_client(void** state)
 {
@@ -2807,10 +3513,10 @@ int main(void)
     cmocka_unit_test_setup_teardown(the_largest_limit_holds_every_request, setup, teardown),
     cmocka_unit_test_setup_teardown(deinit_wipes_the_workspace, setup, teardown),
     cmocka_unit_test_setup_teardown(
-        a_refused_get_is_sent_again_and_a_refused_patch_is_busy, setup, teardown),
+        a_refused_publish_is_sent_again_and_a_second_patch_is_busy, setup, teardown),
     cmocka_unit_test_setup_teardown(
         patch_frames_if_match_from_the_last_reported_version, setup, teardown),
-    cmocka_unit_test_setup_teardown(patch_without_a_known_version_omits_if_match, setup, teardown),
+    cmocka_unit_test_setup_teardown(patch_without_a_known_version_reads_it_first, setup, teardown),
     cmocka_unit_test_setup_teardown(a_patch_response_reports_the_verdict, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_version_mismatch_reaches_the_caller_and_corrects_the_retry, setup, teardown),
@@ -2852,11 +3558,10 @@ int main(void)
     cmocka_unit_test_setup_teardown(
         a_patch_after_the_maximum_version_is_not_in_order, setup, teardown),
     cmocka_unit_test_setup_teardown(the_largest_get_body_fits, setup, teardown),
-    cmocka_unit_test_setup_teardown(a_reported_version_reset_to_zero_is_adopted, setup, teardown),
+    cmocka_unit_test_setup_teardown(a_get_never_lowers_the_reported_version, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_gap_before_connected_is_fetched_once_connected, setup, teardown),
     cmocka_unit_test_setup_teardown(a_refused_snapshot_publish_is_sent_again, setup, teardown),
-    cmocka_unit_test_setup_teardown(an_in_order_patch_while_behind_fetches_again, setup, teardown),
     cmocka_unit_test_setup_teardown(a_handler_set_at_version_zero_fetches_nothing, setup, teardown),
     cmocka_unit_test_setup_teardown(a_replacement_handler_starts_from_a_snapshot, setup, teardown),
     cmocka_unit_test_setup_teardown(
@@ -2864,32 +3569,30 @@ int main(void)
     cmocka_unit_test_setup_teardown(the_snapshot_does_not_take_an_app_slot, setup, teardown),
     cmocka_unit_test_setup_teardown(set_desired_handler_rejects_a_null_client, setup, teardown),
     cmocka_unit_test_setup_teardown(
-        patch_reported_if_match_sends_the_given_version, setup, teardown),
-    cmocka_unit_test_setup_teardown(
         get_with_options_encodes_the_selector_and_filters, setup, teardown),
     cmocka_unit_test_setup_teardown(get_with_options_rejects_invalid_arguments, setup, teardown),
     cmocka_unit_test_setup_teardown(the_default_get_options_request_both_sections, setup, teardown),
-    cmocka_unit_test_setup_teardown(an_unanswered_get_times_out_without_a_retry, setup, teardown),
     cmocka_unit_test_setup_teardown(
-        an_unanswered_patch_times_out_and_frees_its_slot, setup, teardown),
+        an_unanswered_get_times_out_for_the_application, setup, teardown),
     cmocka_unit_test_setup_teardown(
-        an_unanswered_snapshot_is_re_requested_by_the_next_gap, setup, teardown),
+        an_unanswered_patch_is_sent_again_at_its_timeout, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_unanswered_desired_get_is_sent_again_at_its_timeout, setup, teardown),
     cmocka_unit_test_setup_teardown(
         set_request_timeout_and_do_work_reject_a_null_client, setup, teardown),
-    cmocka_unit_test_setup_teardown(
-        a_session_end_resends_the_snapshot_on_the_next_session, setup, teardown),
+    cmocka_unit_test_setup_teardown(a_session_end_drops_the_desired_get, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_snapshot_expired_before_connected_is_replaced, setup, teardown),
     cmocka_unit_test_setup_teardown(
-        a_session_ended_for_a_provisioning_session_resends_the_snapshot_after_reconnect,
+        a_session_ended_for_a_provisioning_session_sends_a_new_desired_get_after_reconnect,
         setup,
         teardown),
     cmocka_unit_test_setup_teardown(
         concurrent_get_and_patch_correlate_independently, setup, teardown),
     cmocka_unit_test_setup_teardown(
-        a_pending_get_is_sent_again_on_the_next_session, setup, teardown),
+        a_waiting_get_is_sent_again_on_the_next_session, setup, teardown),
     cmocka_unit_test_setup_teardown(
-        every_pending_get_is_sent_again_not_just_the_first, setup, teardown),
+        every_waiting_get_shares_one_get_on_the_next_session, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_get_made_while_disconnected_is_sent_once_connected, setup, teardown),
     cmocka_unit_test_setup_teardown(a_request_times_out_without_the_twin_do_work, setup, teardown),
@@ -2897,7 +3600,8 @@ int main(void)
         a_timeout_after_a_skipped_subscribe_resubscribes_once, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_snapshot_timeout_after_a_skipped_subscribe_is_sent_again, setup, teardown),
-    cmocka_unit_test_setup_teardown(a_patch_while_disconnected_is_refused, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_patch_while_disconnected_is_sent_once_connected, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_patch_from_a_callback_of_a_patch_call_keeps_the_outer_patch, setup, teardown),
     cmocka_unit_test_setup_teardown(
@@ -2912,8 +3616,59 @@ int main(void)
     cmocka_unit_test_setup_teardown(
         a_client_deinitialized_by_a_callback_at_hub_connected, setup, teardown),
     cmocka_unit_test_setup_teardown(
-        a_snapshot_refused_during_another_call_is_issued_on_a_later_tick, setup, teardown),
-    cmocka_unit_test_setup_teardown(a_pending_patch_is_failed_with_no_verdict, setup, teardown),
+        a_desired_handler_set_from_a_callback_shares_the_get_with_the_patch, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_patch_unacknowledged_at_a_session_end_is_sent_again, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_get_covered_by_the_get_on_the_wire_shares_it, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_get_not_covered_by_the_get_on_the_wire_replaces_it, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_get_on_the_wire_for_two_minutes_is_not_shared, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_second_patch_and_a_new_encode_buffer_are_busy_until_the_patch_is_acknowledged,
+        setup,
+        teardown),
+    cmocka_unit_test_setup_teardown(a_patch_over_the_maximum_size_is_rejected, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_reported_version_of_zero_never_becomes_if_match, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_version_mismatch_at_if_match_is_sent_again_once_then_at_its_timeout, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_version_mismatch_at_the_next_version_is_success, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_version_mismatch_without_a_version_reads_it_then_sends_again, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_rejected_payload_reaches_the_caller_with_the_reported_version, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_patch_without_a_verdict_is_sent_again_at_its_timeout, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_get_answer_from_before_the_patch_does_not_send_it_again, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_get_answer_at_the_next_version_acknowledges_the_patch, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        the_resend_timeout_follows_the_schedule_and_starts_over_after_an_answer, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        only_an_unanswered_request_rechecks_a_skipped_subscribe, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        the_connection_wait_ends_at_the_next_twin_deadline, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_queued_patch_at_a_session_end_is_sent_once_on_the_next_session, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_patch_unacknowledged_at_a_session_end_is_sent_again_when_the_subscribe_is_skipped,
+        setup,
+        teardown),
+    cmocka_unit_test_setup_teardown(a_patch_the_adapter_cannot_fit_fails_the_call, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_patch_made_offline_that_cannot_be_sent_fails_its_callback_once, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_sent_patch_that_cannot_be_sent_again_makes_the_next_patch_read_the_version,
+        setup,
+        teardown),
+    cmocka_unit_test_setup_teardown(a_get_the_adapter_cannot_fit_fails_its_waiter, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        an_identity_change_fails_the_patch_and_the_gets_and_forgets_the_version, setup, teardown),
+    cmocka_unit_test_setup_teardown(deinit_drops_an_unacknowledged_patch_silently, setup, teardown),
     cmocka_unit_test_setup_teardown(init_rejects_a_null_client, setup, teardown),
     cmocka_unit_test_setup_teardown(init_rejects_a_null_connection, setup, teardown),
     cmocka_unit_test_setup_teardown(
