@@ -362,7 +362,8 @@ static size_t find_live_subscription(
 }
 
 /**
- * @brief The slot a new registration of @p topic_filter takes, or the capacity when none is left.
+ * @brief The slot a new registration of @p topic_filter by @p owner takes, or the capacity when
+ * none is left. The reserved owner only takes the last slot, which no other owner takes.
  *
  * A slot still withdrawing the same filter on the wire is taken back, which cancels its pending
  * UNSUBSCRIBE. Else the first free slot. A slot withdrawing another filter stays taken until its
@@ -371,11 +372,16 @@ static size_t find_live_subscription(
 static size_t find_subscription_slot(
     const az_iot_subscription_registry* r,
     const az_iot_subscription_registry_session* session,
+    const void* owner,
     const char* topic_filter)
 {
   size_t free_slot = r->capacity;
   for (size_t i = 0; i < r->capacity; ++i)
   {
+    if (r->reserved_owner != NULL && (i == r->capacity - 1u) != (owner == r->reserved_owner))
+    {
+      continue;
+    }
     const az_iot_connection_persistent_subscription* s = &r->entries[i];
     if (subscription_is_withdrawing(s)
         && subscription_filters_match(session, s->topic_filter, topic_filter))
@@ -393,11 +399,13 @@ static size_t find_subscription_slot(
 void az_iot_subscription_registry__init(
     az_iot_subscription_registry* registry,
     az_iot_connection_persistent_subscription* entries,
-    size_t capacity)
+    size_t capacity,
+    const void* reserved_owner)
 {
   memset(registry, 0, sizeof(*registry));
   registry->entries = entries;
   registry->capacity = capacity;
+  registry->reserved_owner = reserved_owner;
 }
 
 az_iot_result az_iot_subscription_registry__add(
@@ -435,7 +443,7 @@ az_iot_result az_iot_subscription_registry__add(
   }
   if (slot == count)
   {
-    slot = find_subscription_slot(registry, session, topic_filter);
+    slot = find_subscription_slot(registry, session, owner, topic_filter);
   }
   if (slot == count)
   {
@@ -710,6 +718,55 @@ bool az_iot_subscription_registry__required_ack_overdue(
     }
   }
   return false;
+}
+
+uint64_t az_iot_subscription_registry__earliest_required_ack_deadline(
+    const az_iot_subscription_registry* registry)
+{
+  uint64_t earliest = 0;
+  if (!registry->writable)
+  {
+    return 0;
+  }
+  for (size_t i = 0; i < registry->capacity; ++i)
+  {
+    const az_iot_connection_persistent_subscription* s = &registry->entries[i];
+    if (s->failure_scope == AZ_IOT_SUBSCRIPTION_FAILS_SESSION
+        && (s->state == AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBE_PENDING
+            || s->state == AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBING)
+        && s->suback_deadline_ms != 0 && (earliest == 0 || s->suback_deadline_ms < earliest))
+    {
+      earliest = s->suback_deadline_ms;
+    }
+  }
+  return earliest;
+}
+
+bool az_iot_subscription_registry__is_subscribed(
+    const az_iot_subscription_registry* registry,
+    const void* owner,
+    const char* topic_filter)
+{
+  size_t const slot = find_live_subscription(registry, owner, topic_filter);
+  return slot != registry->capacity
+      && registry->entries[slot].state == AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBED;
+}
+
+bool az_iot_subscription_registry__subscribe_again(
+    az_iot_subscription_registry* registry,
+    const void* owner,
+    const char* topic_filter)
+{
+  size_t const slot = find_live_subscription(registry, owner, topic_filter);
+  if (!registry->writable || slot == registry->capacity
+      || registry->entries[slot].state != AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBED)
+  {
+    return false;
+  }
+  registry->entries[slot].state = AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBE_PENDING;
+  registry->entries[slot].suback_deadline_ms = 0;
+  registry->write_pass_pending = true;
+  return true;
 }
 
 az_iot_subscription_registry_ack_outcome az_iot_subscription_registry__settle_subscribe_ack(

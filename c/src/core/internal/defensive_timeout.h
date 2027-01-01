@@ -6,8 +6,8 @@
 /** @file defensive_timeout.h
  * @brief Escalating, jittered schedule for mqttv5 defensive timeouts.
  *
- * Bounds the wait for a service message that may never come (the presence
- * birth-ack, a twin push). Attempt N waits base(N) plus a uniform jitter in
+ * Bounds the wait for a service message that may never come (a twin
+ * response). Attempt N waits base(N) plus a uniform jitter in
  * [0, AZ_IOT_DEFENSIVE_TIMEOUT_JITTER_MAX_MS]:
  *
  * | Attempt | Base   | Range      |

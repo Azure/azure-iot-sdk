@@ -427,7 +427,7 @@ static void registration_then_an_mqtt_v5_hub_session_reuse_the_workspace(void** 
   assert_connects_to(hub, "myhub.azure-devices.net");
   assert_adapter_stats(2, 1);
 
-  /* MQTT 5: the presence birth-ack, not the CONNACK, connects the session. */
+  /* MQTT 5: the dev/# SUBACK, not the CONNACK, connects the session. */
   assert_true(az_iot_mock_mqtt_client_inject_connected(hub, AZ_IOT_OK));
   (void)az_iot_connection_client_do_work(&fx->client, 0);
   assert_int_not_equal(
@@ -435,26 +435,8 @@ static void registration_then_an_mqtt_v5_hub_session_reuse_the_workspace(void** 
       AZ_IOT_CONN_STATE_CONNECTED);
   const az_iot_mock_call* sub = az_iot_mock_mqtt_client_last_of(hub, AZ_IOT_MOCK_CALL_SUBSCRIBE);
   assert_non_null(sub);
+  assert_string_equal(sub->topic, "ih/assigned-device/dev/#");
   assert_true(az_iot_mock_mqtt_client_inject_suback(hub, sub->packet_id, AZ_IOT_OK));
-  (void)az_iot_connection_client_do_work(&fx->client, 0);
-  const az_iot_mock_call* birth = az_iot_mock_mqtt_client_last_of(hub, AZ_IOT_MOCK_CALL_PUBLISH);
-  assert_non_null(birth);
-  assert_int_equal(birth->correlation_data_len, 16);
-  /* nonce and ack_type must outlive the do_work that delivers the event. */
-  uint8_t nonce[16];
-  memcpy(nonce, birth->correlation_data, sizeof(nonce));
-  az_iot_mqtt_user_property ack_type = { "type", "birth-ack:1" };
-  az_iot_mqtt_message ack_message;
-  memset(&ack_message, 0, sizeof(ack_message));
-  ack_message.topic = "ih/assigned-device/dev/presence";
-  ack_message.correlation_data = nonce;
-  ack_message.correlation_data_len = sizeof(nonce);
-  ack_message.user_properties = az_iot_mqtt_user_properties_from_array(&ack_type, 1);
-  az_iot_mqtt_event ack;
-  memset(&ack, 0, sizeof(ack));
-  ack.kind = AZ_IOT_MQTT_EVT_MESSAGE;
-  ack.message = &ack_message;
-  assert_true(az_iot_mock_mqtt_client_inject_event(hub, &ack));
   (void)az_iot_connection_client_do_work(&fx->client, 0);
   assert_int_equal(
       az_iot_connection_client_get_state(&fx->client, AZ_IOT_CONN_SCOPE_HUB),

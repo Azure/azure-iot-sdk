@@ -30,7 +30,7 @@
 #define APP_FILTER "app/{deviceId}/cmd/#"
 #define APP_FILTER_EXPANDED "app/" DEVICE_ID "/cmd/#"
 #define OTHER_FILTER "fleet/+/alerts"
-#define PRESENCE_FILTER "ih/" DEVICE_ID "/dev/#"
+#define DEVICE_BOUND_FILTER "ih/" DEVICE_ID "/dev/#"
 
 /* Long enough never to elapse in a test; retries are made due explicitly. */
 #define RETRY_DELAY_MS 60000u
@@ -126,7 +126,7 @@ static int setup_v3(void** state)
   return setup_profile(state, AZ_IOT_CONNECTION_PROFILE_MQTT_V3, 0);
 }
 
-/* mqttv3, so no presence handshake needs the device id. */
+/* mqttv3, so no ih/{deviceId}/dev/# filter needs the device id. */
 static int setup_v3_long_device_id(void** state)
 {
   return setup_profile_for_device(state, AZ_IOT_CONNECTION_PROFILE_MQTT_V3, 0, LONG_DEVICE_ID);
@@ -241,39 +241,23 @@ static void deliver_connack(registry_fixture* fx, bool session_present)
   pump(fx);
 }
 
-/** @brief On mqttv5, completes the presence handshake after the CONNACK, so the registry has sent
- *  what is pending. */
-static void finish_presence(registry_fixture* fx)
+/** @brief On mqttv5, grants the ih/{deviceId}/dev/# SUBSCRIBE the CONNACK sent, if it sent one
+ *  (a resumed session that holds the filter skips it). */
+static void grant_device_bound_filter(registry_fixture* fx)
 {
-  if (fx->profile != AZ_IOT_CONNECTION_PROFILE_MQTT_V5)
+  if (fx->profile == AZ_IOT_CONNECTION_PROFILE_MQTT_V5
+      && count_calls(session_mock(), AZ_IOT_MOCK_CALL_SUBSCRIBE, DEVICE_BOUND_FILTER) > 0)
   {
-    return;
+    grant(fx, DEVICE_BOUND_FILTER);
   }
-  az_iot_mock_mqtt_client* m = session_mock();
-  grant(fx, PRESENCE_FILTER);
-  const az_iot_mock_call* birth = az_iot_mock_mqtt_client_last_of(m, AZ_IOT_MOCK_CALL_PUBLISH);
-  assert_non_null(birth);
-  assert_int_equal(birth->correlation_data_len, 16);
-  uint8_t nonce[16];
-  memcpy(nonce, birth->correlation_data, sizeof(nonce));
-  az_iot_mqtt_user_property type = { "type", "birth-ack:1" };
-  az_iot_mqtt_message message = { 0 };
-  message.topic = "ih/" DEVICE_ID "/dev/presence";
-  message.correlation_data = nonce;
-  message.correlation_data_len = sizeof(nonce);
-  message.user_properties = az_iot_mqtt_user_properties_from_array(&type, 1);
-  az_iot_mqtt_event ack = { 0 };
-  ack.kind = AZ_IOT_MQTT_EVT_MESSAGE;
-  ack.message = &message;
-  assert_true(az_iot_mock_mqtt_client_inject_event(m, &ack));
-  pump(fx);
 }
 
-/** @brief Connects the newest session with @p session_present, the presence handshake included. */
+/** @brief Connects the newest session with @p session_present, its ih/{deviceId}/dev/# SUBACK
+ *  included. */
 static void connect_with(registry_fixture* fx, bool session_present)
 {
   deliver_connack(fx, session_present);
-  finish_presence(fx);
+  grant_device_bound_filter(fx);
 }
 
 static void open_with(registry_fixture* fx, bool session_present)
@@ -485,10 +469,9 @@ static void a_filter_unanswered_at_a_drop_and_then_dropped_is_unsubscribed(void*
   add_app(fx, APP_FILTER, &fx->app, AZ_IOT_MQTT_QOS_1);
   open_with(fx, false);
   drop_and_retry(fx);
-  deliver_connack(fx, true);
   az_iot_mock_mqtt_client_set_next_result(
       session_mock(), AZ_IOT_MOCK_CALL_SUBSCRIBE, AZ_IOT_ERR_MQTT);
-  finish_presence(fx);
+  deliver_connack(fx, true);
 
   assert_int_equal(fx->app.calls, 1);
   assert_int_equal(fx->app.result, AZ_IOT_ERR_MQTT);
@@ -759,6 +742,37 @@ static void a_full_registry_keeps_a_withdrawal_awaiting_its_unsuback(void** stat
   add_app(fx, OTHER_FILTER, &fx->other, AZ_IOT_MQTT_QOS_1);
   grant(fx, OTHER_FILTER);
   assert_int_equal(fx->other.result, AZ_IOT_OK);
+}
+
+/* Application filters filling every slot leave ih/{deviceId}/dev/# its own. */
+static void application_filters_do_not_take_the_device_bound_slot(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with_granted_app_filter(fx);
+
+  assert_int_equal(count_calls(session_mock(), AZ_IOT_MOCK_CALL_SUBSCRIBE, DEVICE_BOUND_FILTER), 1);
+  assert_int_equal(
+      az_iot_connection_client__add_subscription_on_connect(
+          &fx->conn,
+          OTHER_FILTER,
+          AZ_IOT_MQTT_QOS_1,
+          &fx->other,
+          AZ_IOT_SUBSCRIPTION_FAILS_SELF,
+          on_result),
+      AZ_IOT_ERR_NOT_ENOUGH_SPACE);
+}
+
+/* The client's own filters (the mqttv3 CSR one) do not include ih/{deviceId}/dev/#. */
+static void withdrawing_the_client_s_own_filters_keeps_the_device_bound_one(void** state)
+{
+  registry_fixture* fx = (registry_fixture*)*state;
+  open_with(fx, false);
+
+  assert_int_equal(az_iot_connection_client__remove_subscriptions_for(&fx->conn, &fx->conn), 0);
+  pump(fx);
+  assert_int_equal(
+      count_calls(session_mock(), AZ_IOT_MOCK_CALL_UNSUBSCRIBE, DEVICE_BOUND_FILTER), 0);
+  assert_true(az_iot_connection_client__is_connected(&fx->conn));
 }
 
 /* An UNSUBSCRIBE the adapter could not write stays owed for a resumed session. */
@@ -1290,6 +1304,10 @@ int main(void)
         registering_a_withdrawn_filter_again_takes_its_slot_back, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(
         a_full_registry_keeps_a_withdrawal_awaiting_its_unsuback, setup_v5_one_slot, teardown),
+    cmocka_unit_test_setup_teardown(
+        application_filters_do_not_take_the_device_bound_slot, setup_v5_one_slot, teardown),
+    cmocka_unit_test_setup_teardown(
+        withdrawing_the_client_s_own_filters_keeps_the_device_bound_one, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(
         a_withdrawal_the_adapter_could_not_write_is_owed_again, setup_v5, teardown),
     cmocka_unit_test_setup_teardown(

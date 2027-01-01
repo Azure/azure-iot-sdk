@@ -420,7 +420,7 @@ static void assert_last_result_is_outcome(
   assert_int_equal(r.payload_len, 0);
 }
 
-/* Open and deliver CONNACK: the session is CONNECTING with only the presence filter subscribed. */
+/* Open and deliver CONNACK: the session is CONNECTING, its ih/{deviceId}/dev/# SUBACK to come. */
 static void open_conn(fixture* fx)
 {
   assert_int_equal(az_iot_connection_client_open(&fx->conn), AZ_IOT_OK);
@@ -435,8 +435,8 @@ static void open_conn(fixture* fx)
   assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
 }
 
-/* Ack every filter the session issued; the presence SUBACK publishes the birth. */
-static void ack_presence_subscription(fixture* fx)
+/* Ack every filter the session issued; the last SUBACK announces CONNECTED. */
+static void ack_session_subscriptions(fixture* fx)
 {
   /* Collect the packet ids first: injecting appends to the same history the iteration walks. */
   uint16_t ids[16];
@@ -464,49 +464,15 @@ static void ack_presence_subscription(fixture* fx)
   }
 }
 
-/* Echo the birth nonce of @p device_id back as a birth-ack so the session reaches CONNECTED. */
-static void send_birth_ack_for(fixture* fx, const char* device_id)
-{
-  char srv[64];
-  char presence[64];
-  snprintf(srv, sizeof(srv), "ih/%s/srv", device_id);
-  snprintf(presence, sizeof(presence), "ih/%s/dev/presence", device_id);
-  const az_iot_mock_call* birth = find_call(fx->mock, AZ_IOT_MOCK_CALL_PUBLISH, srv);
-  assert_non_null(birth);
-  assert_int_equal(birth->correlation_data_len, 16);
-
-  uint8_t nonce[16];
-  memcpy(nonce, birth->correlation_data, sizeof(nonce));
-  az_iot_mqtt_user_property ack_type = { "type", "birth-ack:1" };
-  az_iot_mqtt_message ack_msg;
-  memset(&ack_msg, 0, sizeof(ack_msg));
-  ack_msg.topic = presence;
-  ack_msg.correlation_data = nonce;
-  ack_msg.correlation_data_len = sizeof(nonce);
-  ack_msg.user_properties = az_iot_mqtt_user_properties_from_array(&ack_type, 1);
-  az_iot_mqtt_event ack;
-  memset(&ack, 0, sizeof(ack));
-  ack.kind = AZ_IOT_MQTT_EVT_MESSAGE;
-  ack.message = &ack_msg;
-  assert_true(az_iot_mock_mqtt_client_inject_event(fx->mock, &ack));
-  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
-}
-
-static void finish_birth(fixture* fx)
-{
-  ack_presence_subscription(fx);
-  send_birth_ack_for(fx, "ut-device");
-}
-
 /* Drive the session all the way to CONNECTED. */
 static void open_to_connected(fixture* fx)
 {
   open_conn(fx);
-  finish_birth(fx);
+  ack_session_subscriptions(fx);
   az_iot_test_ack_subscriptions(&fx->conn, fx->mock);
 }
 
-/* Close the session and open a new one up to CONNACK: CONNECTING, birth-ack still to come. */
+/* Close the session and open a new one up to CONNACK: CONNECTING, its SUBACK still to come. */
 static void reconnect_to_connack(fixture* fx)
 {
   (void)az_iot_connection_client_close(&fx->conn);
@@ -765,7 +731,7 @@ static void assert_a_new_init_serves_invocations(fixture* fx, bool already_open)
       AZ_IOT_OK);
   if (already_open)
   {
-    finish_birth(fx);
+    ack_session_subscriptions(fx);
   }
   else
   {
@@ -1080,7 +1046,7 @@ static void a_request_from_a_previous_init_is_refused(void** state)
       az_iot_mqttv5_direct_method_client_register_method(&fx->dm, "dump", 0, on_method, fx),
       AZ_IOT_OK);
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  ack_session_subscriptions(fx);
   invocation_record fresh = { 0 };
   run_one_invocation(fx, &fresh, 0x72);
   assert_int_equal(fresh.request._internal.slot, old.request._internal.slot);
@@ -1917,7 +1883,7 @@ static void respond_while_not_connected_keeps_the_request(void** state)
   assert_int_equal(
       az_iot_mqttv5_direct_method_respond(&fx->dm, rec.request, 200, NULL, 0),
       AZ_IOT_ERR_NOT_CONNECTED);
-  finish_birth(fx);
+  ack_session_subscriptions(fx);
   assert_int_equal(
       az_iot_mqttv5_direct_method_respond(&fx->dm, rec.request, 200, NULL, 0), AZ_IOT_OK);
   assert_int_equal(count_results(fx->mock), 1);
@@ -1961,7 +1927,7 @@ static void an_invocation_survives_a_reconnect_to_the_same_identity(void** state
   invocation_record rec = { 0 };
   run_one_invocation(fx, &rec, 0xCC);
   reconnect_to_connack(fx);
-  finish_birth(fx);
+  ack_session_subscriptions(fx);
   assert_int_equal(
       az_iot_mqttv5_direct_method_respond(&fx->dm, rec.request, 200, NULL, 0), AZ_IOT_OK);
   assert_int_equal(count_results(fx->mock), 1);
@@ -1975,7 +1941,6 @@ static void announce_identity_change(az_iot_connection_client* conn)
   az_iot_connection_feature_event const event = { AZ_IOT_CONNECTION_FEATURE_EVENT_IDENTITY_CHANGED,
                                                   NULL,
                                                   AZ_IOT_CONNECTION_SESSION_END_LOST,
-                                                  NULL,
                                                   NULL,
                                                   NULL };
   for (size_t i = 0; i < conn->opts.limits.max_feature_observers; ++i)
@@ -2009,8 +1974,7 @@ static void reassign_and_reconnect(fixture* fx, const char* new_hub, const char*
   }
   announce_identity_change(&fx->conn);
   open_conn(fx);
-  ack_presence_subscription(fx);
-  send_birth_ack_for(fx, new_device_id != NULL ? new_device_id : "ut-device");
+  ack_session_subscriptions(fx);
   assert_true(az_iot_connection_client__is_connected(&fx->conn));
 }
 

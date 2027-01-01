@@ -681,41 +681,89 @@ static void saved_hub_declared_mqttv3_is_corrected_by_dps(void** state)
   assert_mqttv5_profile(&fx->a);
 }
 
-/* close() + open() on one client repeats the whole connect, birth included, each time. */
-static void close_and_reopen_repeats_birth(void** state)
+/**
+ * @brief Whether the current connection of @p dev skipped the ih/{deviceId}/dev/# SUBSCRIBE
+ * because the broker resumed a session that already had it (Session Present = 1).
+ */
+static bool device_bound_subscribe_was_skipped(const e2e_device* dev)
+{
+  /* The client sets the recheck available only when it skipped that SUBSCRIBE; a twin request
+   * timeout uses it up (re-SUBSCRIBE). */
+  return dev->conn.device_bound_subscription.recheck != AZ_IOT_DEVICE_BOUND_RECHECK_NONE;
+}
+
+/** @brief close() then open() device A, and wait for CONNECTED; fails the test otherwise. */
+static void close_and_reopen_a(fixture* fx, int cycle)
+{
+  const int connects = fx->a_log.hub_connected;
+  (void)az_iot_connection_client_close(&fx->a.conn);
+  if (!wait_hub_state(fx, &fx->a, AZ_IOT_CONN_STATE_IDLE, E2E_CLOSE_TIMEOUT_S))
+  {
+    fail_msg("cycle %d: close did not reach IDLE (%s)", cycle, state_name(fx->a.conn_state));
+  }
+  const az_iot_result opened = az_iot_connection_client_open(&fx->a.conn);
+  if (opened != AZ_IOT_OK)
+  {
+    fail_msg("cycle %d: open: %s", cycle, az_iot_result_to_string(opened));
+  }
+  if (!wait_hub_state(fx, &fx->a, AZ_IOT_CONN_STATE_CONNECTED, E2E_CONNECT_TIMEOUT_S))
+  {
+    print_log(&fx->a_log);
+    fail_msg("cycle %d: not CONNECTED (%s)", cycle, state_name(fx->a.conn_state));
+  }
+  /* At least one new CONNECTED: a transient drop and retry may add more. */
+  assert_true(fx->a_log.hub_connected > connects);
+}
+
+/* close() + open() on one client with clean sessions repeats the whole connect each time: CONNECT,
+ * then the ih/{deviceId}/dev/# SUBSCRIBE, whose SUBACK announces CONNECTED. */
+static void close_and_reopen_clean_session_subscribes_each_time(void** state)
 {
   fixture* fx = (fixture*)*state;
   e2e_device_connect_options opts = { 0 };
   opts.before_open = observe_a_with_twin;
+  opts.session_continuity = AZ_IOT_SESSION_CONTINUITY_CLEAN;
   connect_a(fx, &opts);
   assert_true(fx->a_log.hub_connected >= 1);
   for (int cycle = 1; cycle <= E2E_OPEN_CLOSE_CYCLES; ++cycle)
   {
     if (cycle > 1)
     {
-      const int connects = fx->a_log.hub_connected;
-      (void)az_iot_connection_client_close(&fx->a.conn);
-      if (!wait_hub_state(fx, &fx->a, AZ_IOT_CONN_STATE_IDLE, E2E_CLOSE_TIMEOUT_S))
-      {
-        fail_msg("cycle %d: close did not reach IDLE (%s)", cycle, state_name(fx->a.conn_state));
-      }
-      const az_iot_result opened = az_iot_connection_client_open(&fx->a.conn);
-      if (opened != AZ_IOT_OK)
-      {
-        fail_msg("cycle %d: open: %s", cycle, az_iot_result_to_string(opened));
-      }
-      if (!wait_hub_state(fx, &fx->a, AZ_IOT_CONN_STATE_CONNECTED, E2E_CONNECT_TIMEOUT_S))
-      {
-        print_log(&fx->a_log);
-        fail_msg("cycle %d: not CONNECTED (%s)", cycle, state_name(fx->a.conn_state));
-      }
-      /* At least one new CONNECTED: a transient drop and retry may add more. */
-      assert_true(fx->a_log.hub_connected > connects);
+      close_and_reopen_a(fx, cycle);
     }
     printf("[e2e] cycle %d connected (%d in total)\n", cycle, fx->a_log.hub_connected);
     assert_mqttv5_profile(&fx->a);
+    assert_false(device_bound_subscribe_was_skipped(&fx->a));
     assert_twin_get(fx);
   }
+  print_log(&fx->a_log);
+}
+
+/* close() + open() with the default session continuity resumes the broker session: the client
+ * skips the ih/{deviceId}/dev/# SUBSCRIBE, and a twin GET is still answered, so the subscription
+ * kept with the session delivers device-bound messages. */
+static void reopen_with_kept_session_still_receives_twin_responses(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  e2e_device_connect_options opts = { 0 };
+  opts.before_open = observe_a_with_twin;
+  connect_a(fx, &opts);
+  assert_mqttv5_profile(&fx->a);
+  /* The first connection subscribes, which the broker then keeps with the session. */
+  assert_twin_get(fx);
+
+  close_and_reopen_a(fx, 2);
+  const bool skipped = device_bound_subscribe_was_skipped(&fx->a);
+  printf("[e2e] reopened: dev/# SUBSCRIBE %s\n", skipped ? "skipped" : "sent");
+  if (!skipped)
+  {
+    /* Not an SDK failure: the hub did not resume the session, so nothing was tested. */
+    fail_msg("precondition not met: the hub did not resume the session (Session Present = 0)");
+  }
+  assert_twin_get(fx);
+  /* Answered over the kept subscription: no request timed out into a re-SUBSCRIBE. */
+  assert_int_equal(
+      fx->a.conn.device_bound_subscription.recheck, AZ_IOT_DEVICE_BOUND_RECHECK_AVAILABLE);
   print_log(&fx->a_log);
 }
 
@@ -792,7 +840,10 @@ int main(void)
     cmocka_unit_test_setup_teardown(saved_mqttv5_hub_connects_without_dps, setup, teardown),
     cmocka_unit_test_setup_teardown(unreachable_saved_hub_falls_back_to_dps, setup, teardown),
     cmocka_unit_test_setup_teardown(saved_hub_declared_mqttv3_is_corrected_by_dps, setup, teardown),
-    cmocka_unit_test_setup_teardown(close_and_reopen_repeats_birth, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        close_and_reopen_clean_session_subscribes_each_time, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        reopen_with_kept_session_still_receives_twin_responses, setup, teardown),
     cmocka_unit_test_setup_teardown(
         evicted_session_reconnects_and_restores_clients, setup, teardown),
   };

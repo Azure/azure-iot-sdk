@@ -5,7 +5,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Unit tests for the shared proto3 reader/writer.
  *
- * The twin and presence clients exercise it only along the paths their own
+ * The twin and direct method clients exercise it only along the paths their own
  * protocols take, so the boundaries live here: the widest legal varint and the
  * ones just past it, writer rollback when a field does not fit, the fixed-width
  * skips, and the malformed inputs a broker could deliver.
