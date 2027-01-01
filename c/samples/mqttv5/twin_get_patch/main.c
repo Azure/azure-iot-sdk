@@ -95,6 +95,8 @@ typedef struct
 /* A reported patch is framed into protobuf before it goes out, and the SDK does
  * not allocate, so the application supplies the scratch for it. */
 static uint8_t s_twin_encode_buffer[256];
+/* Desired patches that arrive while the twin client fetches the desired state. */
+static uint8_t s_twin_desired_patch_buffer[AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH_BUFFER_SIZE(128)];
 
 static void on_conn_state(const az_iot_connection_state_event* event, void* user_ctx)
 {
@@ -259,7 +261,9 @@ int main(void)
           &(az_iot_mqttv5_twin_client_options){
               .limits = { .max_pending_requests = SAMPLE_TWIN_MAX_PENDING_REQUESTS },
               .workspace = state.twin_workspace,
-              .workspace_size = sizeof(state.twin_workspace) })
+              .workspace_size = sizeof(state.twin_workspace),
+              .desired_updates = true,
+              .desired_patch_buffer = AZ_SPAN_FROM_BUFFER(s_twin_desired_patch_buffer) })
       != AZ_IOT_OK)
   {
     sample_state_destroy(&state);

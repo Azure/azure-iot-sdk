@@ -15,9 +15,10 @@
  * answers, and completes it once with the outcome. Unanswered requests are sent
  * again on the twin spec's escalating 5-15 min schedule.
  *
- * Desired properties reach the handler as a
- * @ref AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT (full document) whenever the device
- * is behind, then as each in-order @ref AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH.
+ * With az_iot_mqttv5_twin_client_options.desired_updates and a desired handler,
+ * desired properties reach the handler as a @ref AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT
+ * (full document) on each connection and whenever the device falls behind, then
+ * as each in-order @ref AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH.
  */
 #ifndef AZ_IOT_MQTTV5_TWIN_CLIENT_H
 #define AZ_IOT_MQTTV5_TWIN_CLIENT_H
@@ -184,6 +185,17 @@ extern "C"
 /** @brief Largest encoded GET body: three varint fields. */
 #define AZ_IOT_MQTTV5_TWIN_GET_BODY_MAX 33u
 
+/** @brief Most desired patches the desired patch buffer holds (twin spec section 4.3). */
+#define AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH_BUFFER_MAX_PATCHES 8u
+
+/** @brief Bytes the desired patch buffer uses per patch besides its payload. */
+#define AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH_RECORD_OVERHEAD 12u
+
+/** @brief Desired patch buffer bytes for the most patches of up to @p largest_patch bytes each. */
+#define AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH_BUFFER_SIZE(largest_patch) \
+  (AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH_BUFFER_MAX_PATCHES              \
+   * ((size_t)(largest_patch) + AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH_RECORD_OVERHEAD))
+
   /** @brief An application GET waiting for its answer. Internal; treat as opaque. */
   typedef struct az_iot_mqttv5_twin_get_waiter
   {
@@ -229,6 +241,13 @@ extern "C"
      * least az_iot_mqttv5_twin_client_get_workspace_size(&limits) bytes, any alignment. */
     uint8_t* workspace;
     size_t workspace_size; /**< Bytes in workspace. */
+    /** Deliver desired properties to the desired handler (twin spec section 4.1); default
+     * false: desired patches are ignored and nothing is fetched on connect. */
+    bool desired_updates;
+    /** Optional, borrowed until deinit(). Holds desired patches that arrive while the client
+     * catches up, so it need not fetch again; see AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH_BUFFER_SIZE.
+     * Empty: each patch that arrives out of order is fetched again. */
+    az_span desired_patch_buffer;
   } az_iot_mqttv5_twin_client_options;
 
   /**
@@ -248,14 +267,22 @@ extern "C"
       az_iot_connection_client* conn;
       az_iot_mqttv5_twin_desired_callback desired_handler;
       void* desired_handler_ctx;
+      /* Counts handler changes, so a GET answer sees one made by its desired callback. */
+      uint32_t desired_handler_generation;
       /* Length of "ih/{device_id}/dev/twin"; 0 until bound. */
       size_t inbound_topic_len;
-      /* Highest desired version the service has reported. */
-      uint64_t desired_properties_service_version;
-      /* Version of the last desired delivery to the handler; 0 before the first. */
-      uint64_t desired_properties_device_version;
-      /* The handler is behind: a desired GET is needed. */
-      bool desired_get_needed;
+      /* Version the handler has applied (D_local); 0 before the first delivery. */
+      uint64_t desired_version;
+      /* Highest desired version a probe or a dropped patch announced (P_max); 0: none. */
+      uint64_t desired_highest_announced_version;
+      /* Desired patches buffered while resyncing: [version][length][payload] records. */
+      az_span desired_patch_buffer;
+      size_t desired_patch_buffer_used;
+      size_t desired_buffered_patch_count;
+      /* az_iot_mqttv5_twin_client_options.desired_updates. */
+      bool desired_updates;
+      /* Catching up with a desired GET (twin spec 4.3 state `resyncing`); else idle. */
+      bool desired_resyncing;
       /* Last known reported version (R_local); 0: unknown. */
       uint64_t reported_version;
       /* Counts changes of reported_version and new reported-version needs, so a GET
@@ -320,11 +347,13 @@ extern "C"
    * Receives on `ih/{device_id}/dev/twin`, which the connection's
    * `ih/{device_id}/dev/#` subscription covers. @p conn need not be open.
    *
-   * @p options is read during the call only; its workspace is used until deinit().
+   * @p options is read during the call only; its workspace and desired patch buffer are used
+   * until deinit().
    *
    * @return AZ_IOT_ERR_CONNECTION_PROFILE_MISMATCH if @p conn is known to be
    *         MQTTv3, or an mqttv3 twin client is attached; AZ_IOT_ERR_INVALID_ARG when @p options
-   *         is NULL, a limit is above its maximum or the workspace is NULL;
+   *         is NULL, a limit is above its maximum, the workspace is NULL or the desired patch
+   *         buffer is malformed;
    *         AZ_IOT_ERR_NOT_ENOUGH_SPACE when the workspace is too small. Both workspace errors
    *         log the size needed.
    */
@@ -394,12 +423,11 @@ extern "C"
       void* user_ctx);
 
   /**
-   * @brief Set the desired-state handler.
+   * @brief Set the desired-state handler. Called only with
+   *        az_iot_mqttv5_twin_client_options.desired_updates.
    *
-   * A handler set while connected is fetched a snapshot when the service's
-   * desired version is above 0, so one set late or resumed after a pause starts
-   * from current state; at version 0 the document is empty and nothing is sent.
-   * NULL pauses delivery; nothing received while paused counts as delivered.
+   * A new handler holds nothing: it starts from a snapshot, fetched now when connected, else on
+   * connect. NULL stops delivery and drops buffered patches.
    */
   az_iot_result az_iot_mqttv5_twin_client_set_desired_handler(
       az_iot_mqttv5_twin_client* twin,

@@ -180,7 +180,7 @@ is no `IOTHUB_SERVICE_ACCESS_TOKEN`) and `AZ_IOT_TRUSTED_CA`):
   `ci-c-e2e-mqttv5`.
   `AZ_IOT_E2E_SKIP_CUSTOM_TOPIC_ROUTING` turns the routed checks into skips when nothing arrives.
 - [`e2e_mqttv5_twin_test.c`](../../tests/e2e/tests/e2e_mqttv5_twin_test.c) — desired properties
-  patched through the service REST API. With a desired handler set, the connect GET delivers a
+  patched through the service REST API. With `desired_updates` and a desired handler set, the connect GET delivers a
   snapshot and each change made while connected arrives as a patch. Reported patches are acked with the version the REST twin shows; a
   null member deletes; consecutive patches apply at consecutive versions (the client's `if_match`);
   non-JSON is refused by the service and a 40 KiB patch locally (`AZ_IOT_ERR_INVALID_ARG`), without
