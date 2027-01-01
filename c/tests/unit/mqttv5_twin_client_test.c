@@ -1765,6 +1765,35 @@ static void get_with_options_encodes_the_selector_and_filters(void** state)
   assert_memory_equal(get->payload, expect, sizeof(expect));
 }
 
+/* A versions-only GET sends no selector; its answer carries both versions and no payload (twin
+ * spec 5 rule 14). */
+static void a_versions_only_get_delivers_both_versions_without_payloads(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  open_to_connected(fx);
+
+  az_iot_mqttv5_twin_get_options opts = az_iot_mqttv5_twin_get_options_default();
+  opts.sections = AZ_IOT_MQTTV5_TWIN_SECTIONS_UNSPECIFIED;
+  get_record rec = { 0 };
+  assert_int_equal(
+      az_iot_mqttv5_twin_client_get_with_options(&fx->twin, &opts, on_get, &rec), AZ_IOT_OK);
+  const az_iot_mock_call* get = last_get(fx);
+  assert_int_equal(get->payload_len, 0);
+  assert_int_equal(get->correlation_data_len, 16);
+  uint8_t corr[16];
+  memcpy(corr, get->correlation_data, sizeof(corr));
+
+  /* { 1: desired_version=3, 2: reported_version=5, 3: "{}", 4: "{}" } */
+  const uint8_t body[] = { 0x08, 0x03, 0x10, 0x05, 0x1A, 0x02, '{', '}', 0x22, 0x02, '{', '}' };
+  inject_twin(fx, "twin-get-response:1", corr, body, sizeof(body));
+  assert_true(rec.fired);
+  assert_int_equal(rec.status, AZ_IOT_OK);
+  assert_int_equal(rec.desired.version, 3);
+  assert_false(rec.desired.has_payload);
+  assert_int_equal(rec.reported.version, 5);
+  assert_false(rec.reported.has_payload);
+}
+
 static void get_with_options_rejects_invalid_arguments(void** state)
 {
   fixture* fx = (fixture*)*state;
@@ -1775,10 +1804,6 @@ static void get_with_options_rejects_invalid_arguments(void** state)
       AZ_IOT_ERR_INVALID_ARG);
   assert_int_equal(
       az_iot_mqttv5_twin_client_get_with_options(&fx->twin, NULL, on_get, &rec),
-      AZ_IOT_ERR_INVALID_ARG);
-  opts.sections = (az_iot_mqttv5_twin_sections)0;
-  assert_int_equal(
-      az_iot_mqttv5_twin_client_get_with_options(&fx->twin, &opts, on_get, &rec),
       AZ_IOT_ERR_INVALID_ARG);
   opts.sections = (az_iot_mqttv5_twin_sections)4;
   assert_int_equal(
@@ -3611,6 +3636,8 @@ int main(void)
     cmocka_unit_test_setup_teardown(set_desired_handler_rejects_a_null_client, setup, teardown),
     cmocka_unit_test_setup_teardown(
         get_with_options_encodes_the_selector_and_filters, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_versions_only_get_delivers_both_versions_without_payloads, setup, teardown),
     cmocka_unit_test_setup_teardown(get_with_options_rejects_invalid_arguments, setup, teardown),
     cmocka_unit_test_setup_teardown(the_default_get_options_request_both_sections, setup, teardown),
     cmocka_unit_test_setup_teardown(

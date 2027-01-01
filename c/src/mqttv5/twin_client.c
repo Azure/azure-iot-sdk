@@ -1570,7 +1570,6 @@ AZ_NODISCARD az_iot_result az_iot_mqttv5_twin_client_get_with_options(
     void* user_ctx)
 {
   if (!twin || !TI(twin).conn || !opts
-      || (unsigned)opts->sections < (unsigned)AZ_IOT_MQTTV5_TWIN_SECTIONS_DESIRED
       || (unsigned)opts->sections > (unsigned)AZ_IOT_MQTTV5_TWIN_SECTIONS_BOTH)
   {
     return AZ_IOT_ERR_INVALID_ARG;
