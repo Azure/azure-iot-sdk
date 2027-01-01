@@ -800,23 +800,16 @@ static bool _is_shared_subscription(az_span filter)
 
 AZ_NODISCARD az_result az_mqtt5_codec_encode_subscribe(
     az_span* dest,
-    az_mqtt5_subscription const* subs,
-    int32_t sub_count,
+    az_mqtt5_subscribe_options const* opts,
     uint16_t packet_id)
 {
-  return az_mqtt5_codec_encode_subscribe_with_identifier(dest, subs, sub_count, packet_id, 0);
-}
-
-AZ_NODISCARD az_result az_mqtt5_codec_encode_subscribe_with_identifier(
-    az_span* dest,
-    az_mqtt5_subscription const* subs,
-    int32_t sub_count,
-    uint16_t packet_id,
-    int32_t subscription_identifier)
-{
   _az_PRECONDITION_NOT_NULL(dest);
-  _az_PRECONDITION_NOT_NULL(subs);
-  _az_PRECONDITION(sub_count > 0);
+  _az_PRECONDITION_NOT_NULL(opts);
+  _az_PRECONDITION_NOT_NULL(opts->subscriptions);
+  _az_PRECONDITION(opts->subscription_count > 0);
+  az_mqtt5_subscription const* const subs = opts->subscriptions;
+  int32_t const sub_count = opts->subscription_count;
+  int32_t const subscription_identifier = opts->subscription_identifier;
 
   // 3.8.2.1.2: 1 to 268,435,455; 0 is a Protocol Error, so it stands for "none" here.
   if (subscription_identifier < 0 || subscription_identifier > _AZ_MQTT_VBI_MAX)

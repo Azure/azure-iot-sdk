@@ -1074,12 +1074,16 @@ static az_iot_result _azm_subscribe(
   subscription.qos = (az_mqtt_qos)qos;
   uint16_t packet_id = 0;
 #if AZ_IOT_AZ_MQTT_V == 5
-  az_result native = az_mqtt5_client_subscribe_with_identifier(
-      &m->client, &subscription, 1, (int32_t)subscription_identifier, &packet_id);
+  az_mqtt5_subscribe_options options = az_mqtt5_subscribe_options_default();
+  options.subscriptions = &subscription;
+  options.subscription_count = 1;
+  options.subscription_identifier = (int32_t)subscription_identifier;
+  az_result native = az_mqtt5_client_subscribe(&m->client, &options, &packet_id);
   if (native == AZ_MQTT_ERROR_NOT_SUPPORTED && subscription_identifier != 0)
   {
     // The server's CONNACK said Subscription Identifier Available = 0: subscribe without one.
-    native = az_mqtt5_client_subscribe_with_identifier(&m->client, &subscription, 1, 0, &packet_id);
+    options.subscription_identifier = 0;
+    native = az_mqtt5_client_subscribe(&m->client, &options, &packet_id);
   }
 #else
   (void)subscription_identifier;

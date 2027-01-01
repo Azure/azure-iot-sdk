@@ -146,9 +146,12 @@ The repository root is also an ESP-IDF component (options in [Kconfig](Kconfig))
   an acknowledgement above it closes the session with that result). A received packet above the
   client's own `connect_options.maximum_packet_size` (when non-zero) closes the session with
   `AZ_MQTT_ERROR_PACKET_TOO_LARGE`, after a best-effort DISCONNECT 0x95 (Packet too large).
-- mqttv5: `az_mqtt5_client_subscribe_with_identifier()` sends a Subscription Identifier (1 to
-  268,435,455), carried back in `publish_data.subscription_identifiers`. It fails with
-  `AZ_MQTT_ERROR_NOT_SUPPORTED` when the server's CONNACK said Subscription Identifier Available = 0.
+- mqttv5: `az_mqtt5_client_subscribe()` and `az_mqtt5_codec_encode_subscribe()` take
+  `az_mqtt5_subscribe_options` (start from `az_mqtt5_subscribe_options_default()`), as publish takes
+  `az_mqtt5_publish_options` (they took the subscriptions and their count). Its
+  `subscription_identifier` (1 to 268,435,455; 0 for none) comes back in
+  `publish_data.subscription_identifiers`; subscribe fails with `AZ_MQTT_ERROR_NOT_SUPPORTED` when
+  the server's CONNACK said Subscription Identifier Available = 0.
 - CMake:
   - targets: `az_mqtt::mqttv5` / `az_mqtt::mqttv3` (were `az_mqtt5::client` / `az_mqtt3::client`);
   - options: `AZ_MQTT_*` (were `AZ_MQTT5_*` / `AZ_MQTT3_*`).

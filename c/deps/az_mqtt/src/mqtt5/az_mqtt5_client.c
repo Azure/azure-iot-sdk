@@ -642,23 +642,13 @@ AZ_NODISCARD az_result az_mqtt5_client_publish(
 
 AZ_NODISCARD az_result az_mqtt5_client_subscribe(
     az_mqtt5_client* client,
-    az_mqtt5_subscription const* subscriptions,
-    int32_t subscription_count,
-    uint16_t* out_packet_id)
-{
-  return az_mqtt5_client_subscribe_with_identifier(
-      client, subscriptions, subscription_count, 0, out_packet_id);
-}
-
-AZ_NODISCARD az_result az_mqtt5_client_subscribe_with_identifier(
-    az_mqtt5_client* client,
-    az_mqtt5_subscription const* subscriptions,
-    int32_t subscription_count,
-    int32_t subscription_identifier,
+    az_mqtt5_subscribe_options const* options,
     uint16_t* out_packet_id)
 {
   _az_PRECONDITION_NOT_NULL(client);
-  _az_PRECONDITION_NOT_NULL(subscriptions);
+  _az_PRECONDITION_NOT_NULL(options);
+  _az_PRECONDITION_NOT_NULL(options->subscriptions);
+  int32_t const subscription_count = options->subscription_count;
 
   if (_CORE(client).state != AZ_MQTT_CLIENT_STATE_CONNECTED)
   {
@@ -669,7 +659,8 @@ AZ_NODISCARD az_result az_mqtt5_client_subscribe_with_identifier(
     return AZ_ERROR_ARG; // At least one; counted in the entry, to match the acknowledgement.
   }
   // 3.8.2.1.2: sending one to a server without them is a Protocol Error. Range: see the codec.
-  if (subscription_identifier > 0 && !client->_internal.server_subscription_identifier_available)
+  if (options->subscription_identifier > 0
+      && !client->_internal.server_subscription_identifier_available)
   {
     return AZ_MQTT_ERROR_NOT_SUPPORTED;
   }
@@ -680,8 +671,7 @@ AZ_NODISCARD az_result az_mqtt5_client_subscribe_with_identifier(
   entry->_internal.filter_count = (uint16_t)subscription_count;
   uint16_t const packet_id = entry->_internal.packet_id;
   az_span send_buf = _SEND_BUFFER(client);
-  az_result rc = az_mqtt5_codec_encode_subscribe_with_identifier(
-      &send_buf, subscriptions, subscription_count, packet_id, subscription_identifier);
+  az_result rc = az_mqtt5_codec_encode_subscribe(&send_buf, options, packet_id);
   rc = _az_mqtt_core_send_tracked_request(&client->_internal.core, entry, rc, send_buf);
   if (az_result_succeeded(rc) && out_packet_id != NULL)
   {
