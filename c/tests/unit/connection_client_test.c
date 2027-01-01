@@ -4536,6 +4536,37 @@ static void hub_mqtt_v5_a_suback_dispatched_late_in_its_pass_is_in_time(void** s
   assert_int_equal(fx->rec.states[fx->rec.count - 1], AZ_IOT_CONN_STATE_CONNECTED);
 }
 
+/* A dev/# SUBACK first dispatched in a pass that began after its deadline is a miss: the hub does
+ * not connect, and the timeout faults it (no reconnection policy). */
+static void hub_mqtt_v5_a_suback_after_its_deadline_is_a_timeout(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  az_iot_mock_mqtt_client* m = open_through_connack(fx, false);
+  const az_iot_mock_call* sub = last_call_of_kind(m, AZ_IOT_MOCK_CALL_SUBSCRIBE);
+  assert_non_null(sub);
+  uint16_t const device_bound_id = sub->packet_id;
+
+  az_iot_connection_client__expire_suback_deadlines(fx->client);
+  assert_true(az_iot_mock_mqtt_client_inject_suback(m, device_bound_id, AZ_IOT_OK));
+  (void)az_iot_connection_client_do_work(fx->client, 0);
+
+  assert_int_equal(fx->rec.states[fx->rec.count - 1], AZ_IOT_CONN_STATE_FAULTED);
+  assert_int_equal(fx->rec.reasons[fx->rec.count - 1], AZ_IOT_ERR_TIMEOUT);
+  assert_int_equal(count_states(&fx->rec, AZ_IOT_CONN_STATE_CONNECTED), 0);
+}
+
+/* After close(), an overdue dev/# SUBACK no longer bounds the wait for the peer's DISCONNECT. */
+static void hub_mqtt_v5_close_stops_the_device_bound_suback_bounding_the_wait(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  az_iot_mock_mqtt_client* m = open_through_connack(fx, false);
+  assert_int_equal(az_iot_connection_client_close(fx->client), AZ_IOT_OK);
+  az_iot_connection_client__expire_suback_deadlines(fx->client);
+
+  (void)az_iot_connection_client_do_work(fx->client, 1000u);
+  assert_true(az_iot_mock_mqtt_client_last_of(m, AZ_IOT_MOCK_CALL_PROCESS_LOOP)->timeout_ms > 0u);
+}
+
 static int s_late_binds;
 
 static az_iot_result count_late_bind(void* owner, az_iot_connection_client* client)
@@ -4584,6 +4615,10 @@ int main(void)
         teardown),
     cmocka_unit_test_setup_teardown(
         hub_mqtt_v5_a_suback_dispatched_late_in_its_pass_is_in_time, setup_mqtt_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        hub_mqtt_v5_a_suback_after_its_deadline_is_a_timeout, setup_mqtt_v5, teardown),
+    cmocka_unit_test_setup_teardown(
+        hub_mqtt_v5_close_stops_the_device_bound_suback_bounding_the_wait, setup_mqtt_v5, teardown),
     cmocka_unit_test_setup_teardown(
         hub_mqtt_v5_a_client_attached_while_connecting_binds_at_once, setup_mqtt_v5, teardown),
     cmocka_unit_test_setup_teardown(

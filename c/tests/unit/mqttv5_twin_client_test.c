@@ -1227,12 +1227,22 @@ static void set_desired(fixture* fx, desired_record* rec)
       az_iot_mqttv5_twin_client_set_desired_handler(&fx->twin, on_desired, rec), AZ_IOT_OK);
 }
 
+/* Set the handler while connected and answer its snapshot GET with an empty twin (version 0). */
+static void set_desired_on_an_empty_twin(fixture* fx, desired_record* rec)
+{
+  set_desired(fx, rec);
+  assert_int_equal(count_gets(fx), 1);
+  answer_last_get(fx, 0, NULL);
+  assert_false(rec->fired);
+  az_iot_mock_mqtt_client_clear_calls(fx->mock);
+}
+
 static void in_order_patches_are_delivered_as_patches(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
   desired_record rec = { 0 };
-  set_desired(fx, &rec);
+  set_desired_on_an_empty_twin(fx, &rec);
 
   inject_desired(fx, 1, "{\"a\":1}");
   assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH);
@@ -1330,7 +1340,7 @@ static void stale_and_duplicate_patches_are_dropped(void** state)
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
   desired_record rec = { 0 };
-  set_desired(fx, &rec);
+  set_desired_on_an_empty_twin(fx, &rec);
 
   inject_desired(fx, 1, "{\"a\":1}");
   inject_desired(fx, 2, "{\"b\":2}");
@@ -1345,7 +1355,7 @@ static void a_probe_at_the_delivered_version_costs_nothing(void** state)
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
   desired_record rec = { 0 };
-  set_desired(fx, &rec);
+  set_desired_on_an_empty_twin(fx, &rec);
 
   inject_desired(fx, 1, "{\"a\":1}");
   inject_desired(fx, 1, NULL);
@@ -1463,7 +1473,7 @@ static void a_get_ahead_fetches_a_snapshot(void** state)
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
   desired_record drec = { 0 };
-  set_desired(fx, &drec);
+  set_desired_on_an_empty_twin(fx, &drec);
 
   get_record rec = { 0 };
   uint8_t corr[16];
@@ -1640,7 +1650,7 @@ static void a_refused_snapshot_publish_is_sent_again(void** state)
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
   desired_record rec = { 0 };
-  set_desired(fx, &rec);
+  set_desired_on_an_empty_twin(fx, &rec);
 
   az_iot_mock_mqtt_client_set_next_result(fx->mock, AZ_IOT_MOCK_CALL_PUBLISH, AZ_IOT_ERR_BUSY);
   inject_desired(fx, 3, "{}");
@@ -1654,18 +1664,18 @@ static void a_refused_snapshot_publish_is_sent_again(void** state)
   assert_int_equal(rec.version, 4);
 }
 
-/* At desired version 0 the document is empty: a live handler has nothing to fetch. */
-static void a_handler_set_at_version_zero_fetches_nothing(void** state)
+/* Version 0 is unknown, not empty: a handler set while connected fetches a snapshot. */
+static void a_handler_set_before_any_version_is_known_fetches_a_snapshot(void** state)
 {
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
   desired_record rec = { 0 };
   set_desired(fx, &rec);
-  assert_int_equal(count_gets(fx), 0);
+  assert_int_equal(count_gets(fx), 1);
 
-  inject_desired(fx, 1, "{\"a\":1}");
-  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH);
-  assert_int_equal(rec.version, 1);
+  answer_last_get(fx, 4, "{\"s\":4}");
+  assert_int_equal(rec.kind, AZ_IOT_MQTTV5_TWIN_DESIRED_SNAPSHOT);
+  assert_int_equal(rec.version, 4);
 }
 
 /* A replacement handler holds nothing, even when the old one was current. */
@@ -1674,7 +1684,7 @@ static void a_replacement_handler_starts_from_a_snapshot(void** state)
   fixture* fx = (fixture*)*state;
   open_to_connected(fx);
   desired_record first = { 0 };
-  set_desired(fx, &first);
+  set_desired_on_an_empty_twin(fx, &first);
   inject_desired(fx, 1, "{\"a\":1}");
   assert_int_equal(count_gets(fx), 0);
 
@@ -2145,6 +2155,33 @@ static void a_snapshot_timeout_after_a_skipped_subscribe_is_sent_again(void** st
   expire_held_twin_requests(fx);
   assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
   assert_int_equal(az_iot_mock_mqtt_client_count_of(fx->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE), 1);
+  assert_int_equal(count_gets(fx), 1);
+  assert_true(az_iot_test_grant_pending_subscriptions(&fx->conn, fx->mock));
+  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
+  assert_int_equal(count_gets(fx), 2);
+}
+
+/* A re-SUBSCRIBE refused with BUSY is retried; the snapshot waits until dev/# is granted. */
+static void a_snapshot_waits_for_a_busy_resubscribe_to_be_granted(void** state)
+{
+  fixture* fx = (fixture*)*state;
+  desired_record rec = { 0 };
+  set_desired(fx, &rec);
+  open_to_connected(fx);
+  answer_last_get(fx, 5, "{\"s\":5}");
+  drop_session(fx);
+  assert_int_equal(az_iot_connection_client_open(&fx->conn), AZ_IOT_OK);
+  fx->mock = az_iot_mock_mqtt_adapter_last_client();
+  assert_true(az_iot_test_complete_mqttv5_connect_with_session_present(&fx->conn, fx->mock, true));
+  assert_int_equal(count_gets(fx), 1);
+
+  az_iot_mock_mqtt_client_set_next_result(fx->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE, AZ_IOT_ERR_BUSY);
+  expire_held_twin_requests(fx);
+  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
+  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
+  assert_int_equal(count_gets(fx), 1);
+
+  assert_true(az_iot_test_grant_pending_subscriptions(&fx->conn, fx->mock));
   assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
   assert_int_equal(count_gets(fx), 2);
 }
@@ -2925,6 +2962,9 @@ static void only_an_unanswered_request_rechecks_a_skipped_subscribe(void** state
   expire_wire_request_timeouts(fx);
   assert_int_equal(az_iot_mqttv5_twin_client_do_work(&fx->twin), AZ_IOT_OK);
   assert_int_equal(az_iot_mock_mqtt_client_count_of(fx->mock, AZ_IOT_MOCK_CALL_SUBSCRIBE), 1);
+  assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 2);
+  assert_true(az_iot_test_grant_pending_subscriptions(&fx->conn, fx->mock));
+  assert_int_equal(az_iot_connection_client_do_work(&fx->conn, 0), AZ_IOT_OK);
   assert_int_equal(count_publishes_of(fx, TWIN_PATCH_TYPE), 3);
 }
 
@@ -3562,7 +3602,8 @@ int main(void)
     cmocka_unit_test_setup_teardown(
         a_gap_before_connected_is_fetched_once_connected, setup, teardown),
     cmocka_unit_test_setup_teardown(a_refused_snapshot_publish_is_sent_again, setup, teardown),
-    cmocka_unit_test_setup_teardown(a_handler_set_at_version_zero_fetches_nothing, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_handler_set_before_any_version_is_known_fetches_a_snapshot, setup, teardown),
     cmocka_unit_test_setup_teardown(a_replacement_handler_starts_from_a_snapshot, setup, teardown),
     cmocka_unit_test_setup_teardown(
         an_app_get_does_not_deliver_to_the_desired_handler, setup, teardown),
@@ -3600,6 +3641,8 @@ int main(void)
         a_timeout_after_a_skipped_subscribe_resubscribes_once, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_snapshot_timeout_after_a_skipped_subscribe_is_sent_again, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        a_snapshot_waits_for_a_busy_resubscribe_to_be_granted, setup, teardown),
     cmocka_unit_test_setup_teardown(
         a_patch_while_disconnected_is_sent_once_connected, setup, teardown),
     cmocka_unit_test_setup_teardown(

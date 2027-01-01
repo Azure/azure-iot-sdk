@@ -396,9 +396,9 @@ extern "C"
   /**
    * @brief Set the desired-state handler.
    *
-   * A handler set while connected is fetched a snapshot when the service's
-   * desired version is above 0, so one set late or resumed after a pause starts
-   * from current state; at version 0 the document is empty and nothing is sent.
+   * A handler set while connected is fetched a snapshot, so one set late or
+   * resumed after a pause starts from current state; one set while disconnected
+   * is fetched one on connect.
    * NULL pauses delivery; nothing received while paused counts as delivered.
    */
   az_iot_result az_iot_mqttv5_twin_client_set_desired_handler(

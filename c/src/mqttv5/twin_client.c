@@ -712,13 +712,22 @@ static void on_patch_response(az_iot_mqttv5_twin_client* t, const az_iot_mqtt_me
   }
 }
 
-/** @brief Send the patch when it is due: connected, if_match known, no resend timer running. */
+/**
+ * @brief Whether requests can be sent: connected, with `dev/#` granted. After a re-SUBSCRIBE they
+ *        wait for its SUBACK (connection spec section 2, rule 3).
+ */
+static bool requests_can_be_sent(const az_iot_mqttv5_twin_client* t)
+{
+  return az_iot_connection_client__is_connected(TI(t).conn)
+      && az_iot_connection_client__device_bound_subscription_granted(TI(t).conn);
+}
+
+/** @brief Send the patch when it is due: sendable, if_match known, no resend timer running. */
 static void send_patch_if_due(az_iot_mqttv5_twin_client* t)
 {
   if (patch_is_unacknowledged(t) && !TI(t).patch.live && TI(t).patch_if_match != 0u
       && !TI(t).patch_needs_reported_version
-      && !az_iot_deadline__is_set(&TI(t).patch.resend_deadline)
-      && az_iot_connection_client__is_connected(TI(t).conn))
+      && !az_iot_deadline__is_set(&TI(t).patch.resend_deadline) && requests_can_be_sent(t))
   {
     send_wire_request(t, &TI(t).patch);
   }
@@ -807,7 +816,7 @@ static bool wire_get_answers_all_needs(az_iot_mqttv5_twin_client* t)
 /** @brief Keep one GET on the wire that answers every need (twin spec 4.4 rule 2), or none. */
 static void reconcile_wire_get(az_iot_mqttv5_twin_client* t)
 {
-  if (!az_iot_connection_client__is_connected(TI(t).conn))
+  if (!requests_can_be_sent(t))
   {
     return;
   }
@@ -1684,9 +1693,9 @@ az_iot_result az_iot_mqttv5_twin_client_set_desired_handler(
   }
   TI(twin).desired_handler = cb;
   TI(twin).desired_handler_ctx = user_ctx;
-  /* A new or resumed handler holds nothing yet. */
+  /* A new or resumed handler holds nothing yet: it starts from a snapshot. */
   TI(twin).desired_properties_device_version = 0;
-  update_desired_get_needed(twin);
+  TI(twin).desired_get_needed = cb != NULL;
   if (TI(twin).conn)
   {
     process(twin);
