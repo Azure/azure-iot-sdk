@@ -515,6 +515,13 @@ static void _azm_on_publish(_AZM(client) * client, _AZM(publish_data) const* pub
     message.correlation_data = az_span_ptr(publish->correlation_data);
     message.correlation_data_len = (size_t)az_span_size(publish->correlation_data);
   }
+  for (int32_t i = 0; i < publish->subscription_identifier_count
+       && message.subscription_identifier_count < AZ_IOT_MQTT_MAX_SUBSCRIPTION_IDENTIFIERS;
+       i++)
+  {
+    message.subscription_identifiers[message.subscription_identifier_count++]
+        = (uint32_t)publish->subscription_identifiers[i];
+  }
 #endif
   az_iot_mqtt_event event;
   memset(&event, 0, sizeof(event));
@@ -1048,9 +1055,11 @@ static az_iot_result _azm_subscribe(
     az_iot_mqtt_client* self,
     const char* topic_filter,
     az_iot_mqtt_qos qos,
+    uint32_t subscription_identifier,
     uint16_t* out_packet_id)
 {
-  if (self == NULL || topic_filter == NULL || topic_filter[0] == '\0' || !_azm_qos_valid(qos))
+  if (self == NULL || topic_filter == NULL || topic_filter[0] == '\0' || !_azm_qos_valid(qos)
+      || subscription_identifier > AZ_IOT_MQTT_SUBSCRIPTION_IDENTIFIER_MAX)
   {
     return AZ_IOT_ERR_INVALID_ARG;
   }
@@ -1064,8 +1073,23 @@ static az_iot_result _azm_subscribe(
   subscription.topic_filter = az_span_create_from_str((char*)(uintptr_t)topic_filter);
   subscription.qos = (az_mqtt_qos)qos;
   uint16_t packet_id = 0;
-  az_iot_result const rc = az_iot_az_mqtt_request_result(
-      _AZM(client_subscribe)(&m->client, &subscription, 1, &packet_id));
+#if AZ_IOT_AZ_MQTT_V == 5
+  az_mqtt5_subscribe_options options = az_mqtt5_subscribe_options_default();
+  options.subscriptions = &subscription;
+  options.subscription_count = 1;
+  options.subscription_identifier = (int32_t)subscription_identifier;
+  az_result native = az_mqtt5_client_subscribe(&m->client, &options, &packet_id);
+  if (native == AZ_MQTT_ERROR_NOT_SUPPORTED && subscription_identifier != 0)
+  {
+    // The server's CONNACK said Subscription Identifier Available = 0: subscribe without one.
+    options.subscription_identifier = 0;
+    native = az_mqtt5_client_subscribe(&m->client, &options, &packet_id);
+  }
+#else
+  (void)subscription_identifier;
+  az_result const native = _AZM(client_subscribe)(&m->client, &subscription, 1, &packet_id);
+#endif
+  az_iot_result const rc = az_iot_az_mqtt_request_result(native);
   if (rc == AZ_IOT_OK && out_packet_id != NULL)
   {
     *out_packet_id = packet_id;

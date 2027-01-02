@@ -194,7 +194,8 @@ static void invalid_qos_and_v3_password_without_user_are_refused(void** state)
     msg.topic = "t";
     msg.qos = (az_iot_mqtt_qos)3;
     assert_int_equal(c->iface->publish(c, &msg, NULL), AZ_IOT_ERR_INVALID_ARG);
-    assert_int_equal(c->iface->subscribe(c, "t", (az_iot_mqtt_qos)3, NULL), AZ_IOT_ERR_INVALID_ARG);
+    assert_int_equal(
+        c->iface->subscribe(c, "t", (az_iot_mqtt_qos)3, 0, NULL), AZ_IOT_ERR_INVALID_ARG);
     az_iot_mqtt_connect_options o = valid_connect();
     o.lwt.topic = "will";
     o.lwt.qos = (az_iot_mqtt_qos)3;

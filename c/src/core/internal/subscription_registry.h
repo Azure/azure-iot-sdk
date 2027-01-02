@@ -175,7 +175,7 @@ extern "C"
       const char* topic_filter);
   /** @brief Make @p owner's granted @p topic_filter pending again, so the next write pass sends its
    *  SUBSCRIBE again on the writable session. @return Whether it was granted and is now pending. */
-  bool az_iot_subscription_registry__subscribe_again(
+  bool az_iot_subscription_registry__mark_for_resubscription(
       az_iot_subscription_registry* registry,
       const void* owner,
       const char* topic_filter);

@@ -312,12 +312,14 @@ static az_iot_result mock_subscribe(
     az_iot_mqtt_client* self,
     const char* topic_filter,
     az_iot_mqtt_qos qos,
+    uint32_t subscription_identifier,
     uint16_t* out_packet_id)
 {
   az_iot_mock_mqtt_client* m = mock_self(self);
   az_iot_mock_call* c = push_call(m, AZ_IOT_MOCK_CALL_SUBSCRIBE);
   copy_str(c->topic, sizeof(c->topic), topic_filter);
   c->qos = qos;
+  c->subscription_identifier = subscription_identifier;
   c->packet_id = alloc_packet_id(m);
   if (out_packet_id)
   {

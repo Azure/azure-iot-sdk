@@ -191,11 +191,13 @@ static az_iot_result standin_subscribe(
     az_iot_mqtt_client* self,
     const char* topic_filter,
     az_iot_mqtt_qos qos,
+    uint32_t subscription_identifier,
     uint16_t* out_packet_id)
 {
   (void)self;
   (void)topic_filter;
   (void)qos;
+  (void)subscription_identifier;
   (void)out_packet_id;
   return AZ_IOT_ERR_NOT_CONNECTED;
 }
