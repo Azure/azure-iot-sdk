@@ -83,16 +83,15 @@ AZ_NODISCARD az_result az_mqtt5_codec_encode_pubcomp(
 
 /**
  * @brief Encode a SUBSCRIBE packet.
- * @param[in]     subs      Array of subscriptions.
- * @param[in]     sub_count Number of subscriptions.
+ * @param[in]     opts      Topic Filters (at least one) and properties.
  * @param[in]     packet_id Packet identifier.
  * @retval AZ_ERROR_ARG A Topic Filter empty, with a misplaced wildcard or not valid UTF-8; a QoS or
- * Retain Handling over 2; No Local on a Shared Subscription ("$share/").
+ * Retain Handling over 2; No Local on a Shared Subscription ("$share/"); a Subscription Identifier
+ * out of range.
  */
 AZ_NODISCARD az_result az_mqtt5_codec_encode_subscribe(
     az_span* dest,
-    az_mqtt5_subscription const* subs,
-    int32_t sub_count,
+    az_mqtt5_subscribe_options const* opts,
     uint16_t packet_id);
 
 /**

@@ -3742,6 +3742,7 @@ static void on_dps_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
             c->dps_mqtt,
             AZ_IOT_PROVISIONING_CLIENT_REGISTER_SUBSCRIBE_TOPIC,
             AZ_IOT_MQTT_QOS_1,
+            0,
             &pid);
         if (r != AZ_IOT_OK)
         {
@@ -5223,7 +5224,7 @@ static az_iot_result presence_start(az_iot_connection_client* c, bool session_pr
 
   uint16_t pid = 0;
   az_iot_result r
-      = c->active_client->iface->subscribe(c->active_client, topic, AZ_IOT_MQTT_QOS_1, &pid);
+      = c->active_client->iface->subscribe(c->active_client, topic, AZ_IOT_MQTT_QOS_1, 0, &pid);
   if (r != AZ_IOT_OK)
   {
     stage_local_error(c, AZ_IOT_CONN_SCOPE_HUB, r, "presence subscribe() failed");
@@ -10054,7 +10055,7 @@ az_iot_result az_iot_connection_client__subscribe(
     return AZ_IOT_ERR_NOT_CONNECTED;
   }
   return client->active_client->iface->subscribe(
-      client->active_client, topic_filter, qos, out_packet_id);
+      client->active_client, topic_filter, qos, 0, out_packet_id);
 }
 
 az_iot_result az_iot_connection_client__add_subscription_on_connect(

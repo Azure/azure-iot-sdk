@@ -942,7 +942,7 @@ static void a_refused_subscribe_or_unsubscribe_says_whether_to_retry(void** stat
     mock_paho_set_request_rc(cases[i].paho_rc);
     uint16_t packet_id = 0;
     assert_int_equal(
-        client->iface->subscribe(client, "app/#", AZ_IOT_MQTT_QOS_1, &packet_id),
+        client->iface->subscribe(client, "app/#", AZ_IOT_MQTT_QOS_1, 0, &packet_id),
         cases[i].expected);
     assert_int_equal(client->iface->unsubscribe(client, "app/#", &packet_id), cases[i].expected);
     client->iface->destroy(client);
