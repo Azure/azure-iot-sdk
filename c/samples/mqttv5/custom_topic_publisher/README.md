@@ -17,7 +17,9 @@ and closes.
 - Publishes at QoS 1 with a content type and one user property. The client adds no properties of
   its own. At QoS 1 a refused message completes with the hub's reason code and Reason String;
   at QoS 0 the hub sends no acknowledgement, so a refused message is dropped without an error.
-- Custom topics are publish only.
+- Only publishes. To receive on custom topics, call `az_iot_mqttv5_custom_topic_client_subscribe()`
+  with a message callback for that subscription; the hub must allow the device to subscribe
+  through a topic group (see `az_iot_custom_topic_client.h`).
 - The MQTT adapter builds an MQTT 3.1.1 client for DPS, then an MQTT 5 one for the hub, in turn in one workspace.
 - Platforms: Linux and Windows.
 

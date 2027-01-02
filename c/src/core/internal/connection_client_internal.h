@@ -575,6 +575,32 @@ extern "C"
       az_iot_subscription_result_callback on_result);
 
   /**
+   * @brief Register an application subscription: a FAILS_SELF persistent subscription, as
+   * az_iot_connection_client__add_subscription_on_connect(), whose messages go to
+   * @p message_handler.
+   *
+   * Its SUBSCRIBE carries Subscription Identifier (registry slot + 1), the same on every restore.
+   * A message no feature client takes by topic prefix is passed to @p deliver_message once per
+   * identifier it carries whose subscription is live and matches the topic; when it carries none,
+   * once per such subscription. Registering again replaces the handler; withdrawing it stops
+   * delivery at once.
+   *
+   * @return AZ_IOT_ERR_INVALID_ARG when @p deliver_message or the handler's callback is NULL;
+   *         AZ_IOT_ERR_ALREADY_INITIALIZED when another application subscription has the same
+   *         filter on the wire (`{deviceId}` expanded), as the broker keeps one subscription, with
+   *         one identifier, per filter; otherwise as
+   *         az_iot_connection_client__add_subscription_on_connect().
+   */
+  az_iot_result az_iot_connection_client__add_application_subscription(
+      az_iot_connection_client* client,
+      const char* topic_filter,
+      az_iot_mqtt_qos qos,
+      const void* owner,
+      az_iot_subscription_result_callback on_result,
+      az_iot_subscription_deliver_message_callback deliver_message,
+      az_iot_subscription_message_handler message_handler);
+
+  /**
    * @brief Withdraw every persistent subscription registered by @p owner.
    *
    * An entry the broker may hold is UNSUBSCRIBEd (now, or on the next session that resumes the
@@ -605,6 +631,21 @@ extern "C"
       az_iot_connection_client* client,
       const void* owner,
       const char* topic_filter);
+
+  /**
+   * @brief Persistent subscriptions of @p profile the broker may hold or will be sent: live ones,
+   *        and withdrawn ones until their UNSUBSCRIBE is acknowledged or made moot.
+   *
+   * @param filter_prefix Count only filters starting with it; NULL for all.
+   * @param excluded_filter A filter not to count, so re-registering it is not counted twice; may
+   *        be NULL. Compared on the wire (`{deviceId}` expanded), as a registration reclaims a
+   *        slot.
+   */
+  size_t az_iot_connection_client__count_subscriptions_in_use(
+      const az_iot_connection_client* client,
+      az_iot_connection_profile profile,
+      const char* filter_prefix,
+      const char* excluded_filter);
 
   /* Build the topics a feature client needs, once the connection knows the
    * device id and generation it will actually use.

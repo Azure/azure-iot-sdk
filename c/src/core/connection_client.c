@@ -5610,7 +5610,18 @@ static void on_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
           break;
         }
         enter_callback(c);
-        (void)az_iot_dispatch_route(&c->dispatch, evt->message);
+        /* A feature client's own topic first, by prefix; otherwise an application
+         * subscription's, by Subscription Identifier. */
+        if (!az_iot_dispatch_route(&c->dispatch, evt->message)
+            && az_iot_subscription_registry__deliver_message(
+                   &c->subscriptions, az_iot_connection_client__device_id(c), evt->message)
+                == 0)
+        {
+          AZ_IOT_LOG_DEBUGF(
+              AZ_IOT_LOG_COMPONENT_CONNECTION,
+              "message on '%s' dropped: no subscription takes it",
+              evt->message->topic != NULL ? evt->message->topic : "");
+        }
         leave_callback(c);
       }
       break;
@@ -10058,13 +10069,16 @@ az_iot_result az_iot_connection_client__subscribe(
       client->active_client, topic_filter, qos, 0, out_packet_id);
 }
 
-az_iot_result az_iot_connection_client__add_subscription_on_connect(
+/** @brief Register @p topic_filter for @p owner; see the two public wrappers for the contract. */
+static az_iot_result add_subscription(
     az_iot_connection_client* client,
     const char* topic_filter,
     az_iot_mqtt_qos qos,
     const void* owner,
     az_iot_subscription_failure_scope failure_scope,
-    az_iot_subscription_result_callback on_result)
+    az_iot_subscription_result_callback on_result,
+    az_iot_subscription_deliver_message_callback deliver_message,
+    az_iot_subscription_message_handler message_handler)
 {
   if (!client || !topic_filter)
   {
@@ -10083,7 +10097,52 @@ az_iot_result az_iot_connection_client__add_subscription_on_connect(
       owner,
       profile,
       failure_scope,
-      on_result);
+      on_result,
+      deliver_message,
+      message_handler);
+}
+
+az_iot_result az_iot_connection_client__add_subscription_on_connect(
+    az_iot_connection_client* client,
+    const char* topic_filter,
+    az_iot_mqtt_qos qos,
+    const void* owner,
+    az_iot_subscription_failure_scope failure_scope,
+    az_iot_subscription_result_callback on_result)
+{
+  return add_subscription(
+      client,
+      topic_filter,
+      qos,
+      owner,
+      failure_scope,
+      on_result,
+      NULL,
+      (az_iot_subscription_message_handler){ 0 });
+}
+
+az_iot_result az_iot_connection_client__add_application_subscription(
+    az_iot_connection_client* client,
+    const char* topic_filter,
+    az_iot_mqtt_qos qos,
+    const void* owner,
+    az_iot_subscription_result_callback on_result,
+    az_iot_subscription_deliver_message_callback deliver_message,
+    az_iot_subscription_message_handler message_handler)
+{
+  if (!deliver_message || !message_handler.callback)
+  {
+    return AZ_IOT_ERR_INVALID_ARG;
+  }
+  return add_subscription(
+      client,
+      topic_filter,
+      qos,
+      owner,
+      AZ_IOT_SUBSCRIPTION_FAILS_SELF,
+      on_result,
+      deliver_message,
+      message_handler);
 }
 
 size_t az_iot_connection_client__remove_subscriptions_for(
@@ -10118,6 +10177,21 @@ az_iot_result az_iot_connection_client__remove_subscription(
     write_pending_subscriptions(client);
   }
   return result;
+}
+
+size_t az_iot_connection_client__count_subscriptions_in_use(
+    const az_iot_connection_client* client,
+    az_iot_connection_profile profile,
+    const char* filter_prefix,
+    const char* excluded_filter)
+{
+  return client != NULL ? az_iot_subscription_registry__count_in_use(
+                              &client->subscriptions,
+                              profile,
+                              filter_prefix,
+                              excluded_filter,
+                              az_iot_connection_client__device_id(client))
+                        : 0;
 }
 
 /* ------------------------------------------------------------------------- */
