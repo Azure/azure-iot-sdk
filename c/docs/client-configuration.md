@@ -361,7 +361,7 @@ entries live in the options' `workspace` (static, stack or heap), owned by the c
 | mqttv5 direct methods (`az_iot_mqttv5_direct_method_client_limits`) | `max_concurrent_invocations` | 16 | Invocations running (handed to a handler and not yet answered), at most 255. A request past it is answered `DEVICE_BUSY` without running a handler. |
 | | `max_methods` | 8 | Method names one client can declare, at most 1024. |
 | | `max_result_body_size` | 512 | Result body bytes, at most 131072 (the IoT Hub direct method payload limit). The client holds one result buffer, used while a result is encoded and published. A larger body is refused with `AZ_IOT_ERR_NOT_ENOUGH_SPACE`, and the invocation can be answered again. |
-| mqttv3 and mqttv5 twin (`az_iot_twin_client_limits`) | `max_pending_requests` | 8 | Twin requests (GET, reported patch) awaiting their answer, at most 1024. A request past it is refused with `AZ_IOT_ERR_NOT_SUPPORTED`. The mqttv5 workspace holds one more, for the client's own desired-snapshot GET. |
+| mqttv3 and mqttv5 twin (`az_iot_twin_client_limits`) | `max_pending_requests` | 8 | Twin requests awaiting their answer, at most 1024: mqttv3 GETs and reported patches; mqttv5 application GETs only (one reported patch is held besides, and another returns `AZ_IOT_ERR_BUSY` until it is acknowledged). A request past it is refused with `AZ_IOT_ERR_NOT_SUPPORTED`. |
 
 ```c
 /* mqttv3 direct methods, one invocation at a time. */

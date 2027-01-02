@@ -46,8 +46,7 @@
 /* Reported changes reach the REST twin eventually. */
 #define E2E_PROPAGATION_TIMEOUT_S 60
 #define E2E_CONNECT_TIMEOUT_S 60
-/* The mqttv3 reported limit is 32 KiB; this is above it. Built from 1 KiB values: a single
- * value over the per-value limit is refused as PAYLOAD_INVALID instead. */
+/* Above AZ_IOT_MQTTV5_TWIN_REPORTED_PATCH_MAX (32 KiB). */
 #define E2E_BIG_PATCH_LEN (40u * 1024u)
 #define E2E_BIG_VALUE_LEN 1000u
 #define E2E_ENCODE_MAX (48u * 1024u + AZ_IOT_MQTTV5_TWIN_ENCODE_OVERHEAD)
@@ -652,6 +651,8 @@ static const char* verdict_name(az_iot_mqttv5_twin_patch_status s)
       return "PAYLOAD_TOO_LARGE";
     case AZ_IOT_MQTTV5_TWIN_PATCH_INTERNAL_ERROR:
       return "INTERNAL_ERROR";
+    case AZ_IOT_MQTTV5_TWIN_PATCH_THROTTLED:
+      return "THROTTLED";
     case AZ_IOT_MQTTV5_TWIN_PATCH_UNSPECIFIED:
       return "UNSPECIFIED";
     default:
@@ -659,34 +660,21 @@ static const char* verdict_name(az_iot_mqttv5_twin_patch_status s)
   }
 }
 
-/** @brief Send a reported patch (with @p if_match unless NULL) and wait for its outcome. */
-static const patch_record* device_patch(
-    fixture* fx,
-    const uint64_t* if_match,
-    const char* payload,
-    size_t len)
+/** @brief Send a reported patch and wait for its outcome. */
+static const patch_record* device_patch(fixture* fx, const char* payload, size_t len)
 {
   assert_true(fx->patches_used < E2E_MAX_PATCHES);
   patch_record* p = &fx->patches[fx->patches_used++];
-  p->submit = if_match ? az_iot_mqttv5_twin_client_patch_reported_if_match(
-                             &fx->twin, *if_match, (const uint8_t*)payload, len, on_patch, p)
-                       : az_iot_mqttv5_twin_client_patch_reported(
-                             &fx->twin, (const uint8_t*)payload, len, on_patch, p);
+  p->submit = az_iot_mqttv5_twin_client_patch_reported(
+      &fx->twin, (const uint8_t*)payload, len, on_patch, p);
   for (time_t start = time(NULL);
        p->submit == AZ_IOT_OK && !p->done && (time(NULL) - start) < E2E_DEVICE_REQUEST_WAIT_S;)
   {
     pump(fx);
   }
-  char if_match_text[24] = "auto";
-  if (if_match)
-  {
-    snprintf(if_match_text, sizeof(if_match_text), "%llu", (unsigned long long)*if_match);
-  }
   printf(
-      "[e2e] reported patch (%zu bytes, if_match=%s): submit=%s done=%d ack=%s verdict=%s(%d) "
-      "v%llu\n",
+      "[e2e] reported patch (%zu bytes): submit=%s done=%d ack=%s verdict=%s(%d) v%llu\n",
       len,
-      if_match_text,
       az_iot_result_to_string(p->submit),
       (int)p->done,
       p->done ? az_iot_result_to_string(p->status) : "-",
@@ -725,7 +713,7 @@ static const patch_record* device_report_marker(
   snprintf(*name, sizeof(*name), "e2e_%s", tag);
   char json[256];
   snprintf(json, sizeof(json), "{\"%s\":\"%s\"}", *name, *marker);
-  const patch_record* p = device_patch(fx, NULL, json, strlen(json));
+  const patch_record* p = device_patch(fx, json, strlen(json));
   assert_patch_ok(p);
   return p;
 }
@@ -940,37 +928,20 @@ static void null_member_deletes_reported_property(void** state)
 
   char json[128];
   snprintf(json, sizeof(json), "{\"%s\":null}", name);
-  assert_patch_ok(device_patch(fx, NULL, json, strlen(json)));
+  assert_patch_ok(device_patch(fx, json, strlen(json)));
   assert_true(service_wait_reported(fx, name, NULL));
 }
 
-/* A patch whose if_match is behind the current version is refused; the next one applies. */
-static void stale_if_match_is_refused(void** state)
+/* Each patch carries the reported version the client last learned as if_match, so consecutive
+ * patches are applied at consecutive versions. */
+static void consecutive_reported_patches_apply_at_consecutive_versions(void** state)
 {
   fixture* fx = (fixture*)*state;
   char name[96];
   char marker[64];
-  const uint64_t old_version = device_report_marker(fx, "ifm", &name, &marker)->version;
-  const uint64_t current = device_report_marker(fx, "ifm", &name, &marker)->version;
-  assert_true(current > old_version);
-
-  make_marker(marker, sizeof(marker), "ifm");
-  char json[256];
-  snprintf(json, sizeof(json), "{\"%s\":\"%s\"}", name, marker);
-  const patch_record* stale = device_patch(fx, &old_version, json, strlen(json));
-  assert_int_equal(stale->submit, AZ_IOT_OK);
-  assert_true(stale->done);
-  assert_int_equal(stale->status, AZ_IOT_OK);
-  if (stale->verdict != AZ_IOT_MQTTV5_TWIN_PATCH_VERSION_MISMATCH)
-  {
-    fail_msg("stale if_match: expected VERSION_MISMATCH, got %s", verdict_name(stale->verdict));
-  }
-
-  const patch_record* next = device_patch(fx, NULL, json, strlen(json));
-  assert_patch_ok(next);
-  assert_true(next->version > current);
-  /* The refusal reports the unchanged current version. */
-  assert_int_equal(stale->version, current);
+  const uint64_t first = device_report_marker(fx, "ifm", &name, &marker)->version;
+  const uint64_t second = device_report_marker(fx, "ifm", &name, &marker)->version;
+  assert_int_equal(second, first + 1u);
 }
 
 /* A non-JSON patch is refused without ending the session. */
@@ -981,7 +952,7 @@ static void invalid_reported_payload_is_refused(void** state)
   make_marker(marker, sizeof(marker), "bad");
   char bad[128];
   snprintf(bad, sizeof(bad), "e2e not json %s {", marker);
-  const patch_record* p = device_patch(fx, NULL, bad, strlen(bad));
+  const patch_record* p = device_patch(fx, bad, strlen(bad));
   assert_int_equal(p->submit, AZ_IOT_OK);
   /* A timeout or an undecodable ack is not a refusal. */
   if (!p->done || p->status != AZ_IOT_OK || p->verdict != AZ_IOT_MQTTV5_TWIN_PATCH_PAYLOAD_INVALID)
@@ -999,75 +970,15 @@ static void invalid_reported_payload_is_refused(void** state)
   (void)device_report_marker(fx, "bad", &name, &marker);
 }
 
-/**
- * @brief Whether the service twin may hold reported member @p name, read over
- * E2E_PROPAGATION_TIMEOUT_S; a body that is not complete JSON (over the REST read limit) counts.
- */
-static bool service_reported_may_exist(fixture* fx, const char* name)
-{
-  for (time_t start = time(NULL); (time(NULL) - start) < E2E_PROPAGATION_TIMEOUT_S;)
-  {
-    service_get_twin(fx);
-    const bool valid = twin_json_valid();
-    if (!valid || twin_reported_exists(name))
-    {
-      printf("[e2e] service twin: '%s' present or unreadable (valid json=%d)\n", name, (int)valid);
-      print_twin_json();
-      return true;
-    }
-    pump_for(fx, 1);
-  }
-  return false;
-}
-
-/**
- * @brief Delete reported member @p name and confirm the service no longer holds it.
- * Retries once on VERSION_MISMATCH, which refreshes the client's cached version (stale when the
- * patch that created @p name was applied but its response was lost).
- * @return A failure description, or NULL when deleted.
- */
-static const char* delete_reported_member(fixture* fx, const char* name)
-{
-  char json[64];
-  snprintf(json, sizeof(json), "{\"%s\":null}", name);
-  if (!wait_connected(fx))
-  {
-    return "device not reconnected";
-  }
-  const patch_record* p = device_patch(fx, NULL, json, strlen(json));
-  if (p->submit == AZ_IOT_OK && p->done && p->status == AZ_IOT_OK
-      && p->verdict == AZ_IOT_MQTTV5_TWIN_PATCH_VERSION_MISMATCH)
-  {
-    p = device_patch(fx, NULL, json, strlen(json));
-  }
-  if (p->submit != AZ_IOT_OK || !p->done || p->status != AZ_IOT_OK
-      || p->verdict != AZ_IOT_MQTTV5_TWIN_PATCH_OK)
-  {
-    return "delete patch not applied";
-  }
-  for (time_t start = time(NULL); (time(NULL) - start) < E2E_PROPAGATION_TIMEOUT_S;)
-  {
-    service_get_twin(fx);
-    if (twin_json_valid() && !twin_reported_exists(name))
-    {
-      return NULL;
-    }
-    pump_for(fx, 1);
-  }
-  print_twin_json();
-  return "still present after the delete patch";
-}
-
-/* A reported patch above the mqttv3 limit is refused as PAYLOAD_TOO_LARGE. Without a decoded
- * ack the service twin must not hold the property; the device can still patch after it. */
+/* A reported patch above AZ_IOT_MQTTV5_TWIN_REPORTED_PATCH_MAX is refused locally, sends
+ * nothing and leaves the session up; the device can still patch after it. */
 static void oversized_reported_patch_is_refused(void** state)
 {
   fixture* fx = (fixture*)*state;
   char marker[64];
-  const char* name = "e2e_big";
   make_marker(marker, sizeof(marker), "big");
   /* {"e2e_big":{"m":"<marker>","v00":"xx..",...}}, each value E2E_BIG_VALUE_LEN bytes. */
-  int len = snprintf(g_big, sizeof(g_big), "{\"%s\":{\"m\":\"%s\"", name, marker);
+  int len = snprintf(g_big, sizeof(g_big), "{\"e2e_big\":{\"m\":\"%s\"", marker);
   assert_true(len > 0);
   for (unsigned i = 0; (size_t)len + E2E_BIG_VALUE_LEN + 16u < E2E_BIG_PATCH_LEN; ++i)
   {
@@ -1080,44 +991,13 @@ static void oversized_reported_patch_is_refused(void** state)
   }
   memcpy(g_big + len, "}}", 3);
   len += 2;
-  assert_true((size_t)len > 32u * 1024u && (size_t)len <= E2E_BIG_PATCH_LEN);
+  assert_true(
+      (size_t)len > AZ_IOT_MQTTV5_TWIN_REPORTED_PATCH_MAX && (size_t)len <= E2E_BIG_PATCH_LEN);
 
-  const patch_record* p = device_patch(fx, NULL, g_big, (size_t)len);
-  const bool acked = p->submit == AZ_IOT_OK && p->done && p->status == AZ_IOT_OK;
-  const char* outcome = p->submit != AZ_IOT_OK ? "submission failed"
-      : !p->done                               ? "no ack before the wait ended"
-      : p->status != AZ_IOT_OK                 ? "ack failed (timeout, disconnect or decode)"
-      : p->verdict == AZ_IOT_MQTTV5_TWIN_PATCH_PAYLOAD_TOO_LARGE ? "refused as PAYLOAD_TOO_LARGE"
-                                                                 : "acked with another verdict";
-  printf(
-      "[e2e] oversized patch: %s; submit=%s done=%d ack=%s verdict=%s v%llu hub_drops=%d\n",
-      outcome,
-      az_iot_result_to_string(p->submit),
-      (int)p->done,
-      p->done ? az_iot_result_to_string(p->status) : "-",
-      verdict_name(p->verdict),
-      (unsigned long long)p->version,
-      fx->hub_drops);
-
-  if (!acked || p->verdict != AZ_IOT_MQTTV5_TWIN_PATCH_PAYLOAD_TOO_LARGE)
-  {
-    if (service_reported_may_exist(fx, name))
-    {
-      /* Keep the twin under the REST read limit for the tests that follow. */
-      const char* cleanup = delete_reported_member(fx, name);
-      fail_msg(
-          "oversized patch (%s) left '%s' in the service twin; cleanup: %s",
-          outcome,
-          name,
-          cleanup != NULL ? cleanup : "deleted");
-    }
-    if (acked)
-    {
-      fail_msg("oversized patch: expected PAYLOAD_TOO_LARGE, got %s", verdict_name(p->verdict));
-    }
-    printf("[e2e] oversized patch: %s and '%s' is absent from the service twin\n", outcome, name);
-  }
-
+  const patch_record* p = device_patch(fx, g_big, (size_t)len);
+  assert_int_equal(p->submit, AZ_IOT_ERR_INVALID_ARG);
+  assert_false(p->done);
+  assert_int_equal(fx->hub_drops, 0);
   assert_true(wait_connected(fx));
   char after[96];
   (void)device_report_marker(fx, "after", &after, &marker);
@@ -1477,7 +1357,8 @@ int main(void)
     cmocka_unit_test_setup_teardown(get_returns_both_sections, setup, teardown),
     cmocka_unit_test_setup_teardown(get_with_options_selects_sections, setup, teardown),
     cmocka_unit_test_setup_teardown(null_member_deletes_reported_property, setup, teardown),
-    cmocka_unit_test_setup_teardown(stale_if_match_is_refused, setup, teardown),
+    cmocka_unit_test_setup_teardown(
+        consecutive_reported_patches_apply_at_consecutive_versions, setup, teardown),
     cmocka_unit_test_setup_teardown(invalid_reported_payload_is_refused, setup, teardown),
     cmocka_unit_test_setup_teardown(oversized_reported_patch_is_refused, setup, teardown),
     cmocka_unit_test_setup_teardown(
