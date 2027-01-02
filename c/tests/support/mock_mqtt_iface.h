@@ -62,6 +62,7 @@ extern "C"
     az_iot_mqtt_qos qos;
     bool retain;
     uint16_t packet_id; /* the packet_id this call returned (0 if N/A) */
+    uint32_t subscription_identifier; /* for subscribe; 0 = none */
     uint32_t timeout_ms; /* for process_loop */
     /* MQTT v5 PUBLISH extras, captured for request/response tests. */
     uint8_t correlation_data[64];
