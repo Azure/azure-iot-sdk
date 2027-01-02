@@ -3522,14 +3522,17 @@ static void v5_subscription_identifiers_keep_the_first_four_in_wire_order(void**
   int i4 = -1;
   int i5 = -1;
   unsigned long const deadline = conf_now_ms() + k_step_timeout_ms;
+  /* The proxy sends the PUBLISHes ahead of the SUBACK; wait for it too, so the client is not
+   * destroyed while its SUBACK is still being read. */
   while (((i4 = recorded_message_on(&rec, k_four_topic)) < 0
-          || (i5 = recorded_message_on(&rec, k_five_topic)) < 0)
+          || (i5 = recorded_message_on(&rec, k_five_topic)) < 0 || !saw_subscribe_ack_ok(&rec))
          && conf_now_ms() < deadline)
   {
     (void)c->iface->process_loop(c, 50);
   }
   assert_int_equal(az_iot_test_proxy_rule_hits(proxy, (size_t)four_rule), 1);
   assert_int_equal(az_iot_test_proxy_rule_hits(proxy, (size_t)five_rule), 1);
+  assert_true(saw_subscribe_ack_ok(&rec));
   assert_true(i4 >= 0 && i5 >= 0);
 
   assert_int_equal(rec.subscription_identifier_counts[i4], 4);
