@@ -6,9 +6,10 @@
 /** @file e2e_defensive_timeout.h
  * @brief Seconds-scale mqttv5 defensive-timeout schedule for e2e clients.
  *
- * The spec's schedule (5/6/8/10 min + 0-5 min jitter) would let one missed
- * birth-ack outlast every connect window. Same shape in seconds: a miss
- * recovers in 5-15 s and escalation stays exercised.
+ * The spec's schedule (5/6/8/10 min + 0-5 min jitter) bounds the wait for a
+ * twin request's response; in minutes one lost response would outlast every
+ * e2e wait. Same shape in seconds: a miss recovers in 5-15 s and escalation
+ * stays exercised.
  */
 #ifndef E2E_DEFENSIVE_TIMEOUT_H
 #define E2E_DEFENSIVE_TIMEOUT_H

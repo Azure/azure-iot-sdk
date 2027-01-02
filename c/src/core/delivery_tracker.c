@@ -444,8 +444,6 @@ static void on_connection_event(const az_iot_connection_feature_event* event, vo
         *event->unsettled = true;
       }
       break;
-    case AZ_IOT_CONNECTION_FEATURE_EVENT_TWIN_VERSIONS_QUERY:
-      break;
   }
 }
 

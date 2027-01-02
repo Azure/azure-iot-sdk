@@ -55,14 +55,19 @@ extern "C"
     AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_SETTLED,
     /** The broker refused a FAILS_SESSION filter: the connection must fail the session. */
     AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_REQUIRED_REFUSED,
+    /** A FAILS_SESSION filter's SUBACK came after its deadline: it is left awaiting its ack, so
+     *  the overdue check fails the session. */
+    AZ_IOT_SUBSCRIPTION_REGISTRY_ACK_LATE,
   } az_iot_subscription_registry_ack_outcome;
 
   /** @brief Make @p registry empty, over @p capacity zeroed slots in @p entries, which the
-   *  caller owns. */
+   *  caller owns. A non-NULL @p reserved_owner gets the last slot to itself: no other owner takes
+   *  it, and it takes no other. */
   void az_iot_subscription_registry__init(
       az_iot_subscription_registry* registry,
       az_iot_connection_persistent_subscription* entries,
-      size_t capacity);
+      size_t capacity,
+      const void* reserved_owner);
 
   /**
    * @brief Register @p topic_filter for @p owner, and send its SUBSCRIBE at once when the session
@@ -159,16 +164,35 @@ extern "C"
   bool az_iot_subscription_registry__required_ack_overdue(
       const az_iot_subscription_registry* registry);
 
+  /** @brief The earliest SUBACK deadline (az_iot_time_mono_ms()) of a FAILS_SESSION filter of the
+   *  writable session, or 0 when none runs. */
+  uint64_t az_iot_subscription_registry__earliest_required_ack_deadline(
+      const az_iot_subscription_registry* registry);
+  /** @brief Whether @p owner's @p topic_filter is granted, and the broker is taken to hold it. */
+  bool az_iot_subscription_registry__is_subscribed(
+      const az_iot_subscription_registry* registry,
+      const void* owner,
+      const char* topic_filter);
+  /** @brief Make @p owner's granted @p topic_filter pending again, so the next write pass sends its
+   *  SUBSCRIBE again on the writable session. @return Whether it was granted and is now pending. */
+  bool az_iot_subscription_registry__mark_for_resubscription(
+      az_iot_subscription_registry* registry,
+      const void* owner,
+      const char* topic_filter);
   /**
    * @brief Apply a SUBACK to the filter awaiting it.
    *
    * A FAILS_SELF owner is told the outcome. A refused FAILS_SELF filter is dropped; any other
    * failure of one keeps it pending for the next write pass.
+   *
+   * @param[in] pass_started_ms When the caller's do_work() pass began: an ack whose deadline had
+   * passed by then is late. Acks dispatched later in a pass that began in time are in time.
    */
   az_iot_subscription_registry_ack_outcome az_iot_subscription_registry__settle_subscribe_ack(
       az_iot_subscription_registry* registry,
       const az_iot_subscription_registry_session* session,
-      const az_iot_mqtt_event* ack);
+      const az_iot_mqtt_event* ack,
+      uint64_t pass_started_ms);
 
   /**
    * @brief Apply an UNSUBACK to the withdrawn filter awaiting it.
