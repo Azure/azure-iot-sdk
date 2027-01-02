@@ -752,7 +752,7 @@ bool az_iot_subscription_registry__is_subscribed(
       && registry->entries[slot].state == AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBED;
 }
 
-bool az_iot_subscription_registry__subscribe_again(
+bool az_iot_subscription_registry__mark_for_resubscription(
     az_iot_subscription_registry* registry,
     const void* owner,
     const char* topic_filter)

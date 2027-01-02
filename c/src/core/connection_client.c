@@ -8660,7 +8660,7 @@ bool az_iot_connection_client__recheck_device_bound_subscription(az_iot_connecti
     return false;
   }
   client->device_bound_subscription.recheck = AZ_IOT_DEVICE_BOUND_RECHECK_USED;
-  if (!az_iot_subscription_registry__subscribe_again(
+  if (!az_iot_subscription_registry__mark_for_resubscription(
           &client->subscriptions, &client->device_bound_subscription, DEVICE_BOUND_FILTER))
   {
     return false;
