@@ -153,6 +153,9 @@ typedef struct
 
 static hub_device s_device;
 static uint8_t s_mqttv5_twin_encode_buffer[256];
+/* Desired patches that arrive while the mqttv5 twin client fetches the desired state. */
+static uint8_t
+    s_mqttv5_twin_desired_patch_buffer[AZ_IOT_MQTTV5_TWIN_DESIRED_PATCH_BUFFER_SIZE(128)];
 
 /** @brief On hub CONNECTED: a different hub or device id than before restarts the desired-version
  * tracking, since that twin counts its versions from its own start. */
@@ -538,13 +541,16 @@ static az_iot_result build_clients(hub_device* d, az_iot_connection_profile prof
   if (profile == AZ_IOT_CONNECTION_PROFILE_MQTT_V5)
   {
     r = az_iot_mqttv5_telemetry_client_init(&d->mqttv5_telemetry, &d->connection);
-    r = r == AZ_IOT_OK ? az_iot_mqttv5_twin_client_init(
-                             &d->mqttv5_twin,
-                             &d->connection,
-                             &(az_iot_mqttv5_twin_client_options){
-                                 .workspace = d->mqttv5_twin_workspace,
-                                 .workspace_size = sizeof(d->mqttv5_twin_workspace) })
-                       : r;
+    r = r == AZ_IOT_OK
+        ? az_iot_mqttv5_twin_client_init(
+              &d->mqttv5_twin,
+              &d->connection,
+              &(az_iot_mqttv5_twin_client_options){
+                  .workspace = d->mqttv5_twin_workspace,
+                  .workspace_size = sizeof(d->mqttv5_twin_workspace),
+                  .desired_updates = true,
+                  .desired_patch_buffer = AZ_SPAN_FROM_BUFFER(s_mqttv5_twin_desired_patch_buffer) })
+        : r;
     r = r == AZ_IOT_OK ? az_iot_mqttv5_twin_client_set_encode_buffer(
                              &d->mqttv5_twin, AZ_SPAN_FROM_BUFFER(s_mqttv5_twin_encode_buffer))
                        : r;

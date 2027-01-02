@@ -12,7 +12,8 @@ assigns (mqttv3 or mqttv5):
   not fit), any other with 404 (mqttv5 refuses undeclared methods itself);
 - acknowledges each desired twin version by patching `{"desiredVersion":<version>}` into the
   reported properties, including one set while it was offline: on mqttv3 it reads the twin on
-  each connect; on mqttv5 the hub pushes the desired snapshot on connect. A version older than one
+  each connect; on mqttv5 the twin client, with `desired_updates` set, fetches the desired snapshot on
+  connect. A version older than one
   already seen is ignored, except in an mqttv5 snapshot (the whole document, e.g. a replaced
   twin). A failed twin read or refused patch is retried after 5 s; on mqttv3, one unanswered for
   60 s makes the sample reconnect, which ends it, and it is then retried. The same applies to a
