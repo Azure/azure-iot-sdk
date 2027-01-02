@@ -331,7 +331,7 @@ static az_iot_result write_subscription(
   }
   /* Not moved by a retry, so an adapter that stays busy still times out. */
   start_suback_deadline(s, session);
-  result = mqtt->iface->subscribe(mqtt, filter, s->qos, &pid);
+  result = mqtt->iface->subscribe(mqtt, filter, s->qos, 0, &pid);
   if (result == AZ_IOT_OK)
   {
     s->state = AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBING;
@@ -752,7 +752,7 @@ bool az_iot_subscription_registry__is_subscribed(
       && registry->entries[slot].state == AZ_IOT_CONNECTION_SUBSCRIPTION_SUBSCRIBED;
 }
 
-bool az_iot_subscription_registry__subscribe_again(
+bool az_iot_subscription_registry__mark_for_resubscription(
     az_iot_subscription_registry* registry,
     const void* owner,
     const char* topic_filter)

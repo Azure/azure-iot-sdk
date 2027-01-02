@@ -16,6 +16,12 @@
  * retains (AZ_IOT_CONN_ERROR_MESSAGE_MAX). */
 #define AZ_IOT_MQTT_SESSION_REASON_STRING_MAX 128
 
+/** @brief Subscription Identifiers an az_iot_mqtt_message carries; extras are dropped. */
+#define AZ_IOT_MQTT_MAX_SUBSCRIPTION_IDENTIFIERS 4
+
+/** @brief Largest MQTT 5 Subscription Identifier (a Variable Byte Integer). */
+#define AZ_IOT_MQTT_SUBSCRIPTION_IDENTIFIER_MAX 268435455u
+
 #ifdef __cplusplus
 extern "C"
 {
@@ -158,6 +164,11 @@ extern "C"
     size_t correlation_data_len;
     /* Payload Format Indicator: 0 = unspecified bytes (also when absent), 1 = UTF-8. */
     uint8_t payload_format_indicator;
+    /* Received only: the Subscription Identifiers of the subscriptions that matched, in the
+     * order received; identifiers past AZ_IOT_MQTT_MAX_SUBSCRIPTION_IDENTIFIERS are dropped.
+     * Ignored on publish. */
+    uint32_t subscription_identifiers[AZ_IOT_MQTT_MAX_SUBSCRIPTION_IDENTIFIERS];
+    size_t subscription_identifier_count;
   } az_iot_mqtt_message;
 
   /* Signs one digest with a private key the caller never sees (D8). This is the
@@ -469,10 +480,16 @@ extern "C"
      * (az_iot_mqtt_connect_options.disconnect_reason_code); on v3.1.1 there is
      * no reason code to carry. */
     az_iot_result (*disconnect)(az_iot_mqtt_client* self);
+    /* @p subscription_identifier: MQTT 5 Subscription Identifier (1 to
+     * AZ_IOT_MQTT_SUBSCRIPTION_IDENTIFIER_MAX) carried back in az_iot_mqtt_message on every
+     * message this subscription delivers; 0 for none. An MQTT 5 adapter omits it when the
+     * server's CONNACK said Subscription Identifier Available = 0; a v3.1.1 adapter ignores it.
+     * Above the maximum: AZ_IOT_ERR_INVALID_ARG. */
     az_iot_result (*subscribe)(
         az_iot_mqtt_client* self,
         const char* topic_filter,
         az_iot_mqtt_qos qos,
+        uint32_t subscription_identifier,
         uint16_t* out_packet_id);
     /* An accepted unsubscribe ends in one AZ_IOT_MQTT_EVT_UNSUBSCRIBE_ACK carrying
      * *out_packet_id, unless the session ends first. Its status is required, as the core acts on

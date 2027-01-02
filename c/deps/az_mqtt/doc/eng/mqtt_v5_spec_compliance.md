@@ -113,7 +113,7 @@ to the current implementation status of `az_mqttv5` (on `az_mqtt_core`).
 | 95 | Subscription Options: No Local | [§3.8.3.1](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html) | Yes | `subscription.no_local` | [src/mqtt5/az_mqtt5_codec.c](../../src/mqtt5/az_mqtt5_codec.c) |
 | 96 | Subscription Options: Retain As Published | [§3.8.3.1](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html) | Yes | `subscription.retain_as_published` | [src/mqtt5/az_mqtt5_codec.c](../../src/mqtt5/az_mqtt5_codec.c) |
 | 97 | Subscription Options: Retain Handling | [§3.8.3.1](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html) | Yes | `subscription.retain_handling` | [src/mqtt5/az_mqtt5_codec.c](../../src/mqtt5/az_mqtt5_codec.c) |
-| 98 | Subscription Identifier property (SUBSCRIBE send) | [§3.8.2.1.2](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html) | No | Not supported in `az_mqtt5_codec_encode_subscribe`; no field in the struct | |
+| 98 | Subscription Identifier property (SUBSCRIBE send) | [§3.8.2.1.2](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html) | Yes | `az_mqtt5_subscribe_options.subscription_identifier`, encoded by `az_mqtt5_codec_encode_subscribe`; `az_mqtt5_client_subscribe` refuses it with `AZ_MQTT_ERROR_NOT_SUPPORTED` when the CONNACK said Subscription Identifier Available = 0 | [src/mqtt5/az_mqtt5_codec.c](../../src/mqtt5/az_mqtt5_codec.c), [src/mqtt5/az_mqtt5_client.c](../../src/mqtt5/az_mqtt5_client.c) |
 | 99 | User Property (SUBSCRIBE) | [§3.8.2.1.3](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html) | No | Not supported in `az_mqtt5_codec_encode_subscribe` | |
 | 100 | Bits 6 and 7 of Subscription Options reserved, must be 0 | [[MQTT-3.8.3-5]](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html) | Yes | Options byte built only from known bits; `qos` or `retain_handling` above 2 is `AZ_ERROR_ARG` | [src/mqtt5/az_mqtt5_codec.c](../../src/mqtt5/az_mqtt5_codec.c) |
 | **SUBACK ([§3.9](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html))** |||||
@@ -163,9 +163,9 @@ to the current implementation status of `az_mqttv5` (on `az_mqtt_core`).
 
 | Status | Count |
 |--------|-------|
-| Yes | 123 |
+| Yes | 124 |
 | Partial | 3 |
-| No | 7 |
+| No | 6 |
 
 ### Key gaps (client-facing impact)
 

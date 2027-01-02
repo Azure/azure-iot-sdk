@@ -130,6 +130,20 @@ typedef struct
   az_mqtt5_retain_handling retain_handling;
 } az_mqtt5_subscription;
 
+/**
+ * @brief A SUBSCRIBE request: its Topic Filters and properties.
+ */
+typedef struct
+{
+  az_mqtt5_subscription const* subscriptions; /**< Topic Filters and their options. */
+  int32_t subscription_count; /**< 1 to 65,535. */
+  /**
+   * Subscription Identifier (3.8.2.1.2), 1 to 268,435,455: every PUBLISH these subscriptions match
+   * carries it, in publish_data.subscription_identifiers. 0 for none.
+   */
+  int32_t subscription_identifier;
+} az_mqtt5_subscribe_options;
+
 // ──────────────────────── CONNECT options ────────────────────
 
 typedef struct
@@ -365,6 +379,16 @@ AZ_NODISCARD AZ_INLINE az_mqtt5_publish_options az_mqtt5_publish_options_default
   opts.user_property_count = 0;
   opts.user_property_next = NULL;
   opts.user_property_context = NULL;
+  return opts;
+}
+
+/** @brief No Topic Filters and no SUBSCRIBE properties. */
+AZ_NODISCARD AZ_INLINE az_mqtt5_subscribe_options az_mqtt5_subscribe_options_default(void)
+{
+  az_mqtt5_subscribe_options opts;
+  opts.subscriptions = NULL;
+  opts.subscription_count = 0;
+  opts.subscription_identifier = 0;
   return opts;
 }
 

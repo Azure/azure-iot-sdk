@@ -78,8 +78,7 @@ Proposed function style:
     az_result az_mqtt5_client_subscribe(
         az_mqtt5_client* client,
         az_mqtt5_call_buffers const* buffers,
-        az_mqtt5_subscription const* subscriptions,
-        int32_t subscription_count,
+        az_mqtt5_subscribe_options const* options,
         uint16_t* out_packet_id);
 
 Sample usage in that model:

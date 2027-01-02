@@ -3698,6 +3698,7 @@ static void on_dps_mqtt_event(const az_iot_mqtt_event* evt, void* user_ctx)
             c->dps_mqtt,
             AZ_IOT_PROVISIONING_CLIENT_REGISTER_SUBSCRIBE_TOPIC,
             AZ_IOT_MQTT_QOS_1,
+            0,
             &pid);
         if (r != AZ_IOT_OK)
         {
@@ -8659,7 +8660,7 @@ bool az_iot_connection_client__recheck_device_bound_subscription(az_iot_connecti
     return false;
   }
   client->device_bound_subscription.recheck = AZ_IOT_DEVICE_BOUND_RECHECK_USED;
-  if (!az_iot_subscription_registry__subscribe_again(
+  if (!az_iot_subscription_registry__mark_for_resubscription(
           &client->subscriptions, &client->device_bound_subscription, DEVICE_BOUND_FILTER))
   {
     return false;
@@ -9612,7 +9613,7 @@ az_iot_result az_iot_connection_client__subscribe(
     return AZ_IOT_ERR_NOT_CONNECTED;
   }
   return client->active_client->iface->subscribe(
-      client->active_client, topic_filter, qos, out_packet_id);
+      client->active_client, topic_filter, qos, 0, out_packet_id);
 }
 
 az_iot_result az_iot_connection_client__add_subscription_on_connect(

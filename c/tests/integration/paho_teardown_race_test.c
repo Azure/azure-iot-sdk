@@ -114,7 +114,7 @@ static void run_round(az_iot_mqtt_version version, int round)
   assert_true(pump_until(c, &log, &log.connected));
 
   uint16_t pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &pid), AZ_IOT_OK);
   assert_true(pump_until(c, &log, &log.suback));
 
   static const uint8_t payload[64] = { 0 };

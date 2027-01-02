@@ -328,6 +328,8 @@ typedef struct conf_recorder
   uint8_t correlations[CONF_EVENTS_MAX][CONF_CORRELATION_MAX];
   size_t correlation_lens[CONF_EVENTS_MAX];
   uint32_t message_expiries[CONF_EVENTS_MAX];
+  uint32_t subscription_identifiers[CONF_EVENTS_MAX][AZ_IOT_MQTT_MAX_SUBSCRIPTION_IDENTIFIERS];
+  size_t subscription_identifier_counts[CONF_EVENTS_MAX];
   /* The event's reason string, copied; NULL is recorded as -1. */
   char reason_strings[CONF_EVENTS_MAX][CONF_PROP_STR_MAX];
   int reason_string_lens[CONF_EVENTS_MAX];
@@ -398,6 +400,13 @@ static void conf_record_v5_properties(conf_recorder* r, size_t i, const az_iot_m
     r->correlation_lens[i] = n;
   }
   r->message_expiries[i] = msg->message_expiry_seconds;
+  r->subscription_identifier_counts[i] = msg->subscription_identifier_count;
+  for (size_t k = 0;
+       k < msg->subscription_identifier_count && k < AZ_IOT_MQTT_MAX_SUBSCRIPTION_IDENTIFIERS;
+       ++k)
+  {
+    r->subscription_identifiers[i][k] = msg->subscription_identifiers[k];
+  }
 }
 
 static void on_event(const az_iot_mqtt_event* evt, void* ctx)
@@ -934,7 +943,7 @@ static void publish_subscribe_roundtrip(void** state)
 
   /* subscribe + wait for SUBSCRIBE_ACK */
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_int_not_equal(sub_pid, 0);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
@@ -1356,7 +1365,7 @@ static void idle_session_survives_the_keep_alive_interval(void** state)
   assert_true(wait_until(c, &rec, saw_connected_ok, k_step_timeout_ms));
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
   /* Idle well past keep_alive_seconds while still pumping (the adapter needs
@@ -1793,7 +1802,7 @@ static void session_present_reports_whether_the_broker_resumed_the_session(void*
 
   /* Give the broker session state worth keeping. */
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
   assert_int_equal(c->iface->disconnect(c), AZ_IOT_OK);
@@ -2170,7 +2179,7 @@ static void roundtrip_survives_broker_to_client_fragmentation(void** state)
   connect_via_proxy(c, &rec, cid, proxy_port);
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
   static const uint8_t body[] = { 'f', 'r', 'a', 'g', 'm', 'e', 'n', 't', 'e', 'd' };
@@ -2223,7 +2232,7 @@ static void roundtrip_survives_latency_and_jitter(void** state)
   connect_via_proxy(c, &rec, cid, proxy_port);
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
   static const uint8_t body[] = { 'j', 'i', 't', 't', 'e', 'r' };
@@ -2270,7 +2279,7 @@ static void bandwidth_ceiling_slows_a_payload_without_corrupting_it(void** state
   connect_via_proxy(c, &rec, cid, proxy_port);
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
   /* 1 KiB at 2 KiB/s cannot arrive in under about half a second. */
@@ -2326,7 +2335,7 @@ static void a_stalled_link_resumes_without_losing_the_session(void** state)
   connect_via_proxy(c, &rec, cid, proxy_port);
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
   /* Hold the broker's traffic for well under the 30 s keep-alive, so a
@@ -2411,7 +2420,7 @@ static void assert_refused_subscribe_is_reported(
   connect_via_proxy(c, &rec, cid, proxy_port);
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
 
   /* The refusal must arrive as a failed ack, not as silence and not as a
    * successful one. */
@@ -2500,7 +2509,7 @@ static void a_truncated_publish_is_never_surfaced_as_a_message(void** state)
   connect_via_proxy(c, &rec, cid, proxy_port);
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
   static const uint8_t body[] = { 't', 'r', 'u', 'n', 'c', 'a', 't', 'e', 'd' };
@@ -2556,7 +2565,7 @@ static void an_acknowledgement_for_an_unknown_packet_id_is_ignored(void** state)
   connect_via_proxy(c, &rec, cid, proxy_port);
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
   assert_int_equal(az_iot_test_proxy_rule_hits(proxy, (size_t)stray_id), 1);
 
@@ -3020,7 +3029,7 @@ static void v5_message_properties_survive_a_roundtrip(void** state)
   connect_client(c, &rec, cid);
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
   const az_iot_mqtt_user_property sent[]
@@ -3125,7 +3134,7 @@ static void v5_properties_from_the_server_are_surfaced_intact(void** state)
   connect_via_proxy(c, &rec, cid, proxy_port);
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_message, k_step_timeout_ms));
   assert_int_equal(az_iot_test_proxy_rule_hits(proxy, (size_t)push_id), 1);
 
@@ -3193,7 +3202,7 @@ static void v5_many_properties_survive_a_roundtrip(void** state)
   connect_client(c, &rec, cid);
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
   static const uint8_t body[] = { 'm' };
@@ -3256,7 +3265,7 @@ static void v5_many_properties_from_the_server_are_all_surfaced(void** state)
   connect_via_proxy(c, &rec, cid, proxy_port);
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_message, k_step_timeout_ms));
 
   int i = recorded_message_on(&rec, inject_topic);
@@ -3318,6 +3327,224 @@ static void v5_session_present_from_connack_is_reported(void** state)
   assert_session_present_is_reported(1);
 }
 
+/* Publishes one QoS 1 message on @p topic and returns the recorded index of its delivery. */
+static int conf_publish_and_receive(az_iot_mqtt_client* c, conf_recorder* rec, const char* topic)
+{
+  static const uint8_t body[] = { 's', 'i' };
+  az_iot_mqtt_message msg = { 0 };
+  msg.topic = topic;
+  msg.payload = body;
+  msg.payload_len = sizeof(body);
+  msg.qos = AZ_IOT_MQTT_QOS_1;
+  uint16_t pub_pid = 0;
+  assert_int_equal(c->iface->publish(c, &msg, &pub_pid), AZ_IOT_OK);
+  int i = -1;
+  unsigned long const deadline = conf_now_ms() + k_step_timeout_ms;
+  while ((i = recorded_message_on(rec, topic)) < 0 && conf_now_ms() < deadline)
+  {
+    (void)c->iface->process_loop(c, 50);
+  }
+  assert_true(i >= 0);
+  return i;
+}
+
+/* A Subscription Identifier given to subscribe() comes back on every message that subscription
+ * delivers; a subscription made without one delivers none; one above the MQTT 5 maximum is
+ * refused before anything is sent. */
+static void v5_subscription_identifiers_are_sent_and_surfaced(void** state)
+{
+  (void)state;
+  char cid[64];
+  unique_client_id(cid, sizeof(cid), "az-iot-conf-v5subid");
+  char filter[160];
+  char identified[160];
+  char plain[160];
+  snprintf(filter, sizeof(filter), "az_iot/conformance/%s/id/+", cid);
+  snprintf(identified, sizeof(identified), "az_iot/conformance/%s/id/x", cid);
+  snprintf(plain, sizeof(plain), "az_iot/conformance/%s/plain", cid);
+
+  conf_recorder rec = { 0 };
+  az_iot_mqtt_client* c = make_client();
+  connect_client(c, &rec, cid);
+
+  assert_int_equal(
+      c->iface->subscribe(
+          c, filter, AZ_IOT_MQTT_QOS_1, AZ_IOT_MQTT_SUBSCRIPTION_IDENTIFIER_MAX + 1u, NULL),
+      AZ_IOT_ERR_INVALID_ARG);
+
+  uint16_t sub_pid = 0;
+  assert_int_equal(c->iface->subscribe(c, filter, AZ_IOT_MQTT_QOS_1, 7, &sub_pid), AZ_IOT_OK);
+  assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
+  rec.count = 0;
+  assert_int_equal(c->iface->subscribe(c, plain, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
+  assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
+
+  int i = conf_publish_and_receive(c, &rec, identified);
+  assert_int_equal(rec.subscription_identifier_counts[i], 1);
+  assert_int_equal(rec.subscription_identifiers[i][0], 7);
+
+  i = conf_publish_and_receive(c, &rec, plain);
+  assert_int_equal(rec.subscription_identifier_counts[i], 0);
+
+  (void)c->iface->disconnect(c);
+  destroy_client(c);
+}
+
+/* A server whose CONNACK says Subscription Identifier Available = 0 must not be sent one (a
+ * Protocol Error, MQTT 5 3.8.2.1.2): subscribe() still succeeds, without the identifier. The
+ * broker's CONNACK is replaced by one saying so, so a broker that does support identifiers
+ * would send 7 back had the adapter sent it. */
+static void v5_subscription_identifier_is_omitted_when_the_server_has_none(void** state)
+{
+  (void)state;
+  uint16_t proxy_port = 0;
+  az_iot_test_proxy* proxy = start_proxy(&proxy_port);
+
+  az_iot_test_proxy_rule swallow = { 0 };
+  swallow.dir = AZ_IOT_TEST_PROXY_B2C;
+  swallow.on_packet = AZ_IOT_TEST_PROXY_PKT_CONNACK;
+  swallow.action = AZ_IOT_TEST_PROXY_ACTION_SUPPRESS;
+  assert_true(az_iot_test_proxy_add_rule(proxy, &swallow) >= 0);
+
+  /* CONNACK: no session, Success, properties { Subscription Identifier Available = 0 }. */
+  static const uint8_t connack[] = { 0x20, 0x05, 0x00, 0x00, 0x02, 0x29, 0x00 };
+  az_iot_test_proxy_rule replace = { 0 };
+  replace.dir = AZ_IOT_TEST_PROXY_B2C;
+  replace.on_packet = AZ_IOT_TEST_PROXY_PKT_CONNACK;
+  replace.action = AZ_IOT_TEST_PROXY_ACTION_INJECT;
+  replace.inject_dir = AZ_IOT_TEST_PROXY_B2C;
+  replace.bytes = connack;
+  replace.bytes_len = sizeof(connack);
+  assert_true(az_iot_test_proxy_add_rule(proxy, &replace) >= 0);
+
+  char cid[64];
+  unique_client_id(cid, sizeof(cid), "az-iot-conf-v5nosubid");
+  char topic[128];
+  snprintf(topic, sizeof(topic), "az_iot/conformance/%s", cid);
+
+  conf_recorder rec = { 0 };
+  az_iot_mqtt_client* c = make_client();
+  connect_via_proxy(c, &rec, cid, proxy_port);
+
+  uint16_t sub_pid = 0;
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 7, &sub_pid), AZ_IOT_OK);
+  assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
+
+  int i = conf_publish_and_receive(c, &rec, topic);
+  assert_int_equal(rec.subscription_identifier_counts[i], 0);
+
+  (void)c->iface->disconnect(c);
+  destroy_client(c);
+  az_iot_test_proxy_stop(proxy);
+}
+
+/* Writes a QoS 0 MQTT 5 PUBLISH of @p topic carrying @p ids as Subscription Identifier properties,
+ * in order, into @p out; returns its length. Every field stays under 128 bytes. */
+static size_t build_publish_with_identifiers(
+    uint8_t* out,
+    size_t cap,
+    const char* topic,
+    const uint32_t* ids,
+    size_t count)
+{
+  uint8_t props[64];
+  size_t props_len = 0;
+  for (size_t i = 0; i < count; ++i)
+  {
+    props[props_len++] = 0x0B;
+    uint32_t v = ids[i];
+    do
+    {
+      const uint8_t low_bits = (uint8_t)(v & 0x7Fu);
+      v >>= 7;
+      props[props_len++] = (uint8_t)(low_bits | (v != 0 ? 0x80u : 0u));
+    } while (v != 0);
+  }
+  const size_t topic_len = strlen(topic);
+  const size_t remaining = 2 + topic_len + 1 + props_len;
+  assert_true(remaining < 128 && props_len < 128 && 2 + remaining <= cap);
+  size_t n = 0;
+  out[n++] = 0x30;
+  out[n++] = (uint8_t)remaining;
+  out[n++] = 0;
+  out[n++] = (uint8_t)topic_len;
+  memcpy(&out[n], topic, topic_len);
+  n += topic_len;
+  out[n++] = (uint8_t)props_len;
+  memcpy(&out[n], props, props_len);
+  return n + props_len;
+}
+
+/* A message the broker sends for several overlapping subscriptions carries one identifier for each:
+ * the adapter keeps the first AZ_IOT_MQTT_MAX_SUBSCRIPTION_IDENTIFIERS (4) in wire order and drops
+ * the rest. The PUBLISHes are injected when the SUBACK passes, as a broker would not send five
+ * identifiers on demand. */
+static void v5_subscription_identifiers_keep_the_first_four_in_wire_order(void** state)
+{
+  (void)state;
+  static const char k_four_topic[] = "az_iot/conformance/ids/four";
+  static const char k_five_topic[] = "az_iot/conformance/ids/five";
+  /* Not sorted, and 1- to 4-byte Variable Byte Integers. */
+  static const uint32_t k_four[] = { 5, 200, 3, AZ_IOT_MQTT_SUBSCRIPTION_IDENTIFIER_MAX };
+  static const uint32_t k_five[] = { 9, 16384, 7, 6, 1 };
+
+  uint16_t proxy_port = 0;
+  az_iot_test_proxy* proxy = start_proxy(&proxy_port);
+  uint8_t four[96];
+  uint8_t five[96];
+  az_iot_test_proxy_rule inject_four = { 0 };
+  inject_four.dir = AZ_IOT_TEST_PROXY_B2C;
+  inject_four.on_packet = AZ_IOT_TEST_PROXY_PKT_SUBACK;
+  inject_four.action = AZ_IOT_TEST_PROXY_ACTION_INJECT;
+  inject_four.inject_dir = AZ_IOT_TEST_PROXY_B2C;
+  inject_four.bytes = four;
+  inject_four.bytes_len = build_publish_with_identifiers(
+      four, sizeof(four), k_four_topic, k_four, sizeof(k_four) / sizeof(k_four[0]));
+  az_iot_test_proxy_rule inject_five = inject_four;
+  inject_five.bytes = five;
+  inject_five.bytes_len = build_publish_with_identifiers(
+      five, sizeof(five), k_five_topic, k_five, sizeof(k_five) / sizeof(k_five[0]));
+  const int four_rule = az_iot_test_proxy_add_rule(proxy, &inject_four);
+  const int five_rule = az_iot_test_proxy_add_rule(proxy, &inject_five);
+  assert_true(four_rule >= 0 && five_rule >= 0);
+
+  char cid[64];
+  unique_client_id(cid, sizeof(cid), "az-iot-conf-v5ids4");
+  char filter[128];
+  snprintf(filter, sizeof(filter), "az_iot/conformance/%s", cid);
+
+  conf_recorder rec = { 0 };
+  az_iot_mqtt_client* c = make_client();
+  connect_via_proxy(c, &rec, cid, proxy_port);
+
+  uint16_t sub_pid = 0;
+  assert_int_equal(c->iface->subscribe(c, filter, AZ_IOT_MQTT_QOS_0, 0, &sub_pid), AZ_IOT_OK);
+  int i4 = -1;
+  int i5 = -1;
+  unsigned long const deadline = conf_now_ms() + k_step_timeout_ms;
+  while (((i4 = recorded_message_on(&rec, k_four_topic)) < 0
+          || (i5 = recorded_message_on(&rec, k_five_topic)) < 0)
+         && conf_now_ms() < deadline)
+  {
+    (void)c->iface->process_loop(c, 50);
+  }
+  assert_int_equal(az_iot_test_proxy_rule_hits(proxy, (size_t)four_rule), 1);
+  assert_int_equal(az_iot_test_proxy_rule_hits(proxy, (size_t)five_rule), 1);
+  assert_true(i4 >= 0 && i5 >= 0);
+
+  assert_int_equal(rec.subscription_identifier_counts[i4], 4);
+  assert_int_equal(rec.subscription_identifier_counts[i5], 4);
+  for (size_t k = 0; k < 4; ++k)
+  {
+    assert_int_equal(rec.subscription_identifiers[i4][k], k_four[k]);
+    assert_int_equal(rec.subscription_identifiers[i5][k], k_five[k]);
+  }
+
+  (void)c->iface->disconnect(c);
+  destroy_client(c);
+  az_iot_test_proxy_stop(proxy);
+}
+
 /* A v3.1.1 broker must never be sent v5 properties.
  *
  * DPS and MQTTv3 hubs are both v3.1.1, and the same typed message struct
@@ -3338,7 +3565,7 @@ static void v3_1_1_publish_ignores_the_v5_only_fields(void** state)
   connect_client(c, &rec, cid);
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
   const az_iot_mqtt_user_property sent[] = { { "type", "telemetry:1" } };
@@ -3820,7 +4047,7 @@ static void a_websocket_session_completes_a_roundtrip(void** state)
   /* Carry traffic, not just a CONNACK: a WebSocket transport that framed only
    * the handshake correctly would pass a connect-only check. */
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
   static const uint8_t body[] = { 'w', 's' };
@@ -3913,7 +4140,7 @@ static void a_websocket_session_survives_fragmentation(void** state)
   assert_true(wait_until(c, &rec, saw_connected_ok, k_step_timeout_ms));
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
   static const uint8_t body[] = { 'f', 'r', 'a', 'g' };
@@ -3995,7 +4222,7 @@ static void a_websocket_session_carries_a_large_payload(void** state)
   assert_true(wait_until(c, &rec, saw_connected_ok, k_step_timeout_ms));
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
   /* 600 bytes: past the 126-byte boundary with room to spare, and inside the
@@ -4232,7 +4459,7 @@ static void a_proxied_session_completes_a_roundtrip(void** state)
   assert_true(wait_until(c, &rec, saw_connected_ok, k_step_timeout_ms));
 
   uint16_t sub_pid = 0;
-  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, &sub_pid), AZ_IOT_OK);
+  assert_int_equal(c->iface->subscribe(c, topic, AZ_IOT_MQTT_QOS_1, 0, &sub_pid), AZ_IOT_OK);
   assert_true(wait_until(c, &rec, saw_subscribe_ack_ok, k_step_timeout_ms));
 
   static const uint8_t body[] = { 'v', 'i', 'a' };
@@ -4730,7 +4957,10 @@ int az_iot_conformance_run_with_options(
             cmocka_unit_test(v5_properties_from_the_server_are_surfaced_intact),
             cmocka_unit_test(v5_many_properties_survive_a_roundtrip),
             cmocka_unit_test(v5_many_properties_from_the_server_are_all_surfaced),
-            cmocka_unit_test(v5_session_present_from_connack_is_reported) };
+            cmocka_unit_test(v5_session_present_from_connack_is_reported),
+            cmocka_unit_test(v5_subscription_identifiers_are_sent_and_surfaced),
+            cmocka_unit_test(v5_subscription_identifier_is_omitted_when_the_server_has_none),
+            cmocka_unit_test(v5_subscription_identifiers_keep_the_first_four_in_wire_order) };
     failed = CONF_RUN_GROUP(v5_tests);
   }
   else
